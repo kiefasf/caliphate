@@ -306,6 +306,7 @@ static float foe_in_lane(Crowd *c, int side, float px, float py, float hx, float
 	return best > near ? best : -1.0f;   /* an enemy already within near: no open ground before him */
 }
 
+
 /* Engaged foot (Game Design 3.4b): a man with nobody of his own just before him and an enemy
  * man straight before him in his lane, further off than near, walks straight on toward him at
  * the pace (his group's speed), facing the group's front: men press into a gap in their files,
@@ -407,11 +408,15 @@ static void targets(Crowd *c, float dt) {
 				float lx = G->lx[i], ly = G->ly[i];
 				tx = G->ax + lx * co - ly * si; ty = G->ay + lx * si + ly * co;
 				tf = G->aa + G->lf[i];
-				if (loose) { tx = G->x[i]; ty = G->y[i]; tf = G->f[i]; }   /* out of the ranks: where he is (3.4b) */
+				if (loose) {
+					/* out of the ranks: where he is (3.4b), giving ground with his group when it is
+					 * pushed (dir: the push, m/s, on the field) */
+					tx = G->x[i] + G->dirx * dt; ty = G->y[i] + G->diry * dt; tf = G->f[i];
+				}
 				if (G->press == 0.0f && (loose || (G->flow && G->kind == 0))) {
 					/* the fight pausing, or the enemy stepped away: he presses on only into open
 					 * ground; in the ranks only toward an enemy well before his place (3.4b) */
-					if (G->flow) flow_man(c, G, g, i, loose ? G->x[i] : tx, loose ? G->y[i] : ty, gx, gy, loose ? 0.0f : FLOW_MIN, &tx, &ty, &tf);
+					if (G->flow) flow_man(c, G, g, i, loose ? G->x[i] : tx, loose ? G->y[i] : ty, loose ? gx : cosf(tf), loose ? gy : sinf(tf), loose ? 0.0f : FLOW_MIN, &tx, &ty, &tf);
 				} else if (G->press != 0.0f) {
 					/* In the fight. A man with an enemy within a few paces before him steps up to
 					 * him, body to body, and presses on him to his own rhythm; the rest lean in
@@ -461,7 +466,7 @@ static void targets(Crowd *c, float dt) {
 						/* engaged foot (3.4b): open ground before him, he walks into it; in the
 						 * ranks only toward an enemy well before his place (closing two lines is
 						 * the group's), loose toward any before him */
-						if (flow_man(c, G, g, i, loose ? G->x[i] : tx, loose ? G->y[i] : ty, gx, gy, loose ? 0.0f : FLOW_MIN, &tx, &ty, &tf)) up = 2;
+						if (flow_man(c, G, g, i, loose ? G->x[i] : tx, loose ? G->y[i] : ty, hx, hy, loose ? 0.0f : FLOW_MIN, &tx, &ty, &tf)) up = 2;
 					}
 					if (up == 0 && loose) up = 3;   /* loose with nobody to go for: he stands */
 					if (up == 0) {

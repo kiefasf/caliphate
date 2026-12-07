@@ -1361,7 +1361,7 @@ func _update_unit(u, dt: float) -> void:
 			u.step_fwd -= move
 		else:
 			move = u.push * dt
-			if not u.shield and u.engage != "give":   # (giving ground: the enemy closes on them)
+			if not u.shield and u.engage != "give" and u.bend <= 0.0 and not u.loose:   # (giving ground: the enemy closes on them; a U or a loose group: the men step up, not the group)
 				# met at a few metres: the front ranks close until they stand shield to shield
 				# (each side half the gap, on top of any pushing), unless the fight is pausing
 				var gap := _front_gap(u)
@@ -1414,8 +1414,8 @@ func _front_gap(u) -> float:
 	for t in u.touches:
 		var e = t["foe"]
 		# (striking his side or back with our front, we keep on him too as he moves)
-		if t["edge"] != "front" or e.state == "routing" or _paused(u, e):
-			continue
+		if t["edge"] != "front" or e.state == "routing" or _paused(u, e) or e.loose:
+			continue   # (a loose enemy's men are not where his ranks would be: his men step up, not the group)
 		var d: float = -_depth(u, e)
 		if not any or d < g:
 			g = d

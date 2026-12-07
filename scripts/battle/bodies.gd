@@ -137,6 +137,8 @@ func step(dt: float) -> void:
 			speed = maxf(speed, Rules.walk_speed(u.type))   # walking to their new places: the ends closing round, or re-forming
 		if u.feign and u.feign_kind == "wings":
 			speed = maxf(speed, u.feign_speed)   # the ends marching forward (6.4c)
+		if u.loose and u.state != "routing" and mode == M_SLOTS:
+			dir = u.facing() * u.push   # a loose group pushed gives ground man by man (7.3, 3.4b)
 		var flow := flows(u)
 		if flow or u.loose or u.regroup:
 			speed = maxf(speed, Rules.walk_speed(u.type))   # walking into open ground, or back into their ranks (3.4b)
