@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://dogvojpbyhkp6"
+path="res://.godot/imported/Spear Sabre Blade on Hilt.wav-3506020d79266560f1b75a17688bdc51.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Spear Sabre Blade on Hilt.wav"
+dest_files=["res://.godot/imported/Spear Sabre Blade on Hilt.wav-3506020d79266560f1b75a17688bdc51.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

@@ -1,0 +1,8 @@
+All models here are CC0 1.0 (public domain): free for any use, commercial included, no credit required.
+
+polyhaven/  - from Poly Haven (polyhaven.com), 1k glTF versions. Downloaded 2026-12-04.
+  namaqualand_boulder_02..06, namaqualand_boulders_01, rock_07, rock_09, boulder_01,
+  othonna_cerarioides, didelta_spinosa (shrubs), dead_quiver_trunk, dead_tree_trunk, island_tree_01.
+
+quaternius_village/ - Medieval Village MegaKit (Standard, free version) by Quaternius (quaternius.com),
+  via opengameart.org/content/medieval-village-megakit. Licence text: quaternius_village/License_Standard.txt.

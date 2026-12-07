@@ -1,0 +1,2 @@
+oaks.png: from "isometric trees" by rubberduck (CC0), https://opengameart.org/content/isometric-trees-1
+Made by tools/make_tree_atlas.gd from assets_src/rubberduck/trees_01.png.

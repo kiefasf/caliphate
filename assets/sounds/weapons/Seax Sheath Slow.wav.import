@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://xhiw2pvo4wed"
+path="res://.godot/imported/Seax Sheath Slow.wav-6f8e4bce2c73c6714437998e26e55151.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Seax Sheath Slow.wav"
+dest_files=["res://.godot/imported/Seax Sheath Slow.wav-6f8e4bce2c73c6714437998e26e55151.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

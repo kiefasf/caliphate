@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://jbjr5o2bueg5"
+path="res://.godot/imported/Spear Spear Haft on Haft.wav-542487ea9fc3406a0ebfdeeab2ea41fd.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Spear Spear Haft on Haft.wav"
+dest_files=["res://.godot/imported/Spear Spear Haft on Haft.wav-542487ea9fc3406a0ebfdeeab2ea41fd.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

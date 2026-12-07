@@ -1,0 +1,3 @@
+All CC0 (public domain).
+Poly Haven (polyhaven.com): velour_velvet, quatrefoil_jacquard_fabric, floral_jacquard, crepe_satin, dark_wood, lacquered_cherry_wood, black_walnut_veneer_01 (diff + nor_gl, 1k).
+ambientCG (ambientcg.com): Metal034, Metal042A, Metal048A (Color + NormalGL, 1K).

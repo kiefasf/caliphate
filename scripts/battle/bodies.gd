@@ -1,0 +1,274 @@
+extends RefCounted
+## Every man on the field a body of his own (Game Design 3.4a), kept by the native Crowd
+## module (native/crowd/crowd.c): no body passes through another, and men fight only where
+## their bodies touch. Each step the battle tells it where each group stands and how; each man
+## walks to his own place in it (ranks for foot), leans into the enemy in a fight, runs like
+## water when the group breaks, and the touches come back: for each group and each enemy group,
+## how many of his men strike its front, side and rear, and how many of its men touch him.
+
+const Rules = preload("res://scripts/rules/rules.gd")
+const Ride = preload("res://scripts/battle/ride.gd")
+
+const M_SLOTS := 0
+const M_WORLD := 1
+const M_SURGE := 2
+const M_FLEE := 3
+const M_HOLD := 4
+const ANCHOR_N := 14
+
+## Each body, as the pieces are drawn (men_view.gd): radius and half the length of the line
+## between the two round ends, in metres.
+const FOOT_BODY := Vector2(0.25, 0.075)     # 0.5 x 0.65 m
+const ARCHER_BODY := Vector2(0.21, 0.06)    # 0.42 x 0.54 m
+const RIDER_BODY := Vector2(0.3, 0.7)       # 0.6 x 2.0 m, the horse
+const RIDER_MASS := 4.0                     # a horse shoulders a man aside, not the other way
+## In a fight each man leans this far past his place toward the enemy, give or take a quarter
+## (each to his own rhythm), so the two front ranks stand body to body (8.1): enough to close
+## the half rank-gap of both sides.
+const PRESS := 0.9
+
+var battle
+var crowd: RefCounted
+var _sizes := {}       # unit id -> [men, kind] last sent
+var _layout := {}      # unit id -> the key its places were last laid out for
+var _hits := {}        # unit id -> {foe id: [front, side, rear, my men touching]}
+var _was := {}         # unit id -> where the group stood last step
+var _shift := {}       # unit id -> the shift_start its men were last paired for
+## A group's spot jumping further than this in one step was put there (the deployment, a test):
+## its men are put there with it.
+const JUMP := 30.0
+
+
+func _init(p_battle) -> void:
+	battle = p_battle
+	crowd = ClassDB.instantiate("Crowd")
+
+
+static func kind_of(u) -> int:
+	if u.type == "archers":
+		return 1
+	return 2 if u.is_cav() else 0
+
+
+## Foot pressing into open ground before them this step (3.4b): infantry fighting (or already
+## loose), not in shield wall, under arrows, in a lull, re-forming, in a manoeuvre, or giving ground
+## while an enemy still presses its front (once nobody is before it, the slider no longer holds it);
+## nor after Halt in the fight, till that fight is over.
+func flows(u) -> bool:
+	if u.type != "infantry" or u.state == "routing" or u.state == "gone":
+		return false
+	if u.halted:
+		if u.state != "fighting":
+			u.halted = false   # (that fight is over: the next one draws them in again)
+		return false
+	if u.state == "fighting":
+		u.fought_at = battle.time
+	elif not u.loose and battle.time - u.fought_at > Rules.PRESS_AFTER:
+		return false
+	if u.shield or u.cover or u.withdrawing or u.step_back > 0.0 or u.col or u.push < 0.0:   # (giving ground: being pushed back, or stepping back of its own will)
+		return false
+	if u.feign or u.bend > 0.0 or u.regroup or (u.reform_t < 1.0 and u.reform_from > 0):
+		return false
+	return not battle._all_paused(u)
+
+
+## The touches of the last step: {foe id: [his men striking our front, side, rear, our men touching him]}.
+func hits_of(u) -> Dictionary:
+	return _hits.get(u.id, {})
+
+
+## Before the first step: every man straight at his place.
+func place_all() -> void:
+	step(0.0)
+
+
+## One step: the groups' places to the bodies, the bodies walk, the touches come back.
+func step(dt: float) -> void:
+	var an := PackedFloat32Array()
+	for u in battle.units:
+		if u.state == "gone":
+			if _sizes.has(u.id):
+				crowd.remove(u.id)
+				_sizes.erase(u.id)
+				_layout.erase(u.id)
+			continue
+		var n: int = u.count()
+		var k := kind_of(u)
+		var sz = _sizes.get(u.id)
+		if sz == null or sz[0] != n or sz[1] != k:
+			var b: Vector2 = RIDER_BODY if k == 2 else (ARCHER_BODY if k == 1 else FOOT_BODY)
+			crowd.group(u.id, u.side, k, n, b.x, b.y, RIDER_MASS if k == 2 else 1.0)
+			_sizes[u.id] = [n, k]
+		if _was.has(u.id) and (_was[u.id] as Vector2).distance_to(u.pos) > JUMP:
+			crowd.reset(u.id)
+		_was[u.id] = u.pos
+		var mode := M_SLOTS
+		var speed: float = u.speed_now
+		var dir := Vector2.ZERO
+		var press := 0.0
+		if u.state == "routing" or not (u.col or _shifting(u)):
+			_send_layout(u, n)   # (where a new man stands, and where they re-form)
+		if u.state == "routing" and not u.run_stop:
+			mode = M_FLEE
+			dir = _run_dir(u)
+			speed = Rules.RUN_SPEED * (4.0 if u.is_cav() else 1.0)   # riders gallop away (D)
+		elif u.state != "routing" and (u.col or _shifting(u)):
+			mode = M_WORLD
+			var to := _world_places(u)
+			if not u.col and _shift.get(u.id, -1.0) != u.shift_start:
+				# a new shape: each man rides to the place the rule pairs him with, the short
+				# way, none crossing (the same pairing that times their arrivals: battle._arrivals)
+				_shift[u.id] = u.shift_start
+				var pl := Ride.men_of(u, battle.time)
+				if pl.size() == n and u.shift_from.size() >= n:
+					var map := Ride.match_men(u.shift_from, pl, u.shift_mode, u.shift_axis, u.shift_centre)
+					var order := PackedFloat32Array()
+					order.resize(n)
+					for i in n:
+						order[i] = map[i]
+					crowd.permute(u.id, order)
+			crowd.world(u.id, to)
+			if not u.col:
+				speed = Ride.FORM_SPEED   # at a canter to their new places (6.5)
+		else:
+			if u.state == "fighting" and not u.withdrawing and u.step_back <= 0.0 and not battle._all_paused(u):
+				press = PRESS
+		if (u.wrap > 0.0 and u.wrap < 1.0) or (u.reform_t < 1.0 and u.reform_from > 0):
+			speed = maxf(speed, Rules.walk_speed(u.type))   # walking to their new places: the ends closing round, or re-forming
+		if u.feign and u.feign_kind == "wings":
+			speed = maxf(speed, u.feign_speed)   # the ends marching forward (6.4c)
+		var flow := flows(u)
+		if flow or u.loose or u.regroup:
+			speed = maxf(speed, Rules.walk_speed(u.type))   # walking into open ground, or back into their ranks (3.4b)
+		var catchup := 0.8 if k != 2 else 2.5
+		if u.state == "routing":
+			catchup = 0.6   # re-forming: they walk back into their ranks
+		an.append_array([u.id, u.pos.x, u.pos.y, u.angle, speed, mode, -1, dir.x, dir.y, press, catchup, Rules.files_of(n, u.shape()), 1.0 if flow else 0.0, 1.0 if u.loose and u.state != "routing" else 0.0])
+	crowd.anchors(an)
+	crowd.step(dt)
+	_read_hits()
+	# a running crowd is where its men are: the group follows them; so is a loose group (3.4b)
+	for u in battle.units:
+		if not _sizes.has(u.id) or u.state == "gone":
+			continue
+		if u.state == "routing" and not u.run_stop:
+			var r: PackedFloat32Array = crowd.report(u.id)
+			u.pos = Vector2(r[0], r[1])
+			_was[u.id] = u.pos
+			continue
+		if u.state == "routing":
+			u.loose = false
+			u.regroup = false
+			continue
+		if u.loose or flows(u):
+			var r: PackedFloat32Array = crowd.report(u.id)
+			if not u.loose and r[8] > 0.0:
+				u.loose = true
+				battle.went_loose(u)
+			if u.loose:
+				u.pos = Vector2(r[0], r[1])
+				_was[u.id] = u.pos
+		elif u.regroup:
+			var r: PackedFloat32Array = crowd.report(u.id)
+			if r[3] <= maxf(2.0, u.count() * 0.02):
+				u.regroup = false   # back in their ranks
+
+
+func _read_hits() -> void:
+	_hits.clear()
+	var con: PackedFloat32Array = crowd.contacts()
+	for q in con.size() / 6:
+		var g := int(con[q * 6])
+		var foe := int(con[q * 6 + 1])
+		if not _hits.has(g):
+			_hits[g] = {}
+		_hits[g][foe] = [con[q * 6 + 2], con[q * 6 + 3], con[q * 6 + 4], con[q * 6 + 5]]
+
+
+## The way a running man goes: the group's way out (battle.gd), home once clear.
+func _run_dir(u) -> Vector2:
+	var way: Vector2 = u.run_dir if u.run_dir != Vector2.ZERO else battle._rout_dir(u)
+	if u.fleeing:
+		way = (battle.camp_back[u.side] * 2.0 + way).normalized()
+	return way.normalized()
+
+
+## Still riding to their places in a new shape (a column formed or broken, a split, a join)?
+func _shifting(u) -> bool:
+	if u.shift_from.is_empty():
+		return false
+	if not u.form_at.is_empty():
+		return battle.time < u.form_end + 1.0   # till the last of them is due at his place (battle._arrivals)
+	var k: Dictionary = Rules.KINDS[u.type]
+	var far: float = maxf(Rules.size_of(u.type, u.count(), u.shape()).x, ceilf(float(u.count()) / Ride.COL_FILES) * float(k["rank_depth"])) * 1.6 + 60.0
+	return battle.time - u.shift_start < far / (Ride.FORM_SPEED * 0.8)
+
+
+## Riders on a route or riding to their places in a new shape: each man's place on the ground.
+func _world_places(u) -> PackedFloat32Array:
+	var to := Ride.men_of(u, battle.time)
+	var out := PackedFloat32Array()
+	out.resize(to.size() * 3)
+	for i in to.size():
+		out[i * 3] = to[i].x
+		out[i * 3 + 1] = to[i].y
+		out[i * 3 + 2] = to[i].z
+	return out
+
+
+## Each man's place in the group's own frame (x across the front, -y toward it) and how he
+## faces, against the group's facing. Laid out again only when the shape changes.
+func _send_layout(u, n: int) -> void:
+	var reforming: bool = u.reform_t < 1.0 and u.reform_from > 0 and u.state != "routing"
+	var key := [u.type, n, u.shape(), u.bend, u.hollow, u.wrap, u.wrap_on, u.held, u.turn, u.both, u.reform_from, u.reform_t if reforming else 1.0]
+	if _layout.get(u.id) == key:
+		return
+	_layout[u.id] = key
+	crowd.slots(u.id, local_places(u, n, reforming))
+
+
+func local_places(u, n: int, reforming: bool) -> PackedFloat32Array:
+	var k: Dictionary = Rules.KINDS[u.type]
+	var fr := float(k["frontage"])
+	var rd := float(k["rank_depth"])
+	var files: int = Rules.files_of(n, u.shape())
+	var s: Vector2 = Rules.size_of(u.type, n, u.shape())
+	var rows: int = ceili(float(n) / files)
+	var banded: bool = Rules.banded(u.type)
+	var sl := Rules.slots_of(u.type, n, u.shape()) if banded else PackedVector2Array()
+	var start := Ride.reform_starts(u.type, n, u.reform_from, u.ranks) if reforming else PackedVector2Array()
+	var ease := smoothstep(0.0, 1.0, u.reform_t)
+	var bend: float = u.bend
+	var half_w: float = s.x * 0.5
+	var front_ly: float = -s.y * 0.5 + rd * 0.5
+	var back_from: int = rows - rows / 2 if u.both else 1 << 30
+	var close_len: float = Rules.u_close_len(half_w, front_ly, s.y, fr, bend, u.hollow, u.wrap_on, rd, u.held) if u.wrap > 0.0 and bend > 0.0 else 0.0
+	var out := PackedFloat32Array()
+	out.resize(n * 3)
+	for i in n:
+		var r: int = i / files
+		var lx: float = -s.x * 0.5 + (i % files + 0.5) * fr
+		var ly: float = -s.y * 0.5 + (r + 0.5) * rd
+		if banded:
+			lx = sl[i].x
+			ly = sl[i].y
+		# a feigned retreat: each man turns about where he stands (the line never turns: 4.5);
+		# only those who run back: the ends hold their ground, facing the enemy
+		var face: float = PI * u.turn
+		if u.turn > 0.0 and not u.is_cav():
+			face = PI * u.turn * clampf(Rules.u_goes_back(lx, half_w, Vector2.ZERO) * 3.0, 0.0, 1.0)
+		if reforming:
+			lx = lerpf(start[i].x, lx, ease)
+			ly = lerpf(start[i].y, ly, ease)
+		if bend > 0.0:
+			# the U, and its ends closing round an enemy in it, turned inward (6.4b)
+			var q := Rules.u_place(lx, ly, half_w, front_ly, s.y, fr, bend, u.hollow, u.wrap, u.wrap_on, close_len, u.held)
+			lx = q.x
+			ly = q.y
+			face += q.z
+		if r >= back_from:
+			face = PI   # facing both ways: the back half turned round (4.4)
+		out[i * 3] = lx
+		out[i * 3 + 1] = ly
+		out[i * 3 + 2] = face
+	return out

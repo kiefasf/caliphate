@@ -1,0 +1,4 @@
+﻿Ground textures from ambientCG (https://ambientcg.com), licensed CC0 1.0 (public domain).
+grass.jpg = Grass004 (1K, colour map)
+earth.jpg = Ground037 (1K, colour map)
+sand.jpg  = Ground054 (1K, colour map)

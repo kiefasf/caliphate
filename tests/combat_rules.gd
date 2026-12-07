@@ -1,0 +1,333 @@
+extends SceneTree
+## Checks the combat maths (Game Design, section 8) against the worked examples there.
+## Run: --headless --path . --script res://tests/combat_rules.gd
+
+const BattlefieldScript = preload("res://scripts/battle/battlefield.gd")
+const BattleScript = preload("res://scripts/battle/battle.gd")
+const Unit = preload("res://scripts/battle/unit.gd")
+const UnitTypes = preload("res://scripts/battle/unit_types.gd")
+const Rules = preload("res://scripts/rules/rules.gd")
+
+const UP := -PI / 2.0
+const DOWN := PI / 2.0
+const AT := Vector2(4000, 2600)
+
+var fails := 0
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _check(ok: bool, text: String) -> void:
+	print("%s  %s" % ["PASS" if ok else "FAIL", text])
+	if not ok:
+		fails += 1
+
+
+## An empty field: no armies, no AI, no messengers.
+func _battle() -> Array:
+	var field = BattlefieldScript.new()
+	root.add_child(field)
+	var b = BattleScript.new()
+	b.field = field
+	b.messengers = false
+	root.add_child(b)
+	await process_frame
+	b.set_process(false)
+	b.start(4242)
+	b.units.clear()
+	b.ais.clear()
+	b.pairs.clear()
+	b.victory_rules = false
+	return [field, b]
+
+
+func _done(fb: Array) -> void:
+	fb[1].free()
+	fb[0].free()
+
+
+func _unit(b, side: int, type: String, men: int, ranks: int, pos: Vector2, angle: float):
+	var u = Unit.new()
+	u.setup(b.units.size(), side, type, "%s %d" % [type, b.units.size()], UnitTypes.TYPES, float(men) / float(UnitTypes.TYPES[type]["men"]))
+	u.ranks = ranks
+	u.pos = pos
+	u.angle = angle
+	b.units.append(u)
+	return u
+
+
+## Puts b's front 0.05 m from a's front, facing it: shield to shield, as fronts close up when they
+## meet (the men's bodies then step up until they touch: 3.4a).
+func _facing(b, a, other) -> void:
+	other.pos = a.pos + Vector2.from_angle(a.angle) * (a.depth() / 2.0 + other.depth() / 2.0 + 0.05)
+	other.angle = a.angle + PI
+
+
+func _run_for(b, seconds: float) -> void:
+	var end: float = b.time + seconds
+	while b.time < end - 0.0001:
+		b._step()
+
+
+func _touch(u, foe) -> Dictionary:
+	for t in u.touches:
+		if t["foe"] == foe:
+			return t
+	return {}
+
+
+## All of u's touches with foe added up: his men striking us, ours striking him.
+func _sum(u, foe) -> Vector2:
+	var v := Vector2.ZERO
+	for t in u.touches:
+		if t["foe"] == foe:
+			v += Vector2(float(t["foe_men"]), float(t["my_men"]))
+	return v
+
+
+## The men take a moment to step up to each other once their groups meet (3.4a).
+const SETTLE := 3.0
+
+
+func _run() -> void:
+	# 1. Two equal groups of 1,000 (100 wide) face to face: about 25 men each in 30 minutes,
+	#    because they fight 15 minutes, pause 5, fight 10.
+	var fb: Array = await _battle()
+	var b = fb[1]
+	var a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	var e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
+	_facing(b, a, e)
+	_run_for(b, SETTLE)
+	var t: Dictionary = _touch(a, e)
+	_check(t.get("edge") == "front" and t.get("foe_edge") == "front", "face to face: both touch front to front (%s, %s)" % [t.get("edge"), t.get("foe_edge")])
+	_check(absf(float(t.get("foe_men", 0)) - 100.0) < 0.01, "face to face: 100 enemy men touching (%.1f): every front man body to body with one of ours" % float(t.get("foe_men", 0)))
+	_run_for(b, 15.0 * 60.0 - b.time - 1.0)
+	var at15: float = 1000.0 - a.men
+	_check(absf(at15 - 15.0) < 0.15, "after 15 minutes each has lost 15 (%.2f)" % at15)
+	_run_for(b, 60.0)
+	var gap: float = a.pos.distance_to(e.pos) - (a.depth() + e.depth()) / 2.0
+	_check(b._paused(a, e), "at 15 minutes they pause")
+	_check(absf(gap - (0.05 + 2.0 * Rules.PAUSE_STEP)) < 0.2, "in the pause they stand %.1f m apart (each stepped back %d m)" % [gap, int(Rules.PAUSE_STEP)])
+	var in_pause: float = 1000.0 - a.men
+	_run_for(b, 3.0 * 60.0)
+	_check(absf((1000.0 - a.men) - in_pause) < 0.0001, "nobody falls during the pause")
+	_run_for(b, 26.0 * 60.0 + 59.0 - (b.time))   # to 30 minutes
+	_run_for(b, 30.0 * 60.0 - b.time)
+	var lost: float = 1000.0 - a.men
+	_check(absf(lost - 25.0) < 0.6 and absf((1000.0 - e.men) - lost) < 0.001, "after 30 minutes each has lost about 25 (%.2f and %.2f)" % [lost, 1000.0 - e.men])
+	_check(absf(a.dead - lost / 3.0) < 0.01, "a third of them dead in a frontal fight (%.2f dead, %.2f wounded)" % [a.dead, a.wounded])
+	gap = a.pos.distance_to(e.pos) - (a.depth() + e.depth()) / 2.0
+	_check(not b._paused(a, e) and gap < 1.2, "they closed again after the pause (%.2f m apart)" % gap)
+	_done(fb)
+
+	# 2. The example in 8.5: Infantry 1 (1,000) fights 1,000 face to face; 250 riders hit its
+	#    rear; about 105 touch the rear edge (the riders stand in irregular bands, 6.5). Its danger
+	#    bar jumps past the mark and it falls back at once, out through an open side, since the
+	#    riders stand behind it.
+	fb = await _battle()
+	b = fb[1]
+	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
+	_facing(b, a, e)
+	var r = _unit(b, 1, "mobile", 250, 2, Vector2.ZERO, UP)
+	r.pos = a.pos - Vector2.from_angle(a.angle) * (a.depth() / 2.0 + r.depth() / 2.0 + 1.0)
+	while a.state != "routing" and b.time < SETTLE:
+		b._step()
+	var rear_n := 0.0
+	var side_n := 0.0
+	for x in a.touches:
+		if x["foe"] == r:
+			rear_n += float(x["foe_men"]) if x["edge"] == "rear" else 0.0
+			side_n += float(x["foe_men"]) if x["edge"] == "side" else 0.0
+	_check(rear_n > 0.0, "riders behind it strike its rear (%.0f, and %.0f round its corners on a side)" % [rear_n, side_n])
+	# riders ride up wherever there is room: no more than its rear rank holds, one to a pace
+	_check(rear_n >= 60.0 and rear_n <= 100.0, "%.0f riders strike its 100 m rear: no more than one a pace, the gaps between their bands filling" % rear_n)
+	_check(a.trapped and not b._paused(a, e), "a group hit in the rear gets no pause")
+	# its bar: the front men at 0.01, the riders on its rear at 0.15 and those on its side at 0.05, for a whole burst
+	var front_n: float = float(_touch(a, e).get("foe_men", 0))
+	var want_bar: float = (1000.0 - a.men + (front_n * Rules.KILL["front"] + rear_n * Rules.KILL["rear"] + side_n * Rules.KILL["side"]) * Rules.BAR_HORIZON / 60.0) / 1000.0
+	_check(absf(a.bar - want_bar) < 0.002 and a.bar >= Rules.BAR_BACK * 0.75, "its danger bar: %.1f%% (%.0f front men x %s and %.0f riders x %s for %d min: %.1f%%)" % [100.0 * a.bar, front_n, str(Rules.KILL["front"]), rear_n, str(Rules.KILL["rear"]), roundi(Rules.BAR_HORIZON / 60.0), 100.0 * want_bar])
+	while a.state != "routing" and b.time < 30.0:
+		b._step()
+	_check(a.state == "routing" and not a.fleeing, "past the %d%% mark it falls back at once (it doesn't flee)" % roundi(100.0 * Rules.BAR_BACK))
+	_check(a.run_dir != Vector2.ZERO and absf(a.run_dir.dot(a.facing())) < 0.01, "the riders block the way back: it goes out through a side")
+	_check(r.men == 250.0, "the riders lose nobody: the infantry face the other way")
+	_done(fb)
+
+	# 3. Riders hitting a side: the side edge is the end man of each rank.
+	fb = await _battle()
+	b = fb[1]
+	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	r = _unit(b, 1, "mobile", 250, 2, Vector2.ZERO, PI)   # facing west, at a's east end
+	r.pos = a.pos + Vector2(a.width() / 2.0 + r.depth() / 2.0 + 1.0, 0.0)
+	_run_for(b, SETTLE)
+	t = _touch(a, r)
+	_check(t.get("edge") == "side", "riders at its end touch its side (%s)" % t.get("edge"))
+	_check(_sum(r, a).x <= 10.0, "of its men on that side only those with a rider before them strike back (%.0f: the corner men; the rest face the front)" % _sum(r, a).x)
+	var on_side: float = _sum(a, r).x
+	_check(on_side >= 8.0 and on_side <= a.depth() / 0.6 + 1.0, "%.0f riders strike its %.0f m side (no more than fit along it, a horse 0.6 m wide)" % [on_side, a.depth()])
+	var m0: float = a.men
+	var struck := 0.0
+	for i in 600:
+		b._step()
+		struck += _sum(a, r).x
+	_check(absf((m0 - a.men) - struck / 600.0 * Rules.KILL["side"]) < 0.02, "it loses %.2f a minute (%.1f riders on average x %s)" % [m0 - a.men, struck / 600.0, str(Rules.KILL["side"])])
+	_done(fb)
+
+	# 4. Pushing: 1,500 against 1,000, r = 1.5, so 0.05 m/s = 3 m a minute.
+	fb = await _battle()
+	b = fb[1]
+	a = _unit(b, 0, "infantry", 1500, 10, AT, UP)
+	e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
+	_facing(b, a, e)
+	var e0: Vector2 = e.pos
+	var a0: Vector2 = a.pos
+	_run_for(b, 5.0 * 60.0)
+	var pushed: float = e.pos.distance_to(e0)
+	_check(absf(pushed - 15.0) < 0.6, "the 1,000 are pushed back %.1f m in 5 minutes (3 m a minute)" % pushed)
+	_check(absf(a.pos.distance_to(a0) - pushed) < 1.2, "the 1,500 follow them (%.1f m)" % a.pos.distance_to(a0))
+	_done(fb)
+
+	# 5. Equal numbers: nobody is pushed.
+	fb = await _battle()
+	b = fb[1]
+	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
+	_facing(b, a, e)
+	e0 = e.pos
+	_run_for(b, 5.0 * 60.0)
+	_check(e.pos.distance_to(e0) < 0.05, "equal numbers: nobody moves (%.3f m)" % e.pos.distance_to(e0))
+	_done(fb)
+
+	# 6. Surrounded: front, rear and both sides held. Past the mark it can't fall back, so it
+	#    stands; at the end of the bar it flees the field.
+	fb = await _battle()
+	b = fb[1]
+	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
+	_facing(b, a, e)
+	r = _unit(b, 1, "mobile", 300, 3, Vector2.ZERO, UP)
+	r.pos = a.pos - Vector2.from_angle(a.angle) * (a.depth() / 2.0 + r.depth() / 2.0 + 1.0)
+	for s in [-1.0, 1.0]:
+		var f = _unit(b, 1, "infantry", 300, 10, Vector2.ZERO, PI if s > 0.0 else 0.0)
+		f.pos = a.pos + Vector2(s * (a.width() / 2.0 + f.depth() / 2.0 + 0.5), 0.0)
+		b.command({"kind": "attack", "unit": f.id, "target": a.id, "fast": false})   # they keep pressing in as its line shrinks
+	var stood_past := false
+	var peak := 0.0
+	while b.time < 60.0 * 60.0 and a.state != "routing":
+		b._step()
+		stood_past = stood_past or a.bar >= Rules.BAR_BACK
+		peak = maxf(peak, a.bar)
+	_check(stood_past, "surrounded, past the %d%% mark it stands" % roundi(100.0 * Rules.BAR_BACK))
+	var where := ""
+	for x in b.units.slice(1):
+		where += " [%d %s at %.1f,%.1f w%.1f d%.1f]" % [int(x.men), x.state, x.pos.x - a.run_from.x, x.pos.y - a.run_from.y, x.w, x.d]
+	_check(a.state == "routing" and a.fleeing and peak >= Rules.BAR_FLEE, "at %.1f%% it flees the field (%d of 1,000 left, %s in; a w%.1f d%.1f; fleeing %s; run_dir %s;%s)" % [100.0 * peak, int(a.men), Rules.time_text(b.time), a.w, a.d, a.fleeing, str(a.run_dir), where])
+	_done(fb)
+
+	# 6b. A new fight counts afresh: re-formed after falling back, its count starts from the men
+	#     it has then.
+	fb = await _battle()
+	b = fb[1]
+	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	b.camp_front[0] = AT + Vector2(0, 5000)
+	b.camp_back[0] = Vector2.DOWN
+	a.men = 900.0
+	a.fight_n0 = 1000.0
+	b._start_rout(a, "test")
+	while a.state == "routing" and b.time < 600.0:
+		b._step()
+	e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
+	_facing(b, a, e)
+	b._step()
+	b._step()
+	_check(absf(a.fight_n0 - a.men) < 0.1 and a.bar < 0.05, "re-formed and struck again: the new fight counts from %d men (bar %.1f%%)" % [int(a.fight_n0), 100.0 * a.bar])
+	_done(fb)
+
+	# 7. Chasing: riders behind running men cut them down at 0.3 each a minute.
+	fb = await _battle()
+	b = fb[1]
+	a = _unit(b, 0, "infantry", 1000, 10, AT, DOWN)   # running south, away from the riders
+	r = _unit(b, 1, "mobile", 250, 2, Vector2.ZERO, DOWN)
+	r.pos = a.pos - Vector2.from_angle(a.angle) * (a.depth() / 2.0 + r.depth() / 2.0 + 1.0)
+	b.running_rules = false   # (settling: the riders would break it in 2 s)
+	_run_for(b, SETTLE)
+	a.state = "routing"
+	a.run_stop = true   # (standing: only the chasing rate is checked here)
+	m0 = a.men
+	b._step()
+	var on_them: float = _sum(a, r).x
+	var want: float = on_them * Rules.KILL_CHASE_RIDER * Rules.STEP / 60.0
+	_check(absf((m0 - a.men) - want) < 1e-6 and want > 0.0, "running men lose %.4f in one step (%.1f riders x 0.3 a minute)" % [m0 - a.men, on_them])
+	_done(fb)
+
+	# 8. Running back (8.6): a bowshot back, then they stop and re-form; on while the enemy is on
+	# their heels, at most two bowshots; never past their camp.
+	fb = await _battle()
+	b = fb[1]
+	a = _unit(b, 0, "infantry", 1000, 10, AT, DOWN)
+	e = _unit(b, 1, "infantry", 1000, 10, AT + Vector2(0, -1000), DOWN)
+	b.camp_front[0] = AT + Vector2(0, 5000)
+	b.camp_back[0] = Vector2.DOWN
+	b._start_rout(a, "test")
+	while not a.run_stop and b.time < 600.0:
+		b._step()
+	var ran: float = a.pos.distance_to(a.run_from)
+	_check(absf(ran - Rules.RUN_BACK) < 1.0, "running men stop %.0f m back (a bowshot, %.0f m)" % [ran, Rules.RUN_BACK])
+	_run_for(b, Rules.REFORM_TIME - 1.0)
+	var still_running: bool = a.state == "routing"
+	_run_for(b, 2.0)
+	_check(still_running and a.state == "idle", "then re-form in %s and take orders again" % Rules.time_text(Rules.REFORM_TIME))
+	# an enemy on their heels: on to two bowshots
+	a.state = "idle"
+	e.pos = a.pos + Vector2(0, -(a.depth() + e.depth()) * 0.5 - 10.0)
+	b._start_rout(a, "test")
+	while not a.run_stop and b.time < 1200.0:
+		e.pos = a.pos + Vector2(0, -(a.depth() + e.depth()) * 0.5 - 10.0)   # (kept on their heels)
+		b._step()
+	ran = a.pos.distance_to(a.run_from)
+	_check(absf(ran - Rules.RUN_BACK_MAX) < 1.0, "chased, they run on to %.0f m (two bowshots, %.0f m)" % [ran, Rules.RUN_BACK_MAX])
+	# their camp 100 m behind: they stop at its front
+	a.state = "idle"
+	e.pos = AT + Vector2(0, -3000)
+	b.camp_front[0] = a.pos + Vector2(0, 100.0 + a.depth() * 0.5)
+	b._start_rout(a, "test")
+	while not a.run_stop and b.time < 1800.0:
+		b._step()
+	ran = a.pos.distance_to(a.run_from)
+	_check(ran > 99.0 and ran < 102.0, "their camp 100 m behind: they stop at it, %.0f m back" % ran)
+	_done(fb)
+
+	# 9. Arrows: 100 archers at 100 m empty their quivers in about 6 minutes, putting out about 17
+	#    riders (riders ride on under arrows: no shields; foot would stand under theirs, 9.1).
+	fb = await _battle()
+	b = fb[1]
+	var arch = _unit(b, 0, "archers", 100, 4, AT, UP)
+	e = _unit(b, 1, "mobile", 1000, 10, Vector2.ZERO, DOWN)
+	e.pos = arch.pos + Vector2(0, -(arch.depth() / 2.0 + 100.0 + e.depth() / 2.0))
+	b.command({"kind": "fire", "unit": arch.id, "target": e.id})
+	_run_for(b, 7.0 * 60.0)
+	_check(arch.arrows <= 0.0 and absf((1000.0 - e.men) - 17.5) < 0.2, "100 archers at 100 m: out of arrows, %.1f riders put out" % (1000.0 - e.men))
+	_done(fb)
+
+	# 10. The battle ends only when every group of one side is running (your decision).
+	fb = await _battle()
+	b = fb[1]
+	b.victory_rules = true
+	var p1 = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	var q1 = _unit(b, 1, "infantry", 1000, 10, AT + Vector2(0, -2000), DOWN)
+	var q2 = _unit(b, 1, "infantry", 1000, 10, AT + Vector2(400, -2000), DOWN)
+	q1.state = "routing"
+	q1.can_rally = false
+	b._step()
+	var one_left: bool = b.winner == -1
+	q2.state = "routing"
+	q2.can_rally = false
+	b._step()
+	_check(one_left and b.winner == 0, "one enemy group still standing: the battle goes on; all running: it ends")
+	_done(fb)
+
+	print("ALL PASS" if fails == 0 else "%d FAILED" % fails)
+	quit()

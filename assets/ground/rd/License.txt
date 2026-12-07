@@ -1,0 +1,2 @@
+Made by tools/make_rd_ground.gd from rubberduck's "updated grassland tileset (stylized)" (CC0),
+https://opengameart.org/content/updated-grassland-tileset-stylized

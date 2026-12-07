@@ -1,0 +1,918 @@
+extends PanelContainer
+## The order pop-up (Game Design 6.1, 6.2): right-click one of your groups or its general and
+## a small sheet of parchment opens beside it, with tabs like a browser's. Each kind of group
+## shows only its own orders, each with a line saying what it does. Choosing one closes it and
+## the battle takes the order from there (battle.gd begin_order): Move turns the cursor into
+## the group's rectangle (6.3). Esc or a right-click elsewhere closes it.
+
+const Parchment = preload("res://scripts/ui/parchment.gd")
+const Rules = preload("res://scripts/rules/rules.gd")
+const DangerBar = preload("res://scripts/ui/danger_bar.gd")
+const INK := Color("3b2611")
+
+signal chosen(kind: String, unit)
+
+## Each order: [key, name, what it does, built yet]
+const ORDERS := {
+	"move": ["Move", "The cursor becomes the group. Click where it should stand; it keeps its facing.", true],
+	"cancel": ["Cancel the order", "Stop it and go back to the formation they had before it.", true],
+	"halt": ["Halt", "Stop where they stand: stop a march, or stop chasing an enemy who runs. To go after him again, Move them to him.", true],
+	"feign": ["Feigned retreat", "The riders wheel about and gallop back as if beaten, to where you click; there they wheel to face the enemy again. Whoever was fighting them follows, out of order.", true],
+	"backstep": ["Backstep U", "The centre walks back to where you click, facing the enemy; the ends hold their ground, making a U. An enemy fighting them follows in, and the ends close round him in files.", true],
+	"wings": ["Wings forward", "The Roman way (Ilipa): the centre holds, the ends march forward file by file to where you click, making a U open toward the enemy. An enemy fighting the centre is then inside it, and the ends close round him in files.", true],
+	"rect": ["Width and depth", "Choose how wide and how deep the group stands.", true],
+	"shield": ["Shield wall", "Shields up: arrows hit a tenth as often, but the group can't move or push.", true],
+	"both": ["Face both ways", "The back half of the ranks turns to face the rear, to fight an enemy behind.", true],
+	"slider": ["Push, hold or give", "How hard to press the enemy while in contact.", true],
+	"route": ["Charge along a route", "Press within 50 m of the riders and draw the path. They ride it as a column at the trot, charge over the last stretch, and form line facing the way they rode.", true],
+	"split": ["Split", "Divide the riders into two groups, each with its own general.", true],
+	"join": ["Join", "Ride up beside another part and become one group again.", true],
+	"fire": ["Fire at a group", "Click the enemy group to shoot at. They shoot at it, and only at it, until you tell them otherwise: another group can come at them unshot. 35 arrows a man, then a wait for fresh ones while they can't keep anyone off.", true],
+	"stop_fire": ["Stop firing", "Hold your arrows: they stop as soon as the order reaches them. Arrows not shot are kept.", true],
+}
+
+## The tabs of each kind of group (6.2).
+const TABS := {
+	"infantry": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["backstep", "wings"]], ["Arrangement", ["rect", "shield", "both"]], ["Engagement", ["slider"]]],
+	"mobile": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["route", "feign", "split", "join"]], ["Arrangement", ["rect"]], ["Engagement", ["slider"]]],
+	"archers": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["fire", "stop_fire"]]],
+}
+
+var battle
+var unit = null
+var _title: Label
+var _about: Label
+var _danger   # the group's danger bar (8.5), under its name
+var _tab_row: HBoxContainer
+var _list: VBoxContainer
+var _tab := 0
+var _tab_of := {}   # kind of group -> the tab last used for it
+var _at := Vector2.ZERO   # where it was opened (screen)
+var _clear := Rect2()     # the group on the screen: the pop-up opens beside it, not over it
+var _placed_size := Vector2.ZERO
+
+
+func _ready() -> void:
+	theme = Parchment.theme()
+	add_theme_stylebox_override("panel", Parchment.panel_style())
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	draw.connect(func() -> void: Parchment.draw_edges(self))
+	visible = false
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 0)
+	add_child(box)
+
+	# the group's name, what it is, and a close mark
+	var head := HBoxContainer.new()
+	var names := VBoxContainer.new()
+	names.add_theme_constant_override("separation", -2)
+	names.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_title = Label.new()
+	_title.add_theme_font_override("font", Parchment.TITLE_FONT)
+	_title.add_theme_font_size_override("font_size", 27)
+	names.add_child(_title)
+	_about = Label.new()
+	_about.add_theme_font_size_override("font_size", 15)
+	_about.add_theme_color_override("font_color", Color(INK, 0.7))
+	names.add_child(_about)
+	head.add_child(names)
+	var x := Button.new()
+	x.text = "×"
+	x.flat = true
+	x.tooltip_text = "Close (Esc)"
+	x.add_theme_font_size_override("font_size", 24)
+	x.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	x.pressed.connect(close)
+	head.add_child(x)
+	box.add_child(head)
+	box.add_child(_gap(6))
+	_danger = DangerBar.new()
+	_danger.detailed = true
+	box.add_child(_danger)
+	box.add_child(_gap(8))
+
+	# the tabs, like a browser's: the open one joins the sheet below it
+	_tab_row = HBoxContainer.new()
+	_tab_row.add_theme_constant_override("separation", 2)
+	box.add_child(_tab_row)
+	var rule := ColorRect.new()
+	rule.color = Color(INK, 0.55)
+	rule.custom_minimum_size = Vector2(0, 1.5)
+	box.add_child(rule)
+	box.add_child(_gap(10))
+
+	_list = VBoxContainer.new()
+	_list.add_theme_constant_override("separation", 6)
+	box.add_child(_list)
+	box.add_child(_gap(10))
+
+	var hint := Label.new()
+	hint.text = "Esc or right-click elsewhere to close"
+	hint.add_theme_font_size_override("font_size", 13)
+	hint.add_theme_color_override("font_color", Color(INK, 0.5))
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	box.add_child(hint)
+
+
+func _gap(h: float) -> Control:
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(0, h)
+	return c
+
+
+func _kind(u) -> String:
+	return u.type if TABS.has(u.type) else "infantry"
+
+
+## Opens beside the group, at the click (screen position), kept on the screen.
+func open(u, at: Vector2, keep_clear := Rect2()) -> void:
+	unit = u
+	_title.text = u.name
+	_danger.unit = u
+	_warn_until = 0   # an old warning belongs to the last opening
+	var doing: String = {"idle": "standing", "moving": "on the move", "fighting": "fighting"}.get(u.state, u.state)
+	_about.text = "%s men, %s" % [_thousands(int(u.men)), doing]
+	_tab = clampi(int(_tab_of.get(_kind(u), 0)), 0, TABS[_kind(u)].size() - 1)
+	_fill()
+	visible = true
+	_at = at
+	_clear = keep_clear
+	_place()
+
+
+func close() -> void:
+	visible = false
+	unit = null
+
+
+func _thousands(n: int) -> String:
+	return "%d,%03d" % [n / 1000, n % 1000] if n >= 1000 else str(n)
+
+
+func _fill() -> void:
+	for c in _tab_row.get_children():
+		_tab_row.remove_child(c)   # (out now, so it measures only the new ones; freed later: it may be the tab just clicked)
+		c.queue_free()
+	for c in _list.get_children():
+		_list.remove_child(c)
+		c.queue_free()
+	if unit == null:
+		return
+	_tab_of[_kind(unit)] = _tab
+	var tabs: Array = TABS[_kind(unit)]
+	for i in tabs.size():
+		var t := Button.new()
+		t.text = tabs[i][0]
+		t.focus_mode = Control.FOCUS_NONE
+		var on := i == _tab
+		t.add_theme_stylebox_override("normal", _tab_style(on))
+		t.add_theme_stylebox_override("hover", _tab_style(on, true))
+		t.add_theme_stylebox_override("pressed", _tab_style(on))
+		t.add_theme_font_size_override("font_size", 16)
+		t.add_theme_color_override("font_color", INK if on else Color(INK, 0.6))
+		t.add_theme_color_override("font_hover_color", INK)
+		t.pressed.connect(func() -> void:
+			_tab = i
+			_fill()
+			_place())
+		_tab_row.add_child(t)
+	for key in tabs[_tab][1]:
+		if key == "rect":
+			_list.add_child(_arrange_box())
+		elif key == "slider":
+			_list.add_child(_engage_box())
+		elif key == "wings" and (unit.feign or unit.bend > 0.0):
+			continue   # (one "Straighten the line" for a bent line)
+		elif key in ["feign", "backstep", "wings"]:
+			_list.add_child(_manoeuvre_box(key))
+		elif key == "split":
+			_list.add_child(_split_box())
+		elif key == "join":
+			_list.add_child(_join_box())
+		elif key == "general":
+			_list.add_child(_general_box())
+		else:
+			_list.add_child(_order_button(key))
+	# Cancel (6.7), under every tab while an order is under way or on its way
+	if unit.side == battle.me and battle.cancellable(unit) != "":
+		_list.add_child(_order_button("cancel"))
+
+
+## A tab: the open one is paper with an inked edge; the others lie behind, darker.
+func _tab_style(on: bool, hover := false) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(1.0, 0.97, 0.86, 0.55) if on else Color(0.45, 0.3, 0.12, 0.22 if hover else 0.13)
+	sb.border_color = Color(INK, 0.75 if on else 0.3)
+	sb.border_width_left = 1
+	sb.border_width_right = 1
+	sb.border_width_top = 2 if on else 1
+	sb.corner_radius_top_left = 6
+	sb.corner_radius_top_right = 6
+	sb.content_margin_left = 12
+	sb.content_margin_right = 12
+	sb.content_margin_top = 5
+	sb.content_margin_bottom = 4
+	return sb
+
+
+## An order: its name, and under it in a smaller hand what it does.
+func _order_button(key: String) -> Button:
+	var o: Array = _order_text(key)
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(330, 58)
+	b.focus_mode = Control.FOCUS_NONE
+	b.disabled = not o[2]
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if o[2] else Control.CURSOR_ARROW
+	var col := VBoxContainer.new()
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_theme_constant_override("separation", -1)
+	col.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	col.offset_left = 12
+	col.offset_top = 6
+	col.offset_right = -10
+	var name := Label.new()
+	name.text = o[0]
+	name.add_theme_font_override("font", Parchment.BOLD_FONT)
+	name.add_theme_font_size_override("font_size", 18)
+	name.add_theme_color_override("font_color", Color(INK, 1.0 if o[2] else 0.4))
+	name.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(name)
+	var what := Label.new()
+	what.text = o[1]
+	what.add_theme_font_size_override("font_size", 14)
+	what.add_theme_color_override("font_color", Color(INK, 0.72 if o[2] else 0.35))
+	what.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	what.custom_minimum_size = Vector2(300, 0)
+	what.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(what)
+	b.add_child(col)
+	b.pressed.connect(func() -> void:
+		var u = unit
+		close()
+		chosen.emit(key, u))
+	# tall enough for its text
+	b.custom_minimum_size.y = maxf(58.0, 22.0 + 20.0 * ceilf(Parchment.BODY_FONT.get_string_size(o[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x / 300.0) + 14.0)
+	return b
+
+
+func _process(_delta: float) -> void:
+	# its group has gone, or run: nothing to order
+	# its contents settle a frame after they change: keep it beside the group and on the screen
+	if visible and (size != _placed_size or get_combined_minimum_size() != size):
+		_place()
+	# the slider follows the fight: the numbers change, and with them where it may stand
+	if visible and is_instance_valid(_eng_slider) and _eng_slider.is_inside_tree():
+		_eng_t += _delta
+		if _eng_t >= 0.2:
+			_eng_t = 0.0
+			_engage_refresh()
+	if visible and (unit == null or not unit.is_active()):
+		close()
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if visible and event.is_pressed() and (event as InputEventKey).keycode == KEY_ESCAPE:
+		close()
+		get_viewport().set_input_as_handled()
+
+
+## Beside where it was opened, fitted to its contents and kept on the screen.
+func _place() -> void:
+	reset_size()
+	var vp := get_viewport().get_visible_rect().size
+	var room := Rect2(Vector2(8, 70), vp - Vector2(16, 78))
+	var p := _at + Vector2(28, -size.y * 0.35)
+	if _clear.size != Vector2.ZERO:
+		# beside the group: right of it, left of it, above it or below it, whichever fits first
+		var c := _clear.grow(14.0)
+		var mid_y := _at.y - size.y * 0.35
+		for q in [Vector2(c.end.x, mid_y), Vector2(c.position.x - size.x, mid_y), Vector2(_at.x - size.x * 0.5, c.position.y - size.y), Vector2(_at.x - size.x * 0.5, c.end.y)]:
+			var r := Rect2(q, size)
+			if room.encloses(Rect2(Vector2(r.position.x, room.position.y), Vector2(r.size.x, 1))) and q.x >= room.position.x and q.x + size.x <= room.end.x:
+				var fitted := Vector2(q.x, clampf(q.y, room.position.y, room.end.y - size.y))
+				if not Rect2(fitted, size).intersects(c):
+					p = fitted
+					break
+	elif p.x + size.x > vp.x - 8.0:
+		p.x = _at.x - 28.0 - size.x   # no room on the right: on its left
+	position = p.clamp(room.position, room.end - size)
+	_placed_size = size
+
+
+## An order's name, what it does, and whether it can be given now. Shield wall and facing
+## both ways switch off again with the same line; a group in shield wall can't move (4.3).
+func _order_text(key: String) -> Array:
+	var o: Array = ORDERS[key]
+	if not o[2]:
+		return ["%s   (later in this step)" % o[0], o[1], false]
+	if unit == null:
+		return o
+	match key:
+		"cancel":
+			var k: String = battle.cancellable(unit)
+			var on_way: bool = battle.order_on_way(unit, k) != null
+			var deep: int = int(unit.before.get("ranks", unit.ranks)) if not on_way else unit.ranks
+			var what: String = "Stop it and go back to the formation they had before it: %d deep, in a straight line%s." % [deep, " (the order is still on its way: the cancel follows it)" if on_way else ""]
+			return ["Cancel: %s" % battle.ORDER_NAMES.get(k, k), what, true]
+		"halt":
+			if unit.chasing:
+				return ["Halt the chase", "Stop going after the enemy and stand where they are. To go after him again, Move them to him.", true]
+		"shield":
+			if unit.shield:
+				return ["Leave the shield wall", "Lower the shields: the group can move and push again.", true]
+		"both":
+			if unit.both:
+				return ["Face the front only", "The back ranks turn to face the front again.", true]
+		"feign":
+			if unit.feign:
+				return ["Pull up", "Stop the flight where they are: they wheel to face the enemy again.", true]
+		"backstep", "wings":
+			if unit.shield:
+				return ["%s   (leave the shield wall first)" % o[0], o[1], false]
+			if unit.feign or unit.bend > 0.0:
+				return ["Straighten the line", "Cancel the U: the ends step back level with the centre. The enemy may attack while they do.", true]
+		"move":
+			if unit.shield:
+				return ["Move   (leave the shield wall first)", o[1], false]
+	return o
+
+
+# ---------------------------------------------------------------- the arrangement (4.1)
+
+var _want := 0              # the depth (ranks) being chosen
+var _depth_box: SpinBox
+var _width_box: SpinBox
+var _shape_text: Label
+var _pic: Control
+var _give: Button
+
+
+## The group's rectangle with every man in it, its depth and width to change with the arrows
+## or by typing, the usual formation and any saved ones as buttons, and the order to give.
+func _arrange_box() -> Control:
+	var n: int = unit.count()
+	_want = unit.ranks
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 7)
+	_pic = Control.new()
+	_pic.custom_minimum_size = Vector2(340, 104)
+	_pic.draw.connect(_draw_pic)
+	box.add_child(_pic)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	_depth_box = _spin(1, n)
+	_width_box = _spin(1, n)
+	row.add_child(_label("Deep", true))
+	row.add_child(_depth_box)
+	row.add_child(_label("ranks"))
+	var gap := Control.new()
+	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(gap)
+	row.add_child(_label("Wide", true))
+	row.add_child(_width_box)
+	row.add_child(_label("men"))
+	box.add_child(row)
+	_depth_box.value_changed.connect(func(v: float) -> void: _set_want(int(v)))
+	_width_box.value_changed.connect(func(v: float) -> void: _set_want(ceili(float(n) / maxf(v, 1.0))))
+	_shape_text = _label("")
+	_shape_text.add_theme_color_override("font_color", Color(INK, 0.72))
+	box.add_child(_shape_text)
+
+	# the usual one first, then the saved ones, and a button to save this one
+	var row2 := HFlowContainer.new()
+	row2.add_theme_constant_override("h_separation", 6)
+	row2.add_theme_constant_override("v_separation", 6)
+	var usual: int = Rules.KINDS[unit.type]["ranks"]
+	row2.add_child(_small("The usual rectangle formation", func() -> void: _set_want(usual)))
+	for r in _saved():
+		var rr: int = r
+		row2.add_child(_small("%d deep" % rr, func() -> void: _set_want(rr)))
+	row2.add_child(_small("Save this one", func() -> void:
+		var list := _saved()
+		if not _want in list:
+			list.append(_want)
+			list.sort()
+			Rules.Settings.put("arrangements", _kind(unit), list)
+			_fill()
+			_place()))
+	box.add_child(row2)
+
+	_give = Button.new()
+	_give.custom_minimum_size = Vector2(0, 40)
+	_give.focus_mode = Control.FOCUS_NONE
+	_give.pressed.connect(func() -> void:
+		var u = unit
+		var r := _want
+		close()
+		if battle != null:
+			battle.order_arrangement(u, r))
+	box.add_child(_give)
+	box.add_child(_gap(4))
+	_set_want(_want)
+	return box
+
+
+func _saved() -> Array:
+	return Array(Rules.Settings.get_v("arrangements", _kind(unit), [])).duplicate()
+
+
+func _set_want(r: int) -> void:
+	var n: int = unit.count()
+	_want = clampi(r, 1, n)
+	var files: int = Rules.files_of(n, _want)
+	_depth_box.set_value_no_signal(_want)
+	_width_box.set_value_no_signal(files)
+	var s: Vector2 = Rules.size_of(unit.type, n, _want)
+	_shape_text.text = "%s wide and %s deep" % [Rules.metres_text(s.x), Rules.metres_text(s.y)]
+	var same: bool = _want == unit.ranks
+	_give.disabled = same
+	_give.text = "Stand like this now" if same else "Give the order: %d deep, %d wide" % [_want, files]
+	_pic.queue_redraw()
+
+
+## The rectangle: every man a dot, the front at the top (the enemy's side), the shape it has
+## now drawn faintly behind for comparison.
+func _draw_pic() -> void:
+	var n: int = unit.count()
+	var r := Rect2(Vector2(4, 16), _pic.size - Vector2(8, 20))
+	var now: Vector2 = Rules.size_of(unit.type, n, unit.ranks)
+	var want: Vector2 = Rules.size_of(unit.type, n, _want)
+	var big := Vector2(maxf(now.x, want.x), maxf(now.y, want.y))
+	var sc := minf(r.size.x / big.x, r.size.y / big.y)
+	var top := r.position + Vector2(r.size.x * 0.5, 0.0)
+	# the shape it has now
+	var old_r := Rect2(top + Vector2(-now.x * sc * 0.5, 0.0), now * sc)
+	_pic.draw_rect(old_r, Color(INK, 0.25), false, 1.0)
+	# the shape chosen, every man in it
+	var k: Dictionary = Rules.KINDS[unit.type]
+	var files: int = Rules.files_of(n, _want)
+	var x0 := top.x - want.x * sc * 0.5
+	var dot := clampf(minf(float(k["frontage"]), float(k["rank_depth"])) * sc * 0.6, 1.0, 5.0)
+	var slots := Rules.slots_of(unit.type, n, _want)
+	var ink := Color(INK, 0.85)
+	for i in n:
+		var p := Vector2(top.x, top.y + want.y * sc * 0.5) + slots[i] * sc   # (the mobile unit in its irregular bands)
+		_pic.draw_rect(Rect2(p - Vector2.ONE * dot * 0.5, Vector2.ONE * dot), ink)
+	# the front, towards the enemy
+	_pic.draw_line(Vector2(x0, top.y - 2.0), Vector2(x0 + want.x * sc, top.y - 2.0), Color(0.55, 0.16, 0.08), 2.0)
+	_pic.draw_string(Parchment.BODY_FONT, Vector2(top.x - 18.0, top.y - 6.0), "front", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.55, 0.16, 0.08, 0.9))
+
+
+func _spin(lo: int, hi: int) -> SpinBox:
+	var s := SpinBox.new()
+	s.min_value = lo
+	s.max_value = hi
+	s.step = 1
+	s.rounded = true
+	s.custom_minimum_size = Vector2(84, 0)
+	s.select_all_on_focus = true
+	return s
+
+
+func _label(t: String, bold := false) -> Label:
+	var l := Label.new()
+	l.text = t
+	l.add_theme_font_size_override("font_size", 16)
+	if bold:
+		l.add_theme_font_override("font", Parchment.BOLD_FONT)
+	return l
+
+
+func _small(t: String, cb: Callable) -> Button:
+	var b := Button.new()
+	b.text = t
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_font_size_override("font_size", 15)
+	b.pressed.connect(cb)
+	return b
+
+
+# ---------------------------------------------------------------- the engagement slider (7.3)
+
+const STOPS := ["give", "hold", "push"]
+const STOP_NAMES := ["Give ground", "Hold", "Push"]
+var _eng_slider: HSlider
+var _eng_names: Array = []
+var _eng_text: Label
+var _eng_effect: Label
+var _eng_note: Label
+var _eng_t := 0.0
+var _asked := {}   # group id -> [setting, when asked (ms)]: until it reaches them
+var _warn := ""      # why a stop could not be chosen, shown a few seconds
+var _warn_until := 0
+
+
+## How hard to press the enemy before the group: give ground, hold, or push. Where it may
+## stand follows the numbers (7.3), and it moves to Push by itself when ours rise above his.
+func _engage_box() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	box.custom_minimum_size = Vector2(340, 0)
+	var head := _label("Push, hold or give", true)
+	head.add_theme_font_size_override("font_size", 18)
+	box.add_child(head)
+	var what := _label("How hard to press the enemy before the group, while face to face with him.")
+	what.add_theme_font_size_override("font_size", 14)
+	what.add_theme_color_override("font_color", Color(INK, 0.72))
+	what.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	what.custom_minimum_size = Vector2(330, 0)
+	box.add_child(what)
+	box.add_child(_gap(4))
+
+	_eng_slider = HSlider.new()
+	_eng_slider.min_value = 0
+	_eng_slider.max_value = 2
+	_eng_slider.step = 1
+	_eng_slider.tick_count = 3
+	_eng_slider.ticks_on_borders = true
+	_eng_slider.focus_mode = Control.FOCUS_NONE
+	_eng_slider.custom_minimum_size = Vector2(330, 30)
+	_eng_slider.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var line := StyleBoxFlat.new()
+	line.bg_color = Color(INK, 0.3)
+	line.content_margin_top = 2
+	line.content_margin_bottom = 2
+	line.set_corner_radius_all(2)
+	_eng_slider.add_theme_stylebox_override("slider", line)
+	var filled := StyleBoxFlat.new()
+	filled.bg_color = Color(INK, 0.3)
+	filled.content_margin_top = 2
+	filled.content_margin_bottom = 2
+	_eng_slider.add_theme_stylebox_override("grabber_area", filled)
+	_eng_slider.add_theme_stylebox_override("grabber_area_highlight", filled)
+	_eng_slider.add_theme_icon_override("grabber", _knob(false))
+	_eng_slider.add_theme_icon_override("grabber_highlight", _knob(true))
+	_eng_slider.add_theme_icon_override("grabber_disabled", _knob(false, true))
+	_eng_slider.add_theme_icon_override("tick", _tick())
+	_eng_slider.value_changed.connect(func(v: float) -> void: _engage_pick(int(v)))
+	box.add_child(_eng_slider)
+
+	# the three stops named under the slider: left, middle, right
+	var names := HBoxContainer.new()
+	_eng_names.clear()
+	for i in 3:
+		var l := _label(STOP_NAMES[i])
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l.horizontal_alignment = [HORIZONTAL_ALIGNMENT_LEFT, HORIZONTAL_ALIGNMENT_CENTER, HORIZONTAL_ALIGNMENT_RIGHT][i]
+		names.add_child(l)
+		_eng_names.append(l)
+	box.add_child(names)
+	box.add_child(_gap(4))
+
+	for k in 3:
+		var l := _label("")
+		l.add_theme_font_size_override("font_size", 15)
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size = Vector2(330, 0)
+		box.add_child(l)
+		if k == 0:
+			_eng_text = l
+		elif k == 1:
+			_eng_effect = l
+		else:
+			_eng_note = l
+			l.add_theme_color_override("font_color", Color(0.55, 0.16, 0.08, 0.9))
+	box.add_child(_gap(4))
+	_eng_t = 0.0
+	_engage_refresh()
+	return box
+
+
+## The slider's knob: a round seal, ink-brown with a gold rim.
+func _knob(hot: bool, off := false) -> ImageTexture:
+	var n := 22
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	var c := Vector2(n, n) * 0.5
+	var rim := Color(0.78, 0.6, 0.25) if not off else Color(INK, 0.3)
+	var fill := (Color(0.45, 0.27, 0.1) if hot else Color(0.33, 0.2, 0.08)) if not off else Color(INK, 0.2)
+	for y in n:
+		for x in n:
+			var d := Vector2(x + 0.5, y + 0.5).distance_to(c)
+			var a := clampf(n * 0.5 - d, 0.0, 1.0)
+			var col := rim if d > n * 0.5 - 3.0 else fill
+			img.set_pixel(x, y, Color(col, col.a * a))
+	return ImageTexture.create_from_image(img)
+
+
+func _tick() -> ImageTexture:
+	var img := Image.create(2, 12, false, Image.FORMAT_RGBA8)
+	img.fill(Color(INK, 0.55))
+	return ImageTexture.create_from_image(img)
+
+
+## Whether the slider may stand at this stop now (7.3).
+func _engage_allowed(setting: String, r: float) -> bool:
+	if r < 0.0 or unit.shield:
+		return false
+	match setting:
+		"push":
+			return r > 1.0
+		"hold":
+			return r >= 1.0
+	return true
+
+
+## Where the slider shows: the order on its way, if there is one; else where the group stands.
+func _engage_shown() -> String:
+	var u = unit
+	if battle != null:
+		var o = battle.order_on_way(u, "engage")
+		if o != null:
+			return o["setting"]
+	var a = _asked.get(u.id)
+	if a != null:
+		if a[0] != u.engage and Time.get_ticks_msec() - int(a[1]) < 60000:
+			return a[0]
+		_asked.erase(u.id)
+	return u.engage
+
+
+func _engage_pick(i: int) -> void:
+	if unit == null:
+		return
+	var setting: String = STOPS[clampi(i, 0, 2)]
+	if not _engage_allowed(setting, unit.ratio):
+		_engage_refresh()   # back where it may stand
+		_warn = "%s can't be chosen now: see the numbers above." % STOP_NAMES[i]
+		_warn_until = Time.get_ticks_msec() + 3000
+		_engage_refresh()
+		return
+	if setting == _engage_shown():
+		return
+	if battle != null:
+		battle.order_engage(unit, setting)
+	_asked[unit.id] = [setting, Time.get_ticks_msec()]
+	_engage_refresh()
+
+
+func _engage_refresh() -> void:
+	if unit == null or not is_instance_valid(_eng_slider):
+		return
+	var u = unit
+	var r: float = u.ratio
+	var shown := _engage_shown()
+	var at := 1 if u.shield else STOPS.find(shown)   # in shield wall it holds
+	_eng_slider.set_value_no_signal(at)
+	_eng_slider.editable = r >= 0.0 and not u.shield
+	for i in 3:
+		var l: Label = _eng_names[i]
+		var ok := _engage_allowed(STOPS[i], r)
+		l.add_theme_font_override("font", Parchment.BOLD_FONT if i == at and r >= 0.0 else Parchment.BODY_FONT)
+		l.add_theme_color_override("font_color", Color(INK, 1.0 if ok else 0.35))
+	var pace := func(v: float) -> String: return ("%s m a minute" % _ratio_text(v * 60.0))
+	if u.shield:
+		_eng_text.text = "In shield wall the group holds where it stands. Leave the shield wall to push or give ground."
+		_eng_effect.text = ""
+	elif r < 0.0:
+		_eng_text.text = "Only while the group is face to face with an enemy group (pauses in the fighting too). It isn't now."
+		_eng_effect.text = ""
+	else:
+		if r > 1.0:
+			_eng_text.text = "You outnumber the enemy before you %s to 1: you can push, hold or give ground." % _ratio_text(r)
+		elif r >= 1.0:
+			_eng_text.text = "Even numbers, 1 to 1: you can hold or give ground, not push."
+		else:
+			_eng_text.text = "The enemy outnumbers you %s to 1: you can only give ground." % _ratio_text(1.0 / maxf(r, 0.001))
+		match shown:
+			"push":
+				_eng_effect.text = "Pushing them back at %s while the fighting lasts." % pace.call(minf(Rules.PUSH_K * (r - 1.0), Rules.PUSH_MAX))
+			"hold":
+				_eng_effect.text = "Holding: nobody moves."
+			_:
+				if r < 1.0:
+					var them := minf(Rules.PUSH_K * (1.0 / maxf(r, 0.001) - 1.0), Rules.PUSH_MAX)
+					_eng_effect.text = "When they push, they drive you back at %s." % pace.call(them)
+				else:
+					_eng_effect.text = "Giving ground: stepping back at %s, as if pushed." % pace.call(Rules.GIVE_GROUND)
+	var on_way: bool = shown != u.engage
+	_eng_note.text = "The order is on its way to them." if on_way else ""
+	if Time.get_ticks_msec() < _warn_until:
+		_eng_note.text = _warn
+	_eng_note.visible = _eng_note.text != ""
+	_eng_effect.visible = _eng_effect.text != ""
+
+
+func _ratio_text(x: float) -> String:
+	return str(snappedf(x, 0.1)) if absf(x - roundf(x)) > 0.05 else str(roundi(x))
+
+
+# ---------------------------------------------------------------- split, join, the general (5, 6.6)
+
+const MIN_SPLIT := 50   # (as ride.gd)
+
+
+## A heading and a line under it, as an order's.
+func _head(t: String, what: String) -> VBoxContainer:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 2)
+	var h := _label(t, true)
+	h.add_theme_font_size_override("font_size", 18)
+	box.add_child(h)
+	var w := _label(what)
+	w.add_theme_font_size_override("font_size", 14)
+	w.add_theme_color_override("font_color", Color(INK, 0.72))
+	w.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	w.custom_minimum_size = Vector2(330, 0)
+	box.add_child(w)
+	return box
+
+
+## Split (6.6): type how many riders form the new part; the rest stay.
+func _split_box() -> Control:
+	var n: int = unit.count()
+	var box := _head("Split", "Divide the riders across their front: the new part on the left, with its own general and name. Each part at least %d riders." % MIN_SPLIT)
+	if n < MIN_SPLIT * 2 or unit.col or not unit.engaged.is_empty():
+		var why := "too few riders to split" if n < MIN_SPLIT * 2 else ("riding a route" if unit.col else "fighting")
+		var l := _label("Not now: %s." % why)
+		l.add_theme_font_size_override("font_size", 14)
+		l.add_theme_color_override("font_color", Color(0.55, 0.16, 0.08, 0.9))
+		box.add_child(l)
+		return box
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	var a := _spin(MIN_SPLIT, n - MIN_SPLIT)
+	a.value = n / 2
+	var rest := _label("")
+	row.add_child(_label("New part", true))
+	row.add_child(a)
+	row.add_child(_label("riders,"))
+	row.add_child(rest)
+	box.add_child(row)
+	var give := Button.new()
+	give.custom_minimum_size = Vector2(0, 38)
+	give.focus_mode = Control.FOCUS_NONE
+	var show := func(v: float) -> void:
+		rest.text = "%d stay" % (n - int(v))
+		give.text = "Give the order: split %d and %d" % [int(v), n - int(v)]
+	show.call(a.value)
+	a.value_changed.connect(show)
+	give.pressed.connect(func() -> void:
+		var u = unit
+		var m := int(a.value)
+		close()
+		battle.order_split(u, m))
+	box.add_child(give)
+	return box
+
+
+## Join (6.6): one button for each other part of the unit.
+func _join_box() -> Control:
+	var box := _head("Join", "Ride up beside another part and become one group again, under that part's general.")
+	var parts: Array = battle.parts_to_join(unit)
+	if parts.is_empty():
+		var l := _label("There is no other part to join: split the riders first.")
+		l.add_theme_font_size_override("font_size", 14)
+		l.add_theme_color_override("font_color", Color(INK, 0.5))
+		box.add_child(l)
+		return box
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 6)
+	for p in parts:
+		var other = p
+		row.add_child(_small("Join %s (%d)" % [other.name, other.count()], func() -> void:
+			var u = unit
+			close()
+			battle.order_join(u, other)))
+	box.add_child(row)
+	return box
+
+
+## How far behind the group its general rides (5): nearer, orders arrive sooner.
+func _general_box() -> Control:
+	var box := _head("The general", "How far behind the group he rides. Nearer, orders reach the men sooner; within 30 m he shouts them himself.")
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	var s := HSlider.new()
+	s.min_value = battle.GEN_BACK_MIN
+	s.max_value = battle.GEN_BACK_MAX
+	s.step = 10
+	s.value = unit.gen_back
+	s.focus_mode = Control.FOCUS_NONE
+	s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	s.custom_minimum_size = Vector2(150, 26)
+	s.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var line := StyleBoxFlat.new()
+	line.bg_color = Color(INK, 0.3)
+	line.content_margin_top = 2
+	line.content_margin_bottom = 2
+	s.add_theme_stylebox_override("slider", line)
+	var filled := StyleBoxFlat.new()
+	filled.bg_color = Color(0.45, 0.27, 0.1, 0.75)
+	filled.content_margin_top = 2
+	filled.content_margin_bottom = 2
+	s.add_theme_stylebox_override("grabber_area", filled)
+	s.add_theme_stylebox_override("grabber_area_highlight", filled)
+	s.add_theme_icon_override("grabber", _knob(false))
+	s.add_theme_icon_override("grabber_highlight", _knob(true))
+	row.add_child(s)
+	var said := _label("")
+	said.add_theme_font_size_override("font_size", 14)
+	said.custom_minimum_size = Vector2(170, 0)
+	row.add_child(said)
+	var show := func(v: float) -> void:
+		said.text = "%d m behind: orders about %s" % [int(v), Rules.time_text(battle.order_delay_at(v))]
+	show.call(s.value)
+	var u = unit
+	s.value_changed.connect(func(v: float) -> void:
+		show.call(v)
+		battle.order_general(u, v))
+	var pad := MarginContainer.new()
+	pad.add_theme_constant_override("margin_left", 12)
+	pad.add_child(row)
+	box.add_child(pad)
+	return box
+
+
+# ---------------------------------------------------------------- the manoeuvres' speed (6.4)
+
+var _speeds := {}   # "group id:manoeuvre" -> the speed set on its slider (m/s)
+
+
+## The speed set for this group's manoeuvre (its slider), within what the men can do.
+func speed_for(u, key: String) -> float:
+	var lim: Vector3 = Rules.manoeuvre_speeds(u.type, key)
+	return clampf(float(_speeds.get("%d:%s" % [u.id, key], lim.z)), lim.x, lim.y)
+
+
+## How a speed is to look at: the pace it is nearest, for a man going that way.
+func _pace_word(key: String, v: float) -> String:
+	if key == "feign":
+		if v >= 8.0:
+			return "a gallop"
+		if v >= 4.5:
+			return "a canter"
+		if v >= 2.5:
+			return "a trot"
+		return "a walk"
+	if key == "wings":
+		if v >= Rules.walk_speed(unit.type) + 0.1:
+			return "forward, at the quick step"
+		if v >= Rules.walk_speed(unit.type) - 0.1:
+			return "forward, at a walk"
+		return "forward, slowly"
+	var walk: float = Rules.back_speed(unit.type, "walk")
+	if v >= walk + 0.09:
+		return "backwards, hurrying"
+	if v >= walk - 0.09:
+		return "backwards, at a walk"
+	return "backwards, slowly"
+
+
+## A manoeuvre with its speed slider under it: from a slow walk up to the most the men can do
+## going that way (never faster). Too fast and the enemy may not be fooled.
+func _manoeuvre_box(key: String) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 2)
+	var b := _order_button(key)
+	box.add_child(b)
+	var o: Array = _order_text(key)
+	if not o[2] or unit.feign or unit.bend > 0.0:
+		return box   # (straightening the line has no speed)
+	var lim: Vector3 = Rules.manoeuvre_speeds(unit.type, key)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	var name := _label("Speed")
+	name.add_theme_font_size_override("font_size", 14)
+	row.add_child(name)
+	var s := HSlider.new()
+	s.min_value = lim.x
+	s.max_value = lim.y
+	s.step = 0.01
+	s.value = speed_for(unit, key)
+	s.focus_mode = Control.FOCUS_NONE
+	s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	s.custom_minimum_size = Vector2(150, 26)
+	s.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var line := StyleBoxFlat.new()
+	line.bg_color = Color(INK, 0.3)
+	line.content_margin_top = 2
+	line.content_margin_bottom = 2
+	line.set_corner_radius_all(2)
+	s.add_theme_stylebox_override("slider", line)
+	var filled := StyleBoxFlat.new()
+	filled.bg_color = Color(0.45, 0.27, 0.1, 0.75)
+	filled.content_margin_top = 2
+	filled.content_margin_bottom = 2
+	s.add_theme_stylebox_override("grabber_area", filled)
+	s.add_theme_stylebox_override("grabber_area_highlight", filled)
+	s.add_theme_icon_override("grabber", _knob(false))
+	s.add_theme_icon_override("grabber_highlight", _knob(true))
+	row.add_child(s)
+	var said := _label("")
+	said.add_theme_font_size_override("font_size", 14)
+	said.custom_minimum_size = Vector2(150, 0)
+	row.add_child(said)
+	var show := func(v: float) -> void:
+		said.text = "%.2f m/s, %s" % [v, _pace_word(key, v)]
+	show.call(s.value)
+	var u = unit
+	s.value_changed.connect(func(v: float) -> void:
+		_speeds["%d:%s" % [u.id, key]] = v
+		show.call(v))
+	var pad := MarginContainer.new()
+	pad.add_theme_constant_override("margin_left", 12)
+	pad.add_theme_constant_override("margin_right", 6)
+	pad.add_child(row)
+	box.add_child(pad)
+	return box

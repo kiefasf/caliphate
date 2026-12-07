@@ -1,0 +1,11 @@
+Book art and sounds. All free to use; no attribution needed.
+
+leather/   Leather030 (2K JPG, colour and normal maps) from ambientCG
+           https://ambientcg.com/view?id=Leather030   Licence: CC0 1.0 Universal
+parchment/ "Stained old parchment" (2K JPG) from Meshy free textures
+           https://www.meshy.ai/textures/paper/stained-old-parchment   Licence: CC0 1.0
+ornament/  "Gold Victorian Ornament Expanded" (600 px PNG) from FreeSVG, by OpenClipart
+           https://freesvg.org/gold-victorian-ornament-expanded   Licence: Public Domain (CC0)
+sounds/    "Book sound effects" (open, close, last page, page turns) from the Internet Archive
+           https://archive.org/details/book-sound-effects   Licence: CC0 1.0
+ornament/gold-ring.png is the same ring with its black background made see-through.

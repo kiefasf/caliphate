@@ -1,0 +1,2 @@
+camp.png: cut from rubberduck's "isometric props and tents" (CC0) by tools/make_camp_atlas.gd
+https://opengameart.org/content/isometric-props-and-tents

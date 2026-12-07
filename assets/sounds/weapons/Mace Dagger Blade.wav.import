@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://bgdui6vhbdj6l"
+path="res://.godot/imported/Mace Dagger Blade.wav-b3574acb9e6c25a988347adda986d56d.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Mace Dagger Blade.wav"
+dest_files=["res://.godot/imported/Mace Dagger Blade.wav-b3574acb9e6c25a988347adda986d56d.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

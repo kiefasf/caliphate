@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://0s45qc14lxuj"
+path="res://.godot/imported/Arrow Fletching.wav-42e6169b71bd9a447400af4a2e508a0c.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Arrow Fletching.wav"
+dest_files=["res://.godot/imported/Arrow Fletching.wav-42e6169b71bd9a447400af4a2e508a0c.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

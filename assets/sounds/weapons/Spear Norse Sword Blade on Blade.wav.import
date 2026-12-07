@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://bseeq0fr5mdl4"
+path="res://.godot/imported/Spear Norse Sword Blade on Blade.wav-a62164d9f386f1f99f3342c48cb853bb.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Spear Norse Sword Blade on Blade.wav"
+dest_files=["res://.godot/imported/Spear Norse Sword Blade on Blade.wav-a62164d9f386f1f99f3342c48cb853bb.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

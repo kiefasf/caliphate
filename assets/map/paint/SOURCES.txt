@@ -1,0 +1,10 @@
+Worn paint for the map symbols (Settings > The map > Group look: Worn paint)
+
+maroon_worn_metal.jpg
+  "Maroon red painted moderately worn chipped rough aged damaged seamless metal sheet texture"
+  by Sisters.seamless, Wikimedia Commons, CC0 1.0 (public domain)
+  https://commons.wikimedia.org/wiki/File:Maroon_red_painted_moderately_worn_chipped_rough_aged_damaged_seamless_metal_sheet_texture.jpg
+
+green_metal_rust_diff_2k.jpg
+  "Green Metal Rust" by Rob Tuytel, Poly Haven, CC0 (public domain)
+  https://polyhaven.com/a/green_metal_rust

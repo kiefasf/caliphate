@@ -1,0 +1,198 @@
+extends RefCounted
+## One formation on the battlefield (a block of infantry or a group of riders).
+## Its size on the ground comes from the shared rules: files x ranks, so as men fall the
+## files close up and the line gets narrower.
+
+const Rules = preload("res://scripts/rules/rules.gd")
+const RideScript = preload("res://scripts/battle/ride.gd")
+const COL_FILES := 10   # (as ride.gd)
+const HEAD_ROWS := 6
+
+var id := 0
+var side := 0            # 0 = player, 1 = enemy
+var type := ""           # the rules' kind: infantry, spearmen, archers, light_cav, heavy_cav, camel, guard
+var name := ""
+var stats: Dictionary = {}   # name, usual size, bow range (unit_types.gd)
+var ranks := 8            # ranks deep (the last perhaps not full)
+var wide := 0             # files wide it keeps as it loses men (4.2); 0: the files follow from the ranks
+
+var men := 0.0
+var max_men := 0.0
+var arrows := 0.0         # arrows left per archer
+var dead := 0.0           # men killed (the rest of those put out are wounded)
+var wounded := 0.0
+
+var pos := Vector2.ZERO
+var angle := 0.0          # facing direction in radians (0 = east)
+var move_target := Vector2.ZERO
+var has_move := false
+var fast := false         # ordered to go at the quick pace (infantry full step, horses trot)
+var attack_target = null  # another unit, or null
+var withdrawing := false  # pulling out of a fight on orders
+var pending: Array = []   # orders received, waiting out the delay: [seconds left, order]
+
+var state := "idle"       # idle, moving, fighting, routing, gone
+var pace := "still"       # still, walk, quick, charge, fight
+var engaged: Array = []   # enemy units in contact this step
+var touches: Array = []   # this step: {foe, edge (of ours touched), foe_edge, foe_men (his men in contact), my_men}
+var trapped := false      # touched on a side or the rear by an enemy still fighting
+var push := 0.0           # this step: metres a second it moves along its facing from pushing (+ forward)
+var engage := "push"      # the engagement slider: push, hold or give (7.3)
+var ratio := -1.0         # its ratio: our men pressing the enemy before it ÷ his (-1: not face to face)
+var shield := false       # in shield wall: arrows hit a tenth as often; it can't move or push (4.3)
+var cover := false        # stopped by arrows, shields raised on its own (9.1): as the shield wall, till they stop
+var arrow_quiet := 0.0    # seconds since the last arrow reached it, while under cover
+var both := false         # facing both ways: the back half of the ranks turned to the rear (4.4)
+var feign := false        # going back into a U (6.4): a feigned retreat or a backstep U
+var feign_kind := "feign" # "feign": turned about and running; "backstep": walking backwards facing the enemy
+var feign_speed := 2.6    # m/s the centre goes back at (the manoeuvre's speed slider)
+var feign_there := false  # the centre has reached its place (a feigned retreat then turns about again)
+var turn := 0.0           # how far the men have turned about, 0 (facing the enemy) to 1 (backs to him)
+var feign_from := Vector2.ZERO   # where the centre started its run
+var feign_to := Vector2.ZERO     # where the centre runs to (the place clicked)
+var bend_from := 0.0      # the bend when the run began
+var bend_add := 0.0       # how much more the ends will stand ahead of the centre at the end of the run
+var bend := 0.0           # metres the ends stand ahead of the centre (0: a straight line)
+var straighten := false   # the U cancelled: the ends step back level with the centre
+var hollow := Vector2.ZERO   # this step: across the front (lo, hi), where an enemy has come into the U
+var closed_on: Array = [] # "enemy id:side" or "enemy id:rear" the ends have closed on (for the news)
+var last_order := ""      # the last order that changes where or how the group stands (6.7): move, attack, feign, backstep, arrange
+var before := {}          # the formation it had before that order: {"ranks", "shield", "both", "engage"}
+var chasing := false      # going after an enemy it was fighting who turned and ran (10); Halt stops it
+var wrap := 0.0           # the ends closing round an enemy in the U (6.4b): 0 not at all, 1 closed
+var held := 0             # ends of the U held by another enemy group fighting them, so not closing: 1 left, 2 right
+var loose := false        # foot out of their ranks, pressed into open ground in a fight (3.4b): till an order
+var regroup := false      # walking back into their ranks after being loose (3.4b)
+var fought_at := -1.0e9   # battle time it last touched an enemy (3.4b: men press after one who has just stepped away)
+var halted := false   # told to Halt in the fight: they stand in their ranks till this fight is over (3.4b)
+var wrap_on := Vector3.ZERO   # what they close round: the hollow (lo, hi) and how far ahead his rear stands
+var reform_from := 0      # re-forming into a new width and depth: the ranks it had (0: not re-forming)
+var reform_t := 1.0       # how far the men have got to their new places, 0 to 1
+var reform_len := 0.0     # seconds the walk to the new places takes
+var step_back := 0.0      # metres still to step back for a pause in the fighting
+var step_fwd := 0.0       # metres still to close again after a pause
+var run_clear := 0.0      # running and stopped: seconds spent re-forming
+var run_from := Vector2.ZERO   # where it broke and began to run
+var run_stop := false     # has run back far enough: standing, re-forming
+var can_rally := true
+var fight_n0 := 0.0       # men it had when its present fight began (0: not in a fight)
+var clear_for := 0.0      # seconds with nobody touching or shooting it
+var bar := 0.0            # the danger bar (8.5): share of fight_n0 put out so far and coming
+var arrow_exp := 0.0      # this step: men the arrows on it will put out over the bar's horizon
+var fleeing := false      # past the end of the bar: running from the field, never to re-form
+var run_dir := Vector2.ZERO   # falling back through an open side: that way, until clear of the enemy
+var shoot_target = null
+var fire_at = null        # the enemy group its archers were ordered to shoot at (9.1): only that one, till told otherwise
+var refill := 0.0         # seconds till fresh arrows come, once the quivers are empty (9.1)
+var speed_now := 0.0
+var fight_time := 0.0
+var slide := 0             # blocked by another formation: side-stepping this way (+1 right, -1 left, 0 not)
+var last_try := -1        # (for tests) which move the solid check let through last step
+var free_time := 0.0      # seconds moving without being blocked
+var w := 0.0              # width and depth, worked out once a step
+var d := 0.0
+var spotted := true       # enemy units: can the player see it?
+var identified := true    # enemy units: is it near enough for the player to make out what it is?
+var seen := [true, true]  # can side 0 / side 1 see this formation
+var known := [true, true] # can side 0 / side 1 make out what it is
+var selected := false
+var order_seq := -1       # newest order applied (older messengers arriving late are ignored)
+
+# its general (Game Design, section 5)
+var gen_pos := Vector2.ZERO
+var gen_back := Rules.GENERAL_BACK   # how far behind the group's rear he rides (you can set it)
+var msg_free := Rules.MESSENGERS     # messengers with him, ready to ride
+var msg_queue: Array = []            # orders waiting for a messenger to come back
+
+# riding a route, splitting and joining (Game Design 6.5, 6.6; scripts/battle/ride.gd)
+var col := false          # riding a route as a column: its block is the column's head
+var route: Array = []     # the points of the route still ahead of the head
+var trail := PackedVector2Array()   # where the head has ridden, oldest first: the column follows it
+var shift_from := PackedVector3Array()   # every man's place when the group last changed shape
+var shift_mode := ""      # how the men are matched to their new places (ride.gd match_men)
+var shift_axis := Vector2.ZERO
+var shift_centre := Vector2.ZERO
+var shift_start := -1.0e9 # battle time the change began
+var shift_serial := 0     # counts the changes (the men's pieces work each one out once)
+var form_at := {}         # forming line at a route's end: per edge ("front", "side", "rear"), when each
+                          # of its riders reaches his place there (sorted battle times); empty when formed
+var form_end := 0.0       # when the last of them is in place
+var reform_d := {}        # foot re-forming: per edge, how far each man there has to walk (sorted)
+var join_with = null      # riding up to join this part of the same unit
+var heading := 0.0        # riders on the move: the way they ride (each faces it: 4.5)
+var tint := 0.0          # a part split off is drawn a shade paler, to tell the parts apart
+
+
+## Where its general wants to be: straight behind the middle of its rear rank.
+func gen_station() -> Vector2:
+	if col and trail.size() >= 2:
+		# riding a route: he trails behind the tail of the column, on the ground it rode over
+		var rd := float(Rules.KINDS[type]["rank_depth"])
+		var length: float = ceilf(float(count()) / mini(COL_FILES, count())) * rd
+		var s: PackedVector2Array = RideScript.samples(trail, length + gen_back, 1.0, 1)
+		return s[0]
+	return pos - facing() * (depth() * 0.5 + gen_back)
+
+
+func setup(p_id: int, p_side: int, p_type: String, p_name: String, all_types: Dictionary, size_mult: float) -> void:
+	id = p_id
+	side = p_side
+	type = p_type
+	name = p_name
+	stats = all_types[p_type]
+	ranks = Rules.KINDS[p_type]["ranks"]
+	max_men = round(float(stats["men"]) * size_mult)
+	men = max_men
+	arrows = Rules.ARROWS if float(stats["range"]) > 0.0 else 0.0
+
+
+func is_cav() -> bool:
+	return Rules.KINDS[type]["cav"]
+
+
+func is_active() -> bool:
+	return state != "gone" and state != "routing"
+
+
+func facing() -> Vector2:
+	return Vector2.from_angle(angle)
+
+
+## Its shape for the rules (rules.gd files_of): its width once it has lost men, else its depth.
+func shape() -> int:
+	return -wide if wide > 0 else ranks
+
+
+## Men still standing in the ranks (whole men).
+func count() -> int:
+	return maxi(int(ceil(men)), 1)
+
+
+## Frontage: files times the room each man takes.
+func width() -> float:
+	if col:
+		return mini(COL_FILES, count()) * float(Rules.KINDS[type]["frontage"])
+	return Rules.size_of(type, count(), shape()).x
+
+
+## Depth: ranks times the distance between ranks. A column's block is only its head.
+func depth() -> float:
+	if col:
+		return mini(HEAD_ROWS, ceili(float(count()) / mini(COL_FILES, count()))) * float(Rules.KINDS[type]["rank_depth"])
+	return Rules.size_of(type, count(), shape()).y
+
+
+## Its outline on the ground (the front edge first), as the rules' poly_of.
+func poly() -> PackedVector2Array:
+	var h := Vector2(width(), depth()) / 2.0
+	var a := angle + PI / 2.0
+	return PackedVector2Array([pos + Vector2(-h.x, -h.y).rotated(a), pos + Vector2(h.x, -h.y).rotated(a),
+		pos + Vector2(h.x, h.y).rotated(a), pos + Vector2(-h.x, h.y).rotated(a)])
+
+
+func radius() -> float:
+	return maxf(width(), depth()) * 0.5
+
+
+func label() -> String:
+	return stats["label"]

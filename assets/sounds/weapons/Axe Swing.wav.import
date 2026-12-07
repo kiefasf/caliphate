@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://2dqqaxda7cq0"
+path="res://.godot/imported/Axe Swing.wav-40175b3f1be275312d831ea0e57990dc.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Axe Swing.wav"
+dest_files=["res://.godot/imported/Axe Swing.wav-40175b3f1be275312d831ea0e57990dc.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

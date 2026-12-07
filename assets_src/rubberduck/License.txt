@@ -1,0 +1,8 @@
+trees_01.png: "isometric trees" by rubberduck, https://opengameart.org/content/isometric-trees-1
+Licence: CC0 (public domain). No credit required.
+
+assets_src/rubberduck/grassland: from "updated grassland tileset (stylized)" by rubberduck, https://opengameart.org/content/updated-grassland-tileset-stylized
+Licence: CC0.
+
+assets_src/rubberduck/props: from "isometric props and tents" by rubberduck, https://opengameart.org/content/isometric-props-and-tents
+Licence: CC0.

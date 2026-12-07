@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://3c7f6k2lmm4n"
+path="res://.godot/imported/Scythian Recurve Nock Arrow.wav-2d93b6ee1111c89a1900a2cceaed96cc.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Scythian Recurve Nock Arrow.wav"
+dest_files=["res://.godot/imported/Scythian Recurve Nock Arrow.wav-2d93b6ee1111c89a1900a2cceaed96cc.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

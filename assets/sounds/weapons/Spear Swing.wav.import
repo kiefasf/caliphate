@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://chc5en5j6ae3r"
+path="res://.godot/imported/Spear Swing.wav-d17e18bb6129aa958e8fa0385ef719a7.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Spear Swing.wav"
+dest_files=["res://.godot/imported/Spear Swing.wav-d17e18bb6129aa958e8fa0385ef719a7.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

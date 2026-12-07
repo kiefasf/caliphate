@@ -1,0 +1,140 @@
+extends SceneTree
+## The arrangement orders (Game Design 4.1, 4.3, 4.4):
+## 1. A new depth: the files follow from the men, the men walk to their new places in the time
+##    of the longest walk, and an arrangement that would run into a neighbour is refused.
+## 2. Shield wall: arrows hit a tenth as often; a move is refused until it leaves it.
+## 3. Face both ways: an enemy on the rear now meets men who fight back, at front rates.
+
+const BattlefieldScript = preload("res://scripts/battle/battlefield.gd")
+const BattleScript = preload("res://scripts/battle/battle.gd")
+const Rules = preload("res://scripts/rules/rules.gd")
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _make() -> Array:
+	var field = BattlefieldScript.new()
+	root.add_child(field)
+	var battle = BattleScript.new()
+	battle.field = field
+	battle.messengers = false
+	root.add_child(battle)
+	await process_frame
+	battle.set_process(false)
+	battle.start(4242)
+	return [field, battle]
+
+
+func _order(b, o: Dictionary) -> void:
+	b.command(o)
+	b.advance((Rules.ORDER_DELAY + _said(b)) + 0.2)
+
+
+## Only these groups stay on the field.
+func _only(b, keep: Array) -> void:
+	for u in b.units:
+		if not (u in keep):
+			u.state = "gone"
+			u.pos = Vector2(-90000 - u.id * 500, -90000)
+
+
+func _check(ok: bool, what: String) -> void:
+	print("%s  %s" % ["PASS" if ok else "FAIL", what])
+
+
+func _run() -> void:
+	# 1. depth
+	var fb: Array = await _make()
+	var b = fb[1]
+	var u = b.units[2]   # a group in the middle of the line
+	var w0: float = u.width()
+	var r0: int = u.ranks
+	_order(b, {"kind": "arrange", "unit": u.id, "ranks": r0 * 2})
+	_check(u.ranks == r0 * 2 and absf(u.width() - w0 * 0.5) <= 1.0, "%d deep instead of %d: %.0f m wide instead of %.0f" % [u.ranks, r0, u.width(), w0])
+	var need: float = u.reform_len
+	var far := Vector2((w0 - u.width()) * 0.5, u.depth() - Rules.size_of(u.type, u.count(), r0).y).length()
+	_check(u.reform_t < 1.0 and absf(need - maxf(far / Rules.walk_speed(u.type), 3.0)) < 0.01, "the men walk to their new places: %.1f s (the longest walk %.1f m at the walk)" % [need, far])
+	b.advance(need + 0.2)
+	_check(u.reform_t >= 1.0 and u.reform_from == 0, "re-formed after %.1f s" % need)
+	var r1: int = u.ranks
+	_order(b, {"kind": "arrange", "unit": u.id, "ranks": 1})
+	_check(u.ranks == r1, "one rank deep (%.0f m wide) refused: the neighbours are in the way (log: %s)" % [Rules.size_of(u.type, u.count(), 1).x, b.events[-1] if not b.events.is_empty() else "-"])
+	b.free()
+	fb[0].free()
+
+	# 2. shield wall against arrows
+	var lost := []
+	var full := 0.0
+	for on in [false, true]:
+		fb = await _make()
+		b = fb[1]
+		var foot = b.units[0]
+		var arch = null
+		for x in b.units:
+			if x.side == 1 and x.type == "archers":
+				arch = x
+		_only(b, [foot, arch])
+		b.ais.clear()
+		arch.pos = foot.pos + foot.facing() * (foot.depth() * 0.5 + 100.0)
+		arch.angle = foot.angle + PI
+		if on:
+			_order(b, {"kind": "shield", "unit": foot.id, "on": true})
+		var m0: float = foot.men
+		b.command({"kind": "fire", "unit": arch.id, "target": foot.id})
+		while arch.fire_at == null:
+			b.advance(Rules.STEP)
+		m0 = foot.men
+		full = arch.men * Rules.SHOTS_PER_MIN * Rules.ARROW_HIT   # a minute at 100 m: 6 shots each, 1 in 200 puts a man out
+		b.advance(60.0)
+		lost.append(m0 - foot.men)
+		if on:
+			var p0: Vector2 = foot.pos
+			_order(b, {"kind": "move", "unit": foot.id, "pos": foot.pos - foot.facing() * 50.0, "angle": foot.angle, "fast": false})
+			b.advance(10.0)
+			_check(foot.pos.distance_to(p0) < 0.01 and not foot.has_move, "in shield wall a move is refused (log: %s)" % b.events[-1])
+			b.command({"kind": "stop_fire", "unit": arch.id})   # (under arrows it would stand anyway, 9.1)
+			_order(b, {"kind": "shield", "unit": foot.id, "on": false})
+			_order(b, {"kind": "move", "unit": foot.id, "pos": foot.pos - foot.facing() * 50.0, "angle": foot.angle, "fast": false})
+			b.advance(Rules.COVER_QUIET + 10.0)
+			_check(foot.pos.distance_to(p0) > 1.0, "out of it, once the arrows stop, it moves (%.1f m)" % foot.pos.distance_to(p0))
+		b.free()
+		fb[0].free()
+	_check(absf(lost[1] - full * Rules.SHIELD_ARROWS) < full * Rules.STEP / 60.0 * 1.01, "a minute of arrows in shield wall: %.2f men lost (a tenth of %.1f; the first volley lands before the order does)" % [lost[1], full])
+	_check(absf(lost[0] - full * Rules.SHIELD_ARROWS) < full * Rules.STEP / 60.0 * 1.01, "without the order the arrows raise their shields on their own (9.1): %.2f lost, the first volley at the full rate" % lost[0])
+
+	# 3. an enemy on the rear, without and with facing both ways
+	var res := []
+	for on in [false, true]:
+		fb = await _make()
+		b = fb[1]
+		var foot = b.units[0]
+		var foe = null
+		for x in b.units:
+			if x.side == 1 and x.type == "infantry":
+				foe = x
+				break
+		_only(b, [foot, foe])
+		b.running_rules = false  # measure the strike rates, not the running
+		if on:
+			_order(b, {"kind": "both", "unit": foot.id, "on": true})
+		foe.angle = foot.angle
+		foe.pos = foot.pos - foot.facing() * (foot.depth() * 0.5 + foe.depth() * 0.5 + 0.3)
+		foe.engage = "hold"
+		foot.engage = "hold"
+		var a0: float = foot.men
+		var e0: float = foe.men
+		b.advance(30.0)
+		res.append([a0 - foot.men, e0 - foe.men, b._edge_for(foot, "rear")])
+		b.free()
+		fb[0].free()
+	_check(res[0][1] <= 0.001 and res[1][1] > 0.0, "the enemy behind loses nobody (%.2f) until the back ranks turn (%.2f)" % [res[0][1], res[1][1]])
+	_check(res[1][0] < res[0][0] and res[1][0] > res[0][0] * 0.7, "facing him helps only a little: our losses %.1f with our backs to him, %.1f facing him" % [res[0][0], res[1][0]])
+	_check(res[0][2] == "rear" and res[1][2] == "turned", "a blow behind counts on our bar as %s with our backs to him, %s facing him" % [res[0][2], res[1][2]])
+	quit()
+
+
+## The time the last order took to be shouted (it reaches the ranks only once it is said).
+static func _said(b) -> float:
+	return b.speak_secs(b.speech.back()["text"]) if not b.speech.is_empty() else 0.0

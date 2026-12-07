@@ -1,0 +1,9 @@
+# Godot's import cache (rebuilt when the project opens)
+.godot/
+# build leftovers
+*.obj
+*.lib
+*.exp
+*.pdb
+# temporary debug scripts
+tests/_dbg*.gd

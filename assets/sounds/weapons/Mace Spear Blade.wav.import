@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://ba1eqlei6ocvt"
+path="res://.godot/imported/Mace Spear Blade.wav-ce1a3012113a3057ae71be56c231e7cf.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Mace Spear Blade.wav"
+dest_files=["res://.godot/imported/Mace Spear Blade.wav-ce1a3012113a3057ae71be56c231e7cf.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

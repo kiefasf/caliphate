@@ -1,0 +1,2 @@
+props.png: cut from rubberduck's "updated grassland tileset (stylized)" (CC0) by tools/make_scatter_atlas.gd
+https://opengameart.org/content/updated-grassland-tileset-stylized

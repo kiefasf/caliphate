@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://dyjcsbf3hs4em"
+path="res://.godot/imported/English Longbow Set Arrow.wav-1cf4d264b509819d36f3028b4dae3763.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/English Longbow Set Arrow.wav"
+dest_files=["res://.godot/imported/English Longbow Set Arrow.wav-1cf4d264b509819d36f3028b4dae3763.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

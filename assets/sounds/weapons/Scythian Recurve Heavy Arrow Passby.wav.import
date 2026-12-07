@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://b7fd15wm0s13c"
+path="res://.godot/imported/Scythian Recurve Heavy Arrow Passby.wav-186a4d17c137aae70535f326e75b6b92.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Scythian Recurve Heavy Arrow Passby.wav"
+dest_files=["res://.godot/imported/Scythian Recurve Heavy Arrow Passby.wav-186a4d17c137aae70535f326e75b6b92.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

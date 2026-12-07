@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://dqci7xpgutac2"
+path="res://.godot/imported/Scythian Recurve Arrow Approach.wav-3d4c697fe6fad427a3f848ca2266a98e.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Scythian Recurve Arrow Approach.wav"
+dest_files=["res://.godot/imported/Scythian Recurve Arrow Approach.wav-3d4c697fe6fad427a3f848ca2266a98e.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

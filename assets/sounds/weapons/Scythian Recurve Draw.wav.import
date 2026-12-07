@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://dxyu6jijywtlx"
+path="res://.godot/imported/Scythian Recurve Draw.wav-18f8a5bb16052c7eda4888835b04211e.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Scythian Recurve Draw.wav"
+dest_files=["res://.godot/imported/Scythian Recurve Draw.wav-18f8a5bb16052c7eda4888835b04211e.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2

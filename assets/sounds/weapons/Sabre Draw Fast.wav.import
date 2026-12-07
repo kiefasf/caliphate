@@ -1,0 +1,24 @@
+[remap]
+
+importer="wav"
+type="AudioStreamWAV"
+uid="uid://cs5o1f328tj3t"
+path="res://.godot/imported/Sabre Draw Fast.wav-f869f7558c82389c65f7f6de37f398ea.sample"
+
+[deps]
+
+source_file="res://assets/sounds/weapons/Sabre Draw Fast.wav"
+dest_files=["res://.godot/imported/Sabre Draw Fast.wav-f869f7558c82389c65f7f6de37f398ea.sample"]
+
+[params]
+
+force/8_bit=false
+force/mono=false
+force/max_rate=false
+force/max_rate_hz=44100
+edit/trim=false
+edit/normalize=false
+edit/loop_mode=0
+edit/loop_begin=0
+edit/loop_end=-1
+compress/mode=2
