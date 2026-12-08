@@ -84,6 +84,15 @@ func place_all() -> void:
 
 ## One step: the groups' places to the bodies, the bodies walk, the touches come back.
 func step(dt: float) -> void:
+	begin(dt, false)
+	finish()
+
+
+## The first half of a step: the groups' places to the bodies, and the bodies set walking.
+## later: they walk in the background (the crowd module's own thread) while the frame is drawn;
+## finish() then waits for them. (Nothing but drawing may touch the crowd in between: every
+## other call to it waits for the step to end first.)
+func begin(dt: float, later: bool) -> void:
 	var an := PackedFloat32Array()
 	for u in battle.units:
 		if u.state == "gone":
@@ -120,7 +129,7 @@ func step(dt: float) -> void:
 			speed = Rules.RUN_SPEED * (4.0 if u.is_cav() else 1.0)   # riders gallop away (D)
 		elif u.state != "routing" and (u.col or _shifting(u)):
 			mode = M_WORLD
-			var to := _world_places(u)
+			_world_places(u)
 			if not u.col and _shift.get(u.id, -1.0) != u.shift_start:
 				# a new shape: each man rides to the place the rule pairs him with, the short
 				# way, none crossing (the same pairing that times their arrivals: battle._arrivals)
@@ -133,7 +142,6 @@ func step(dt: float) -> void:
 					for i in n:
 						order[i] = map[i]
 					crowd.permute(u.id, order)
-			crowd.world(u.id, to)
 			if not u.col:
 				speed = Ride.FORM_SPEED   # at a canter to their new places (6.5)
 		else:
@@ -153,7 +161,14 @@ func step(dt: float) -> void:
 			catchup = 0.6   # re-forming: they walk back into their ranks
 		an.append_array([u.id, u.pos.x, u.pos.y, u.angle, speed, mode, -1, dir.x, dir.y, press, catchup, Rules.files_of(n, u.shape()), 1.0 if flow else 0.0, 1.0 if u.loose and u.state != "routing" else 0.0])
 	crowd.anchors(an)
-	crowd.step(dt)
+	if later:
+		crowd.step_later(dt)
+	else:
+		crowd.step(dt)
+
+
+## The second half: the touches come back, and the groups that follow their men move with them.
+func finish() -> void:
 	_read_hits()
 	# a running crowd is where its men are: the group follows them; so is a loose group (3.4b)
 	for u in battle.units:
@@ -213,15 +228,11 @@ func _shifting(u) -> bool:
 
 
 ## Riders on a route or riding to their places in a new shape: each man's place on the ground.
-func _world_places(u) -> PackedFloat32Array:
-	var to := Ride.men_of(u, battle.time)
-	var out := PackedFloat32Array()
-	out.resize(to.size() * 3)
-	for i in to.size():
-		out[i * 3] = to[i].x
-		out[i * 3 + 1] = to[i].y
-		out[i * 3 + 2] = to[i].z
-	return out
+func _world_places(u) -> void:
+	if u.col:
+		crowd.world(u.id, Ride.column_flat(u.type, u.count(), u.trail, battle.time, u.id * 1.618))
+	else:
+		crowd.world_line(u.id, Rules.slots_of(u.type, u.count(), u.shape()).to_byte_array().to_float32_array(), u.pos.x, u.pos.y, u.angle)
 
 
 ## Each man's place in the group's own frame (x across the front, -y toward it) and how he

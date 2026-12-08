@@ -65,6 +65,20 @@ static func samples(trail: PackedVector2Array, first: float, spacing: float, cou
 ## pace, the stream swells and narrows along its length and sways gently as it goes. `t` (the
 ## battle's time) moves the sway; `seed` keeps each group's riders their own.
 static func column_men(type: String, n: int, trail: PackedVector2Array, t := 0.0, seed := 0.0) -> PackedVector3Array:
+	return column_flat(type, n, trail, t, seed).to_byte_array().to_vector3_array()
+
+
+## The same, flat: [x, y, facing] per man (worked out in the crowd module, for speed).
+static var _calc: RefCounted = null
+static func column_flat(type: String, n: int, trail: PackedVector2Array, t := 0.0, seed := 0.0) -> PackedFloat32Array:
+	if _calc == null:
+		_calc = ClassDB.instantiate("Crowd")
+	var k: Dictionary = Rules.KINDS[type]
+	return _calc.column(n, trail.to_byte_array().to_float32_array(), float(k["frontage"]), float(k["rank_depth"]), t, seed)
+
+
+## (The same in GDScript: the tests check the module against it.)
+static func column_men_gd(type: String, n: int, trail: PackedVector2Array, t := 0.0, seed := 0.0) -> PackedVector3Array:
 	var k: Dictionary = Rules.KINDS[type]
 	var fr := float(k["frontage"])
 	var rd := float(k["rank_depth"])
@@ -138,15 +152,27 @@ static func match_men(from: PackedVector3Array, to: PackedVector3Array, mode: St
 				return -roundf(v.dot(axis) * 0.5) * 100000.0 + absf(v.dot(side))
 			_:
 				return v.dot(axis) * 1000.0 + v.dot(side)
+	# (each key worked out once, then sorted by the engine: [key, index], ties by index)
+	var by_key := func(pts: PackedVector3Array, m: String) -> Array:
+		var ks: Array = []
+		ks.resize(pts.size())
+		for i in pts.size():
+			ks[i] = [key_of.call(pts[i], m), i]
+		ks.sort()
+		var out: Array = []
+		out.resize(ks.size())
+		for i in ks.size():
+			out[i] = ks[i][1]
+		return out
 	var fi: Array = range(from.size())
 	var ti: Array = range(to.size())
 	if mode == "lead":
-		fi.sort_custom(func(a: int, b: int) -> bool: return key_of.call(from[a], "lead") < key_of.call(from[b], "lead"))
+		fi = by_key.call(from, "lead")
 	elif mode == "fan":
-		ti.sort_custom(func(a: int, b: int) -> bool: return key_of.call(to[a], "fan") < key_of.call(to[b], "fan"))
+		ti = by_key.call(to, "fan")
 	else:
-		fi.sort_custom(func(a: int, b: int) -> bool: return key_of.call(from[a], "side") < key_of.call(from[b], "side"))
-		ti.sort_custom(func(a: int, b: int) -> bool: return key_of.call(to[a], "side") < key_of.call(to[b], "side"))
+		fi = by_key.call(from, "side")
+		ti = by_key.call(to, "side")
 	var out := PackedInt32Array()
 	out.resize(to.size())
 	for k in to.size():

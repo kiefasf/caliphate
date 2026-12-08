@@ -236,11 +236,14 @@ func _rear_path(h, t) -> Array:
 
 ## Does the straight ride from p to q keep clear of every group but h and t?
 func _clear_leg(p: Vector2, q: Vector2, h, t) -> bool:
+	var lim: float = 30.0 + h.w * 0.1   # (h.w: its width this step)
 	for e in battle.units:
 		if e == h or e == t or e.state == "gone":
 			continue
 		var c: Vector2 = Geometry2D.get_closest_point_to_segment(e.pos, p, q)
-		if battle._dist_to_block(c, e) < 30.0 + h.width() * 0.1:
+		if c.distance_to(e.pos) - 0.5 * (e.w + e.d) >= lim:
+			continue   # (further than its corners: clear of it)
+		if battle._dist_to_block(c, e) < lim:
 			return false
 	return true
 

@@ -145,7 +145,7 @@ func _join(side: int) -> void:
 	if t < float(args.get("join_at", "1.5")):
 		return
 	if once("join"):
-		print("NET %s: joining: %s" % [args.get("name"), net.join("127.0.0.1")])
+		print("NET %s: joining: %s" % [args.get("name"), net.join(args.get("addr", "127.0.0.1"))])
 	if not net.active:
 		if done.has("join") and once("dropped"):
 			print("NET %s: the game has ended" % args.get("name"))
@@ -257,11 +257,11 @@ func _duel_join() -> void:
 	if t < float(args.get("join_at", "1.5")):
 		return
 	if once("join"):
-		net.join("127.0.0.1")
+		net.join(args.get("addr", "127.0.0.1"))
 	if not net.active:
 		if done.has("left") and not done.has("rejoin") and t > float(args.get("rejoin_at", "0")):
 			done["rejoin"] = true
-			net.join("127.0.0.1")
+			net.join(args.get("addr", "127.0.0.1"))
 		elif (not done.has("left") or done.has("rejoin")) and once("ended"):
 			get_tree().quit(0)
 		return
@@ -308,6 +308,7 @@ func _coop_host() -> void:
 			b.speed = b.SPEEDS[b.SPEEDS.size() - 1]
 			net.set_paused(false))
 		get_tree().create_timer(20.0).timeout.connect(func():
+			print("NET host: battle time %s, frames %.1f ms" % [b.time_text(), b._base_s * 1000.0])
 			check("the AI moved its Army 1", b.units.any(func(u): return u.side == 0 and (u.has_move or u.state != "idle")))
 			var bad := checks.filter(func(c): return not c[1]).size()
 			print("NET VERDICT: %s (%d failed)" % ["PASS" if bad == 0 else "FAIL", bad])
@@ -350,7 +351,7 @@ func _shot_join() -> void:
 		var menu = get_tree().current_scene
 		menu._go("friend")
 		menu._name_edit.text = args.get("name")
-		menu._address.text = "127.0.0.1"
+		menu._address.text = args.get("addr", "127.0.0.1")
 		menu._join()
 	if net.connected() and net.me != int(args.get("side")) and net.battle == null and once("side"):
 		net.choose_side(int(args.get("side")))

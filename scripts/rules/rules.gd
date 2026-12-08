@@ -238,7 +238,20 @@ static func slot_local(kind: String, men: int, ranks: int, i: int) -> Vector2:
 
 
 ## Every man's place at once (as slot_local gives them, worked out in one go).
+static var _slots := {}
 static func slots_of(kind: String, men: int, ranks: int) -> PackedVector2Array:
+	var key := "%s|%d|%d" % [kind, men, ranks]
+	var got = _slots.get(key)
+	if got != null:
+		return got
+	if _slots.size() > 400:
+		_slots.clear()
+	var out := _slots_of(kind, men, ranks)
+	_slots[key] = out
+	return out
+
+
+static func _slots_of(kind: String, men: int, ranks: int) -> PackedVector2Array:
 	var k: Dictionary = KINDS[kind]
 	var files := files_of(men, ranks)
 	var s := size_of(kind, men, ranks)

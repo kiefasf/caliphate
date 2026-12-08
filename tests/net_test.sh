@@ -2,7 +2,7 @@ cd "$(dirname "$0")/.."
 G="$LOCALAPPDATA/Programs/Godot/Godot_v4.7.2-stable_win64_console.exe"
 O="${TMPDIR:-/tmp}/caliphate_net"
 mkdir -p "$O"
-p(){ n=$1; shift; timeout 150 "$G" --headless --path . -- --net-test "$@" > "$O/$n.log" 2>&1; }
+p(){ n=$1; shift; timeout 150 "$G" --headless --path . -- --net-test addr="${ADDR:-127.0.0.1}" "$@" > "$O/$n.log" 2>&1; }
 p A role=host name=A side=0 verdict_at=45 &
 sleep 0.5
 p B role=join name=B side=0 &

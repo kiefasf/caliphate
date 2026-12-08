@@ -1,7 +1,10 @@
 # Caliphate (working title)
 
-A 2D city builder and court game made with Godot 4. You rule a city, answer the
-people's petitions, build, and lead armies. People are shown as dots.
+A realistic 2D battle game made with Godot 4. Two armies, the same on both sides, meet on
+open ground, and you command one of them. Every soldier is a body of his own (a small
+pentagon, its point to his front); men fight only where their bodies touch, and a group
+breaks when the blows on it grow too heavy. Play alone against the AI, or with friends,
+up to 4 on each army.
 
 ## How to run
 
@@ -9,10 +12,10 @@ people's petitions, build, and lead armies. People are shown as dots.
 2. Unzip it and run the Godot exe.
 3. Click **Import**, choose this folder's `project.godot`, then press **Run** (F5).
 
-The game now opens on the **start** screen (`scenes/start.tscn`, build step 1 of
-`Documents/Caliphate Roadmap/Game Design.md`). Press **Start battle** to open
-`scenes/battle.tscn`; press F1 in battle for all controls. The city screen is still
-in `scenes/main.tscn`.
+The game opens on the **start** screen (`scenes/start.tscn`). Press **Start battle** to
+open `scenes/battle.tscn`; the guidebook (F1 in battle) explains every control. The
+design is `Documents/Caliphate Roadmap/Game Design.md`. (`scenes/main.tscn` is an old
+city screen from an earlier plan, not used.)
 
 Each army (both are the same, 9,000 men): Infantry 1 to 6 (1,200 each, one line,
 numbered from the army's left), Archers 1 (800, 35 m behind the centre) and the Mobile
@@ -129,6 +132,10 @@ Headless checks (no window), run from this folder with the console version of Go
 - `--path . --script res://tests/trees_shot.gd -- <folder>`: a wood at four zooms
 - `--path . --script res://tests/shot.gd -- <folder>`: battle screenshots (start, mid-battle, close up)
 - `--path . --script res://tests/fps_probe.gd -- novsync` and `tests/fps_battle.gd`: frame rate at each zoom, with each layer switched off in turn
+- `--path . --resolution 1600x900 --script res://tests/fps_all.gd`: frame rate on every menu page, the guidebook, and the battle from its start at each speed and zoom (pass: all above 200)
+- `--path . --resolution 1600x900 --script res://tests/fps_late.gd -- 7 13`: the same 13 minutes into a heavy fight, and how fast the battle really runs at each speed
+- `--headless --path . --script res://tests/ai_full.gd -- <seed>`: a whole battle, the AI on both sides; run it with `CROWD_HELPERS=0` and without to check the result is the same however many threads the crowd uses
+- `--headless --path . --script res://tests/column_native.gd`: the riders' column worked out in the crowd module matches the GDScript
 - `--path . --script res://tests/start_shot.gd -- <folder>`: start screen, presses Start battle, checks both armies are equal, screenshots
 - `--headless --path . --script res://tests/deploy_rules.gd`: checks the deployment rules
 - `--path . --script res://tests/deploy_shot.gd -- <folder>`: deployment screenshots

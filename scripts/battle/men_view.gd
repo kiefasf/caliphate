@@ -83,7 +83,9 @@ func _part(u, kind: String) -> int:
 	return 3 if k == kind else 0
 
 
-var _built_sig: Array = []
+var _built_ct := Transform2D()
+var _built_step := -1
+var _built_at := 0
 func _process(_delta: float) -> void:
 	if battle == null:
 		return
@@ -100,10 +102,15 @@ func _process(_delta: float) -> void:
 	_mat.set_shader_parameter("lift_k", (sqrt(maxf(1.0 - t * t, 0.0)) / t if t < 0.999 else 0.0) * battle._flip())
 	# The men move only with the battle's steps: rebuilt then, or when the view moves, not
 	# every frame (that cost more than all of them took to draw)
-	var sig := [get_viewport().get_canvas_transform(), battle.step_count]
-	if sig == _built_sig and _layers.values().any(func(l): return l.visible):
+	# (a new step: rebuilt at most 60 times a second; fast, the steps come quicker than that)
+	var ct := get_viewport().get_canvas_transform()
+	var now := Time.get_ticks_msec()
+	var shown_any: bool = _layers.values().any(func(l): return l.visible)
+	if shown_any and ct == _built_ct and (battle.step_count == _built_step or now - _built_at < 16):
 		return
-	_built_sig = sig
+	_built_ct = ct
+	_built_step = battle.step_count
+	_built_at = now
 	var view: Rect2 = battle._view_rect().grow(40.0)
 	var list: Array = []
 	for u in battle.units:

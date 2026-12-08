@@ -628,7 +628,13 @@ var dbg_adv_us := 0.0
 func _process(delta: float) -> void:
 	if not remote and winner == -1 and not paused:
 		var t0 := Time.get_ticks_usec()
-		advance(delta * speed)
+		# what the frames cost apart from the steps, and so what the steps may have this frame
+		var base := maxf(delta - _spent_us / 1000000.0, 0.0)
+		_base_s = lerpf(_base_s, base, 0.1) if _base_s > 0.0 else base
+		_bucket = minf(_bucket - _spent_us / 1000000.0 + maxf(1.0 / FPS_FLOOR - _base_s, 0.5 * (_base_s - 1.0 / FPS_FLOOR)), 0.02)
+		_bucket = maxf(_bucket, -0.05)
+		_spent_us = 0
+		_run_for(delta, speed)
 		dbg_adv_us = lerpf(dbg_adv_us, float(Time.get_ticks_usec() - t0), 0.1)
 	if not paused:
 		_shake_t += delta   # (the blocks in a fight shake only while the battle runs)
@@ -637,9 +643,11 @@ func _process(delta: float) -> void:
 	# The banners still ripple (30 times a second). Drawing it all afresh every frame cost
 	# a quarter of the frame rate.
 	var vp := get_viewport()
-	var sig := [vp.get_canvas_transform(), vp.get_mouse_position() if _left_down or _right_down or not order_mode.is_empty() else Vector2.ZERO, Input.is_key_pressed(KEY_SHIFT), Input.is_key_pressed(KEY_CTRL), order_mode.size(), step_count, _left_down, _right_down, hovered, banners, commander_names]
+	var sig := [vp.get_canvas_transform(), vp.get_mouse_position() if _left_down or _right_down or not order_mode.is_empty() else Vector2.ZERO, Input.is_key_pressed(KEY_SHIFT), Input.is_key_pressed(KEY_CTRL), order_mode.size(), _left_down, _right_down, hovered, banners, commander_names]
 	var now := Time.get_ticks_msec()
-	if sig != _drawn_sig or now - _drawn_at >= 33:
+	# (a new step: redrawn at most 60 times a second; fast, the steps come quicker than that)
+	if sig != _drawn_sig or now - _drawn_at >= 33 or (step_count != _drawn_step and now - _drawn_at >= 16):
+		_drawn_step = step_count
 		_drawn_sig = sig
 		_drawn_at = now
 		queue_redraw()
@@ -650,12 +658,77 @@ var _shake_t := 0.0   # seconds the battle has run on screen, for the shaking of
 var dbg_lbl_us := 0.0   # (time spent drawing the tags and bars, for the speed tests)
 var _drawn_sig: Array = []
 var _drawn_at := 0
+var _drawn_step := -1
+var _sym_view := PackedFloat64Array()
+var _sym_at := 0
+
+
+## The frame's share of the battle, on screen: whole steps for this much game time, but no more
+## than STEP_BUDGET of the frame. If the computer can't keep up, the battle runs slower (the
+## picture never stalls); the battle itself is never changed by it. The last step's men walk
+## while the frame is drawn (bodies.begin later), and the step ends once it is drawn.
+const STEP_BUDGET := 2000   # microseconds a frame
+var _half_step := false     # a step begun, its second half still to come
+var _step_us := 0.0         # what a whole step costs lately (microseconds)
+## Faster than real time only while the frames keep above this rate: beyond it the battle runs
+## slower than the speed asked for (never slower than real time), and the picture stays smooth.
+## (Each frame the steps may take what keeps the frames above it; where the frames alone are
+## slower than that, as on a slower computer or with vsync, half of what they are over it.)
+const FPS_FLOOR := 300.0
+var _base_s := 0.0          # what a frame costs lately, apart from the steps (seconds)
+var _bucket := 0.0          # step time the frames can spare (seconds)
+var _spent_us := 0          # step time since the last frame began
+var _owed := 0.0            # game time owed at real time (always run)
+func _run_for(real_seconds: float, spd: float) -> void:
+	_end_step()
+	_carry += real_seconds * spd
+	_owed += real_seconds
+	var t0 := Time.get_ticks_usec()
+	while _carry >= Rules.STEP - 1e-6 and winner == -1:
+		if _owed < Rules.STEP - 1e-6 and _bucket - (Time.get_ticks_usec() - t0) / 1000000.0 <= 0.0:
+			break   # (real time is run; the rest waits for the frames to have time to spare)
+		_carry -= Rules.STEP
+		_owed = maxf(_owed - Rules.STEP, 0.0)
+		var s0 := Time.get_ticks_usec()
+		_step_first()
+		# the last step this frame (no more time due, or no room for another whole one): its
+		# men walk while the frame is drawn
+		if _carry < Rules.STEP - 1e-6 or Time.get_ticks_usec() - t0 + _step_us >= STEP_BUDGET:
+			bodies.begin(Rules.STEP, true)
+			_half_step = true
+			if not RenderingServer.frame_post_draw.is_connected(_end_step):
+				RenderingServer.frame_post_draw.connect(_end_step)
+			break
+		bodies.step(Rules.STEP)
+		_step_second()
+		_step_us = lerpf(_step_us, float(Time.get_ticks_usec() - s0), 0.2) if _step_us > 0.0 else float(Time.get_ticks_usec() - s0)
+	# (behind: the time not run is let go, not piled up)
+	_owed = minf(_owed, Rules.STEP)
+	_carry = minf(_carry, maxf(Rules.STEP, _owed))
+	_spent_us += Time.get_ticks_usec() - t0
+
+
+## The second half of a step begun last frame (its men have walked while the frame was drawn).
+func _end_step() -> void:
+	if not _half_step:
+		return
+	_half_step = false
+	var t0 := Time.get_ticks_usec()
+	bodies.finish()
+	_step_second()
+	_spent_us += Time.get_ticks_usec() - t0
+
+
+func _exit_tree() -> void:
+	if RenderingServer.frame_post_draw.is_connected(_end_step):
+		RenderingServer.frame_post_draw.disconnect(_end_step)
+	_end_step()
 
 
 ## Moves the battle on by this much game time, in whole fixed steps (any remainder is
-## carried to the next call). If the computer can't keep up, time runs slower for a moment;
-## the battle itself is never changed by it.
+## carried to the next call).
 func advance(game_seconds: float) -> void:
+	_end_step()
 	_carry += game_seconds
 	var steps := int(floor(_carry / Rules.STEP + 1e-6))
 	steps = mini(steps, 600)   # at most a minute of game time per frame
@@ -668,6 +741,14 @@ func advance(game_seconds: float) -> void:
 
 ## One fixed step of Rules.STEP game seconds.
 func _step() -> void:
+	_end_step()
+	_step_first()
+	bodies.step(Rules.STEP)
+	_step_second()
+
+
+## A step up to the men's bodies.
+func _step_first() -> void:
 	var dt := Rules.STEP
 	step_count += 1
 	time += dt
@@ -688,7 +769,11 @@ func _step() -> void:
 		_update_unit_solid(u, dt)
 	if bodies == null:
 		bodies = Bodies.new(self)
-	bodies.step(dt)
+
+
+## A step from the men's bodies on.
+func _step_second() -> void:
+	var dt := Rules.STEP
 	_resolve_combat(dt)
 	_ranged(dt)
 	_update_bars(dt)
@@ -1156,8 +1241,11 @@ func _update_unit_solid(u, dt: float) -> void:
 				return
 		return
 	var others: Array = []
+	# (only groups it could reach this step: further than both blocks' half-diagonals and the
+	# step, with room to spare, it can't touch them however it turns or side-steps)
+	var reach: float = 0.5 * Vector2(u.w, u.d).length() + 2.0 * u.pos.distance_to(old_pos) + 5.0
 	for o in units:
-		if o != u and o.state != "gone" and o.state != "routing":
+		if o != u and o.state != "gone" and o.state != "routing" and old_pos.distance_to(o.pos) < reach + 0.5 * Vector2(o.w, o.d).length():
 			others.append(o)
 	var new_pos: Vector2 = u.pos
 	var new_angle: float = u.angle
@@ -3280,11 +3368,18 @@ func _sym_layer_check() -> void:
 	if not is_inside_tree():
 		return   # (the battle closing: the host has left)
 	var ct := get_viewport().get_canvas_transform()
-	var sig := PackedFloat64Array([ct.x.x, ct.x.y, ct.y.x, ct.y.y, ct.origin.x, ct.origin.y, _shake_t, 1.0 if see_through else 0.0, 1.0 if worn else 0.0, me, units.size()])
+	var view := PackedFloat64Array([ct.x.x, ct.x.y, ct.y.x, ct.y.y, ct.origin.x, ct.origin.y, 1.0 if see_through else 0.0, 1.0 if worn else 0.0, me, units.size()])
+	var now := Time.get_ticks_msec()
+	if view == _sym_view and now - _sym_at < 16:
+		return   # (the view unchanged: the pieces redrawn at most 60 times a second)
+	var sig := view.duplicate()
+	sig.append(floorf(_shake_t * 30.0))
 	for u in units:
 		sig.append_array([u.pos.x, u.pos.y, u.angle, u.men, 1.0 if u.spotted else 0.0, float(u.state.hash()), 1.0 if u.col else 0.0, u.tint, 1.0 if u.identified else 0.0, u.move_target.x, u.move_target.y, u.touches.size(), u.trail.size()])
 	if sig != _sym_sig:
 		_sym_sig = sig
+		_sym_view = view
+		_sym_at = now
 		_sym_layer.queue_redraw()
 
 

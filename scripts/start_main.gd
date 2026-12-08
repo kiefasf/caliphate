@@ -28,7 +28,11 @@ const CREAM := Color(0.94, 0.88, 0.76)
 const GOLD := Color(0.98, 0.79, 0.43)
 
 var _film: TextureRect
-var _frames: Array[Texture2D] = []
+var _frames: Array[PackedByteArray] = []   # the film's frames as JPEG (kept as they are in the export)
+var _tex: ImageTexture                      # the one picture on screen, each frame put into it
+var _next_img: Image                        # the next frame, decoded by a helper thread
+var _next_k := -1                           # which frame that is
+var _task := -1                             # the helper's task, while it runs
 var _shown := -1
 var _overlay: ColorRect
 var _t := 0.0
@@ -55,12 +59,18 @@ func _ready() -> void:
 	_load_settings()
 
 	# the room, looping, a little larger than the screen so the camera can drift
+	# (as JPEG, a tenth of the download a GPU-ready picture took; each is decoded only when it
+	# comes next, on a helper thread, into the one picture on screen)
 	for i in FRAMES:
-		_frames.append(load("res://assets/menu/frames/f_%03d.jpg" % i))
+		_frames.append(FileAccess.get_file_as_bytes("res://assets/menu/frames/f_%03d.jpg" % i))
+	var first := Image.new()
+	first.load_jpg_from_buffer(_frames[0])
+	_tex = ImageTexture.create_from_image(first)
+	_decode_next(1)
 	_film = TextureRect.new()
 	_film.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_film.stretch_mode = TextureRect.STRETCH_SCALE
-	_film.texture = _frames[0]
+	_film.texture = _tex
 	_film.name = "Film"
 	_film.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_film)
@@ -98,6 +108,22 @@ func _ready() -> void:
 			_go("friend")
 
 
+## Decode frame k of the film on a helper thread.
+func _decode_next(k: int) -> void:
+	_next_k = k
+	var bytes: PackedByteArray = _frames[k]
+	_task = WorkerThreadPool.add_task(func():
+		var img := Image.new()
+		img.load_jpg_from_buffer(bytes)
+		_next_img = img)
+
+
+func _exit_tree() -> void:
+	if _task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
+
+
 # ---------------------------------------------------------------- the camera
 
 ## A slow film camera: drifting a little sideways and up and down, easing in and out, with
@@ -105,9 +131,14 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	_t += delta
 	var k := int(_t * FPS) % FRAMES
-	if k != _shown:
+	if k != _shown and _task >= 0 and WorkerThreadPool.is_task_completed(_task):
+		# the next frame is ready (a slow computer shows each a moment longer, never stalls)
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
+		if _next_img != null and not _next_img.is_empty():
+			_tex.update(_next_img)
 		_shown = k
-		_film.texture = _frames[k]
+		_decode_next((k + 1) % FRAMES)
 	var vp := size
 	var cover := maxf(vp.x / FILM_SIZE.x, vp.y / FILM_SIZE.y)
 	var zoom := 1.075 + 0.02 * sin(_t * TAU / 47.0)

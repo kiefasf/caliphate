@@ -14,6 +14,77 @@
 #include <string.h>
 #include <math.h>
 #include "gdextension_interface.h"
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#undef near
+#undef far
+/* (timing, for the frame-rate checks) */
+static double prof_t[8]; static double prof_n[8];   /* (prof_n: spare counters for a timing check) */
+static int64_t prof_now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+
+/* ------------------------------------------------------------------ the helpers (threads)
+ * A step's work is split into tasks that touch disjoint men, so it gives the same result
+ * however many threads run them, and in whatever order. */
+typedef void (*TaskFn)(void *ctx, int t);
+#define POOL_MAX 15
+static struct {
+	HANDLE th[POOL_MAX], go[POOL_MAX], done[POOL_MAX];
+	int n, ready; volatile LONG next, quit; int count; TaskFn fn; void *ctx;
+} pool;
+static void pool_run(void) {
+	for (;;) {
+		LONG t = InterlockedIncrement(&pool.next) - 1;
+		if (t >= pool.count) break;
+		pool.fn(pool.ctx, (int)t);
+	}
+}
+static DWORD WINAPI pool_worker(LPVOID p) {
+	int w = (int)(intptr_t)p;
+	for (;;) {
+		WaitForSingleObject(pool.go[w], INFINITE);
+		if (pool.quit) break;
+		pool_run();
+		SetEvent(pool.done[w]);
+	}
+	SetEvent(pool.done[w]);
+	return 0;
+}
+static void pool_start(void) {
+	if (pool.ready) return;
+	pool.ready = 1;
+	SYSTEM_INFO si; GetSystemInfo(&si);
+	int n = (int)si.dwNumberOfProcessors - 1;
+	if (n > POOL_MAX) n = POOL_MAX;
+	if (n > 7) n = 7;   /* (more gains little: the work is a few ms, and Godot's own threads need cores too) */
+	{ char *e = getenv("CROWD_HELPERS"); if (e) { n = atoi(e); if (n < 0) n = 0; if (n > POOL_MAX) n = POOL_MAX; } }   /* (tests: the same result with any number) */
+	for (int w = 0; w < n; w++) {
+		pool.go[w] = CreateEventA(NULL, FALSE, FALSE, NULL);
+		pool.done[w] = CreateEventA(NULL, FALSE, FALSE, NULL);
+		pool.th[w] = CreateThread(NULL, 0, pool_worker, (LPVOID)(intptr_t)w, 0, NULL);
+		if (!pool.th[w]) break;
+		pool.n = w + 1;
+	}
+}
+static void pool_stop(void) {
+	if (!pool.ready) return;
+	pool.quit = 1;
+	for (int w = 0; w < pool.n; w++) SetEvent(pool.go[w]);
+	if (pool.n) WaitForMultipleObjects(pool.n, pool.th, TRUE, 2000);
+	for (int w = 0; w < pool.n; w++) { CloseHandle(pool.th[w]); CloseHandle(pool.go[w]); CloseHandle(pool.done[w]); }
+	pool.n = 0; pool.ready = 0; pool.quit = 0;
+}
+/* run fn(ctx, t) for t in 0..count-1, spread over the helpers and this thread */
+static void par_for(int count, TaskFn fn, void *ctx) {
+	if (count <= 0) return;
+	pool_start();
+	int use = pool.n < count - 1 ? pool.n : count - 1;
+	if (use <= 0 || count * 1 < 2) { for (int t = 0; t < count; t++) fn(ctx, t); return; }
+	pool.fn = fn; pool.ctx = ctx; pool.count = count;
+	InterlockedExchange(&pool.next, 0);
+	for (int w = 0; w < use; w++) SetEvent(pool.go[w]);
+	pool_run();
+	WaitForMultipleObjects(use, pool.done, TRUE, INFINITE);
+}
 
 #define EXPORT __declspec(dllexport)
 #define PI_F 3.14159265f
@@ -93,6 +164,8 @@ typedef struct {
 	float *X, *Y, *HX, *HY, *RA, *W; int8_t *S;   /* every body, flat: place, half its length along its facing, radius, mass, side */
 	int *cell_start, *cell_items; int hcap; float cell;
 	int *slot_g; int8_t *slot_e;   /* two contact slots per man: foe group, edge his front strikes (-1 none) */
+	int *CX, *CY;              /* each man's cell when the hash was built */
+	int *ST, *sorder, *sstart, *slist; int scap, sncap, slcap, nslist, sn_even, sn_odd;   /* stripes of the field (collide) */
 	Rec *recs; int nrec, caprec;
 } Crowd;
 
@@ -195,7 +268,8 @@ static void build_hash(Crowd *c) {
 	memset(c->cell_start, 0, (c->hcap + 1) * sizeof(int));
 	float inv = 1.0f / c->cell;
 	for (int k = 0; k < c->total; k++) {
-		hk[k] = cell_hash((int)floorf(c->X[k] * inv), (int)floorf(c->Y[k] * inv), mask);
+		c->CX[k] = (int)floorf(c->X[k] * inv); c->CY[k] = (int)floorf(c->Y[k] * inv);
+		hk[k] = cell_hash(c->CX[k], c->CY[k], mask);
 		c->cell_start[hk[k] + 1]++;
 	}
 	for (int h = 0; h < c->hcap; h++) c->cell_start[h + 1] += c->cell_start[h];
@@ -330,7 +404,7 @@ static int flow_man(Crowd *c, Group *G, int g, int i, float ox, float oy, float 
 	*tx = px + hx * stop; *ty = py + hy * stop; *tf = atan2f(hy, hx);
 	/* the group is out of its ranks once a man has walked well clear of his place (a step or two
 	 * to meet a ragged line is not) */
-	if ((px - ox) * (px - ox) + (py - oy) * (py - oy) > FLOW_OUT * FLOW_OUT) G->flowing++;
+	if ((px - ox) * (px - ox) + (py - oy) * (py - oy) > FLOW_OUT * FLOW_OUT) InterlockedIncrement((volatile LONG *)&G->flowing);
 	return 1;
 }
 
@@ -362,15 +436,19 @@ static Rec *rec_of(Crowd *c, int g, int foe) {
 	return R;
 }
 
-static void targets(Crowd *c, float dt) {
-	for (int g = 0; g < c->ng; g++) {
-		Group *G = &c->gs[g];
-		if (!G->used) continue;
-		float rot = G->aa + PI_F * 0.5f, co = cosf(rot), si = sinf(rot);
-		int loose = G->loose && G->kind == 0;
-		float gx = cosf(G->aa), gy = sinf(G->aa);   /* the group's front */
-		G->flowing = 0;
-		for (int i = 0; i < G->n; i++) {
+typedef struct { Crowd *c; float dt; int ntask, cap; int *tg, *ti; } TargetJob;
+#define TARGET_CHUNK 192
+static void targets_task(void *p, int t) {
+	TargetJob *J = (TargetJob *)p;
+	Crowd *c = J->c; float dt = J->dt;
+	int g = J->tg[t];
+	Group *G = &c->gs[g];
+	float rot = G->aa + PI_F * 0.5f, co = cosf(rot), si = sinf(rot);
+	int loose = G->loose && G->kind == 0;
+	float gx = cosf(G->aa), gy = sinf(G->aa);   /* the group's front */
+	int i1 = J->ti[t] + TARGET_CHUNK; if (i1 > G->n) i1 = G->n;
+	{
+		for (int i = J->ti[t]; i < i1; i++) {
 			float tx, ty, tf;
 			if (G->fresh[i]) {
 				/* a new man (or his group put down somewhere new): straight at his place */
@@ -503,6 +581,25 @@ static void targets(Crowd *c, float dt) {
 	}
 }
 
+/* each man's target this step: every man on his own, so the men are shared out among the helpers */
+static void targets(Crowd *c, float dt) {
+	static TargetJob J;
+	J.c = c; J.dt = dt; J.ntask = 0;
+	for (int g = 0; g < c->ng; g++) {
+		Group *G = &c->gs[g];
+		if (!G->used) continue;
+		G->flowing = 0;
+		for (int i0 = 0; i0 < G->n; i0 += TARGET_CHUNK) {
+			if (J.ntask >= J.cap) {
+				J.cap = J.cap ? J.cap * 2 : 256;
+				J.tg = realloc(J.tg, (size_t)J.cap * sizeof(int)); J.ti = realloc(J.ti, (size_t)J.cap * sizeof(int));
+			}
+			J.tg[J.ntask] = g; J.ti[J.ntask] = i0; J.ntask++;
+		}
+	}
+	par_for(J.ntask, targets_task, &J);
+}
+
 static void move(Crowd *c, float dt) {
 	for (int g = 0; g < c->ng; g++) {
 		Group *G = &c->gs[g];
@@ -526,19 +623,29 @@ static void move(Crowd *c, float dt) {
 	}
 }
 
-/* push apart every pair of bodies that overlap; on the last pass, count the touches */
-static void collide(Crowd *c, int count) {
-	float inv = 1.0f / c->cell; int mask = c->hcap - 1;
+/* push apart every pair of bodies that overlap; on the last pass, count the touches.
+ * The field is cut into stripes two cells wide; the men of a stripe settle their pairs with each
+ * other and with the next stripe. The even stripes touch disjoint men, so they run side by side;
+ * then the odd ones. (The same order every time, however many helpers there are.) */
+#define STRIPE_W 2
+typedef struct { Crowd *c; int count, parity; } CollideJob;
+static void collide_stripe(void *p, int t) {
+	CollideJob *J = (CollideJob *)p;
+	Crowd *c = J->c; int count = J->count;
+	int s = c->slist[J->parity * c->nslist + t];
+	int mask = c->hcap - 1;
 	float *X = c->X, *Y = c->Y, *HX = c->HX, *HY = c->HY, *RA = c->RA, *W = c->W;
-	int8_t *S = c->S;
-	for (int k = 0; k < c->total; k++) {
-		int cx = (int)floorf(X[k] * inv), cy = (int)floorf(Y[k] * inv);
+	int8_t *S = c->S; int *ST = c->ST;
+	for (int o = c->sstart[s]; o < c->sstart[s + 1]; o++) {
+		int k = c->sorder[o];
+		int cx = c->CX[k], cy = c->CY[k], sk = ST[k];
 		for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
 			uint32_t h = cell_hash(cx + dx, cy + dy, mask);
 			int q1 = c->cell_start[h + 1];
 			for (int q = c->cell_start[h]; q < q1; q++) {
 				int m = c->cell_items[q];
-				if (m <= k) continue;
+				int sm = ST[m];
+				if (sm == sk ? m <= k : sm != sk + 1) continue;
 				float rr = RA[k] + RA[m];
 				float ex = X[m] - X[k], ey = Y[m] - Y[k];
 				float hk = fabsf(HX[k]) + fabsf(HY[k]) + fabsf(HX[m]) + fabsf(HY[m]);
@@ -579,6 +686,48 @@ static void collide(Crowd *c, int count) {
 	}
 }
 
+static int floor_div(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+
+/* the stripes: each man's, the men of each in order, the stripes with men in them (even, then odd) */
+static void stripes(Crowd *c) {
+	int n = c->total;
+	int x0 = 1 << 30, x1 = -(1 << 30), y0 = 1 << 30, y1 = -(1 << 30);
+	for (int k = 0; k < n; k++) {
+		if (c->CX[k] < x0) x0 = c->CX[k]; if (c->CX[k] > x1) x1 = c->CX[k];
+		if (c->CY[k] < y0) y0 = c->CY[k]; if (c->CY[k] > y1) y1 = c->CY[k];
+	}
+	int along_x = (x1 - x0) >= (y1 - y0);   /* cut across the longer way */
+	int lo = floor_div(along_x ? x0 : y0, STRIPE_W);
+	int ns = floor_div(along_x ? x1 : y1, STRIPE_W) - lo + 1;
+	if (ns + 1 > c->sncap) { c->sncap = ns + 1; c->sstart = realloc(c->sstart, (size_t)(ns + 2) * sizeof(int)); }
+	if (2 * ns > c->slcap) { c->slcap = 2 * ns; c->slist = realloc(c->slist, (size_t)c->slcap * sizeof(int)); }
+	memset(c->sstart, 0, (size_t)(ns + 2) * sizeof(int));
+	for (int k = 0; k < n; k++) {
+		int s = floor_div(along_x ? c->CX[k] : c->CY[k], STRIPE_W) - lo;
+		c->ST[k] = s; c->sstart[s + 1]++;
+	}
+	for (int s = 0; s < ns; s++) c->sstart[s + 1] += c->sstart[s];
+	static int *fill = NULL; static int fcap = 0;
+	if (fcap < ns + 1) { fcap = ns + 1; fill = realloc(fill, (size_t)fcap * sizeof(int)); }
+	memcpy(fill, c->sstart, (size_t)(ns + 1) * sizeof(int));
+	for (int k = 0; k < n; k++) c->sorder[fill[c->ST[k]]++] = k;
+	/* (slist: the even stripes with men from 0, the odd from ns) */
+	c->nslist = ns;
+	int ne = 0, no = 0;
+	for (int s = 0; s < ns; s++) {
+		if (c->sstart[s + 1] == c->sstart[s]) continue;
+		if (s % 2 == 0) c->slist[ne++] = s; else c->slist[ns + no++] = s;
+	}
+	c->sn_even = ne; c->sn_odd = no;
+}
+
+static void collide(Crowd *c, int count) {
+	CollideJob J = { c, count, 0 };
+	par_for(c->sn_even, collide_stripe, &J);
+	J.parity = 1;
+	par_for(c->sn_odd, collide_stripe, &J);
+}
+
 static void bounds(Crowd *c) {
 	for (int g = 0; g < c->ng; g++) {
 		Group *G = &c->gs[g];
@@ -611,6 +760,8 @@ static void list_men(Crowd *c, int only) {
 		c->X = realloc(c->X, cp * sizeof(float)); c->Y = realloc(c->Y, cp * sizeof(float));
 		c->HX = realloc(c->HX, cp * sizeof(float)); c->HY = realloc(c->HY, cp * sizeof(float));
 		c->RA = realloc(c->RA, cp * sizeof(float)); c->W = realloc(c->W, cp * sizeof(float)); c->S = realloc(c->S, cp);
+		c->CX = realloc(c->CX, cp * sizeof(int)); c->CY = realloc(c->CY, cp * sizeof(int));
+		c->ST = realloc(c->ST, cp * sizeof(int)); c->sorder = realloc(c->sorder, cp * sizeof(int));
 		c->cap = cp;
 	}
 	int k = 0;
@@ -622,11 +773,15 @@ static void list_men(Crowd *c, int only) {
 }
 
 static void step(Crowd *c, float dt) {
+	int64_t pa = prof_now();
 	int seek = 0;
 	for (int g = 0; g < c->ng; g++) if (c->gs[g].used && (c->gs[g].mode == M_SURGE || c->gs[g].mode == M_FLEE || c->gs[g].press != 0.0f || c->gs[g].flow || c->gs[g].loose)) seek = 1;
 	list_men(c, 0);
 	if (seek) { gather(c); build_hash(c); }   /* (where they stood: for the nearest enemy and running clear) */
+	int64_t p0 = prof_now();
+	prof_t[3] += (double)(p0 - pa);
 	targets(c, dt);
+	int64_t p1 = prof_now();
 	move(c, dt);
 	bounds(c);
 	/* Only bodies that can touch another are checked: groups whose ground comes within a
@@ -647,13 +802,19 @@ static void step(Crowd *c, float dt) {
 		}
 	}
 	for (int g = 0; g < c->ng; g++) { Group *G = &c->gs[g]; if (G->used && G->n > 0) memset(G->hit, 0, (size_t)G->n * 3); }
+	int64_t pb = prof_now();
 	list_men(c, 1);
 	for (int t = 0; t < c->total * 2; t++) { c->slot_g[t] = -1; c->slot_e[t] = -1; }
 	c->nrec = 0;
 	if (c->total > 0) {
 		gather(c);
 		build_hash(c);
+		int64_t p2 = prof_now();
+		prof_t[4] += (double)(p2 - pb);
+		stripes(c);
 		for (int pass = 0; pass < 2; pass++) collide(c, pass == 1);
+		prof_t[1] += (double)(prof_now() - p2);
+		int64_t p3 = prof_now();
 		scatter(c);
 		bounds(c);
 	}
@@ -667,6 +828,9 @@ static void step(Crowd *c, float dt) {
 			if (e >= 0) rec_of(c, foe, c->mg[m])->a[e]++; /* and strikes it on edge e */
 		}
 	}
+	prof_t[0] += (double)(p1 - p0);
+	prof_t[5] += (double)(pb - p1);
+	prof_t[2] += (double)(prof_now() - p0);
 	c->time += dt;
 }
 
@@ -711,6 +875,24 @@ static void m_world(Crowd *c, Args *a, void *r) {
 	for (int i = 0; i < n; i++) { G->wx[i] = a->a[i * 3]; G->wy[i] = a->a[i * 3 + 1]; G->wf[i] = a->a[i * 3 + 2]; }
 	G->nw = n;
 }
+/* world_line(g, slots [x, y per man, the group's own frame], x, y, angle): places on the ground
+ * for a block standing in line there (ride.gd line_men) */
+static void m_world_line(Crowd *c, Args *a, void *r) {
+	Group *G = grp(c, (int)a->i[0]);
+	if (!G) return;
+	int n = (int)(a->an / 2);
+	if (n > G->capw) {
+		int cp = G->capw ? G->capw : 16; while (cp < n) cp *= 2;
+		G->wx = realloc(G->wx, cp * sizeof(float)); G->wy = realloc(G->wy, cp * sizeof(float));
+		G->wf = realloc(G->wf, cp * sizeof(float)); G->capw = cp;
+	}
+	double px = a->f[2], py = a->f[3], ang = a->f[4], rot = ang + 3.14159265358979 * 0.5, co = cos(rot), si = sin(rot);
+	for (int i = 0; i < n; i++) {
+		double x = a->a[i * 2], y = a->a[i * 2 + 1];
+		G->wx[i] = (float)(px + x * co - y * si); G->wy[i] = (float)(py + x * si + y * co); G->wf[i] = (float)ang;
+	}
+	G->nw = n;
+}
 /* place(g, [x, y, face] per man): put the men there at once */
 static void m_place(Crowd *c, Args *a, void *r) {
 	Group *G = grp(c, (int)a->i[0]);
@@ -731,6 +913,40 @@ static void m_anchors(Crowd *c, Args *a, void *r) {
 	}
 }
 static void m_step(Crowd *c, Args *a, void *r) { step(c, (float)a->f[0]); }
+/* step_later(dt): the same step, on a thread of its own, while the caller goes on (draws the
+ * frame). Any later call but draw waits for it to end, so nobody sees it half done. */
+static struct { HANDLE th, go, done; volatile LONG busy, quit; Crowd *c; float dt; int ready; } later;
+static DWORD WINAPI later_worker(LPVOID p) {
+	for (;;) {
+		WaitForSingleObject(later.go, INFINITE);
+		if (later.quit) break;
+		step(later.c, later.dt);
+		SetEvent(later.done);
+	}
+	return 0;
+}
+static void later_join(Crowd *c) {
+	if (later.busy && (c == NULL || later.c == c)) { WaitForSingleObject(later.done, INFINITE); later.busy = 0; }
+}
+static void later_stop(void) {
+	later_join(NULL);
+	if (!later.ready) return;
+	later.quit = 1; SetEvent(later.go);
+	WaitForSingleObject(later.th, 2000);
+	CloseHandle(later.th); CloseHandle(later.go); CloseHandle(later.done);
+	later.ready = 0; later.quit = 0;
+}
+static void m_step_later(Crowd *c, Args *a, void *r) {
+	later_join(NULL);
+	if (!later.ready) {
+		later.go = CreateEventA(NULL, FALSE, FALSE, NULL); later.done = CreateEventA(NULL, FALSE, FALSE, NULL);
+		later.th = CreateThread(NULL, 0, later_worker, NULL, 0, NULL);
+		later.ready = later.th != NULL;
+		if (!later.ready) { step(c, (float)a->f[0]); return; }
+	}
+	later.c = c; later.dt = (float)a->f[0]; later.busy = 1;
+	SetEvent(later.go);
+}
 /* reset(g): put every man of the group straight at his place at the next step */
 static void m_reset(Crowd *c, Args *a, void *r) {
 	int g = (int)a->i[0];
@@ -902,6 +1118,73 @@ static void m_clear(Crowd *c, Args *a, void *r) {
 	for (int g = 0; g < c->ng; g++) if (c->gs[g].used) group_free(&c->gs[g]);
 	c->nrec = 0; c->time = 0;
 }
+static void m_prof(Crowd *c, Args *a, void *r) {
+	LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+	float *o = pfa_out(r, 8);
+	for (int k = 0; k < 6; k++) { o[k] = (float)(prof_t[k] * 1000.0 / (double)fq.QuadPart); prof_t[k] = 0; }
+	(void)prof_n;
+}
+
+/* column(men, trail [x, y per point], frontage, rank_depth, t, seed) -> [x, y, face] per man:
+ * riders in a column along the trail (ride.gd column_men: the same layout, done here for speed) */
+static void m_column(Crowd *c, Args *a, void *r) {
+	int n = (int)a->i[0];
+	int tn = (int)(a->an / 2);
+	const float *tr = a->a;
+	double fr = a->f[2], rd = a->f[3], t = a->f[4], seed = a->f[5];
+	if (n <= 0 || tn <= 0) { pfa_out(r, 0); return; }
+	int files = n < 10 ? n : 10;
+	int rows = (n + files - 1) / files;
+	double *sm = (double *)malloc(sizeof(double) * (size_t)rows * 4);
+	if (!sm) { pfa_out(r, 0); return; }
+	/* samples(trail, rd / 2, rd, rows): back along the trail from its newest end */
+	{
+		int i = tn - 1, k = 0;
+		double acc = 0.0, want = rd * 0.5, d0x = 1.0, d0y = 0.0;
+		if (tn > 1) {
+			double dx = tr[2] - tr[0], dy = tr[3] - tr[1], l = sqrt(dx * dx + dy * dy);
+			if (l > 0.0) { d0x = dx / l; d0y = dy / l; } else { d0x = d0y = 0.0; }
+		}
+		while (k < rows) {
+			if (i <= 0) {
+				sm[k * 4] = tr[0] - d0x * (want - acc); sm[k * 4 + 1] = tr[1] - d0y * (want - acc);
+				sm[k * 4 + 2] = d0x; sm[k * 4 + 3] = d0y;
+				k++; want += rd; continue;
+			}
+			double sx = (double)tr[i * 2] - tr[i * 2 - 2], sy = (double)tr[i * 2 + 1] - tr[i * 2 - 1];
+			double l = sqrt(sx * sx + sy * sy);
+			if (l < 0.0001) { i--; continue; }
+			if (acc + l >= want) {
+				double w = (want - acc) / l;
+				sm[k * 4] = tr[i * 2] + (tr[i * 2 - 2] - tr[i * 2]) * w; sm[k * 4 + 1] = tr[i * 2 + 1] + (tr[i * 2 - 1] - tr[i * 2 + 1]) * w;
+				sm[k * 4 + 2] = sx / l; sm[k * 4 + 3] = sy / l;
+				k++; want += rd;
+			} else { acc += l; i--; }
+		}
+	}
+	float *o = pfa_out(r, (int64_t)n * 3);
+	for (int i = 0; i < n; i++) {
+		int rr = i / files, f = i % files;
+		double dx = sm[rr * 4 + 2], dy = sm[rr * 4 + 3];
+		double sdx = -dy, sdy = dx;
+		double swell = 1.0 + 0.5 * sin(rr * 0.17 + seed) + 0.25 * sin(rr * 0.53 + seed * 2.3);
+		swell = (swell > 0.55 ? swell : 0.55) * (rr < 4 ? 1.25 : 1.0);
+		double lat = ((f + 0.5) * fr - files * fr * 0.5) * swell * 1.3;
+		double v1 = i * 0.7548777 + seed, v2 = i * 0.5698403 + seed * 0.37, v3 = i * 0.4142136 + seed * 0.71;
+		double h1 = v1 - floor(v1) - 0.5, h2 = v2 - floor(v2) - 0.5, h3 = v3 - floor(v3);
+		lat += h1 * fr * 2.0 + sin(rr * 0.06 - t * 0.35 + seed) * 4.0 + sin(rr * 0.15 - t * 0.6 + seed * 1.7) * 1.5;
+		if (h3 > 0.93) lat += (lat > 0.0 ? 1.0 : (lat < 0.0 ? -1.0 : 0.0)) * fr * (1.0 + (h3 - 0.93) * 40.0);
+		double along = h2 * rd * 1.3;
+		double ph = i * 2.3999632 + seed;
+		lat += sin(t * (0.25 + 0.2 * (h1 + 0.5)) + ph) * fr * 0.9;
+		along += sin(t * (0.2 + 0.2 * (h2 + 0.5)) + ph * 1.3) * rd * 1.2;
+		o[i * 3] = (float)(sm[rr * 4] + sdx * lat - dx * along);
+		o[i * 3 + 1] = (float)(sm[rr * 4 + 1] + sdy * lat - dy * along);
+		o[i * 3 + 2] = (float)(atan2(dy, dx) + h1 * 0.25);
+	}
+	free(sm);
+}
+
 static void m_count(Crowd *c, Args *a, void *r) {
 	float *o = pfa_out(r, 1);
 	o[0] = (float)c->total;
@@ -914,6 +1197,7 @@ static Meth METHODS[] = {
 	{ "place", "ia", 0, m_place, { "g", "places" } },
 	{ "anchors", "a", 0, m_anchors, { "data" } },
 	{ "step", "f", 0, m_step, { "dt" } },
+	{ "step_later", "f", 0, m_step_later, { "dt" } },
 	{ "remove", "i", 0, m_remove, { "g" } },
 	{ "kill", "iiifff", 0, m_kill, { "g", "men", "files", "front", "side", "rear" } },
 	{ "reset", "i", 0, m_reset, { "g" } },
@@ -924,11 +1208,16 @@ static Meth METHODS[] = {
 	{ "clear", "", 0, m_clear, { 0 } },
 	{ "draw", "iiiifff", 1, m_draw, { "g", "from", "to", "reverse", "side", "fade", "id_r" } },
 	{ "total", "", 1, m_count, { 0 } },
+	{ "prof", "", 1, m_prof, { 0 } },
+	{ "world_line", "iafff", 0, m_world_line, { "g", "slots", "x", "y", "angle" } },
+	{ "column", "iaffff", 1, m_column, { "men", "trail", "frontage", "rank_depth", "t", "seed" } },
 };
 #define NMETH (int)(sizeof(METHODS) / sizeof(METHODS[0]))
 
+static int may_overlap(Meth *M) { return M->fn == m_draw || M->fn == m_count || M->fn == m_column; }
 static void ptrcall(void *ud, GDExtensionClassInstancePtr inst, const GDExtensionConstTypePtr *args, GDExtensionTypePtr ret) {
 	Meth *M = ud; Args A; memset(&A, 0, sizeof A);
+	if (!may_overlap(M)) later_join((Crowd *)inst);
 	for (int k = 0; M->sig[k]; k++) {
 		char t = M->sig[k];
 		if (t == 'i') { A.i[k] = *(const int64_t *)args[k]; A.f[k] = (double)A.i[k]; }
@@ -940,6 +1229,7 @@ static void ptrcall(void *ud, GDExtensionClassInstancePtr inst, const GDExtensio
 
 static void call(void *ud, GDExtensionClassInstancePtr inst, const GDExtensionConstVariantPtr *args, GDExtensionInt argc, GDExtensionVariantPtr ret, GDExtensionCallError *err) {
 	Meth *M = ud; Args A; memset(&A, 0, sizeof A);
+	if (!may_overlap(M)) later_join((Crowd *)inst);
 	int need = (int)strlen(M->sig);
 	if (argc != need) {
 		err->error = argc < need ? GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS : GDEXTENSION_CALL_ERROR_TOO_MANY_ARGUMENTS;
@@ -987,6 +1277,7 @@ static GDExtensionObjectPtr create(void *ud, GDExtensionBool notify) {
 static void destroy(void *ud, GDExtensionClassInstancePtr inst) {
 	Crowd *c = inst;
 	if (!c) return;
+	later_join(c);
 	for (int g = 0; g < c->ng; g++) if (c->gs[g].used) group_free(&c->gs[g]);
 	free(c->gs); free(c->mg); free(c->mi); free(c->cell_start); free(c->cell_items);
 	free(c->slot_g); free(c->slot_e); free(c->recs);
@@ -1041,7 +1332,7 @@ static void init(void *ud, GDExtensionInitializationLevel level) {
 	}
 }
 
-static void deinit(void *ud, GDExtensionInitializationLevel level) {}
+static void deinit(void *ud, GDExtensionInitializationLevel level) { if (level == GDEXTENSION_INITIALIZATION_SCENE) { later_stop(); pool_stop(); } }
 
 EXPORT GDExtensionBool crowd_init(GDExtensionInterfaceGetProcAddress gpa, GDExtensionClassLibraryPtr lib, GDExtensionInitialization *r) {
 	g_lib = lib;
