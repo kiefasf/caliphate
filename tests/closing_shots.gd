@@ -103,6 +103,11 @@ func _run() -> void:
 	cam._set_zoom(6.0)
 	cam.position = u.pos + u.facing() * 20.0
 	await _shot(out, "c5_closed")
+	b.advance(60.0)
+	await _shot(out, "c6_a_minute_later")
+	cam._set_zoom(14.0)
+	cam.position = u.pos + u.facing() * 32.0
+	await _shot(out, "c7_the_back_close")
 
 	# Wings forward, on a fresh line
 	e.state = "gone"

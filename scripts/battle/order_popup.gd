@@ -194,7 +194,7 @@ func _fill() -> void:
 		else:
 			_list.add_child(_order_button(key))
 	# Cancel (6.7), under every tab while an order is under way or on its way
-	if unit.side == battle.me and battle.cancellable(unit) != "":
+	if battle.mine(unit) and battle.cancellable(unit) != "":
 		_list.add_child(_order_button("cancel"))
 
 

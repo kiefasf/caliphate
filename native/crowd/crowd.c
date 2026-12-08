@@ -71,6 +71,7 @@ typedef struct {
 	float *x, *y, *f;          /* bodies: place and facing */
 	float *tx, *ty, *tf;       /* this step's target */
 	uint8_t *fresh;            /* not yet placed: put straight at his place */
+	uint8_t *hit;              /* last step, per man: enemy men whose front struck his front, side, rear */
 	float *lx, *ly, *lf; int nl, capl;   /* places in the group's own frame */
 	float *wx, *wy, *wf; int nw, capw;   /* places on the ground (M_WORLD) */
 	float ax, ay, aa, speed, dirx, diry, press, catchup;
@@ -116,7 +117,7 @@ static Group *grp(Crowd *c, int g) {
 }
 
 static void group_free(Group *G) {
-	free(G->x); free(G->y); free(G->f); free(G->tx); free(G->ty); free(G->tf); free(G->fresh);
+	free(G->x); free(G->y); free(G->f); free(G->tx); free(G->ty); free(G->tf); free(G->fresh); free(G->hit);
 	free(G->lx); free(G->ly); free(G->lf); free(G->wx); free(G->wy); free(G->wf);
 	memset(G, 0, sizeof(Group));
 }
@@ -129,9 +130,10 @@ static void group_size(Group *G, int n) {
 		G->f = realloc(G->f, c * sizeof(float)); G->tx = realloc(G->tx, c * sizeof(float));
 		G->ty = realloc(G->ty, c * sizeof(float)); G->tf = realloc(G->tf, c * sizeof(float));
 		G->fresh = realloc(G->fresh, c);
+		G->hit = realloc(G->hit, (size_t)c * 3);
 		G->cap = c;
 	}
-	for (int i = G->n; i < n; i++) { G->x[i] = G->ax; G->y[i] = G->ay; G->f[i] = G->aa; G->fresh[i] = 1; }
+	for (int i = G->n; i < n; i++) { G->x[i] = G->ax; G->y[i] = G->ay; G->f[i] = G->aa; G->fresh[i] = 1; G->hit[i * 3] = G->hit[i * 3 + 1] = G->hit[i * 3 + 2] = 0; }
 	G->n = n;   /* a group that loses men loses its last ones: the ranks behind step up */
 }
 
@@ -558,6 +560,9 @@ static void collide(Crowd *c, int count) {
 					int ea = edge_of(A->f[c->mi[k]], ux, uy), eb = edge_of(B->f[c->mi[m]], -ux, -uy);
 					note_touch(c, k, c->mg[m], ea == E_FRONT ? eb : -1);
 					note_touch(c, m, c->mg[k], eb == E_FRONT ? ea : -1);
+					/* and on the man struck: who strikes him, on which edge (each blow lands on a man) */
+					if (ea == E_FRONT) { uint8_t *h = &B->hit[c->mi[m] * 3 + eb]; if (*h < 255) (*h)++; }
+					if (eb == E_FRONT) { uint8_t *h = &A->hit[c->mi[k] * 3 + ea]; if (*h < 255) (*h)++; }
 				}
 				if (d >= rr) continue;
 				if (d < 1e-5f) {   /* on top of each other: part them by their order */
@@ -641,6 +646,7 @@ static void step(Crowd *c, float dt) {
 			if (G->bx0 - m < H->bx1 && H->bx0 - m < G->bx1 && G->by0 - m < H->by1 && H->by0 - m < G->by1) G->active = H->active = 1;
 		}
 	}
+	for (int g = 0; g < c->ng; g++) { Group *G = &c->gs[g]; if (G->used && G->n > 0) memset(G->hit, 0, (size_t)G->n * 3); }
 	list_men(c, 1);
 	for (int t = 0; t < c->total * 2; t++) { c->slot_g[t] = -1; c->slot_e[t] = -1; }
 	c->nrec = 0;
@@ -750,6 +756,82 @@ static void m_permute(Crowd *c, Args *a, void *r) {
 	for (int i = 0; i < n; i++) { G->x[i] = tmp[i * 3]; G->y[i] = tmp[i * 3 + 1]; G->f[i] = tmp[i * 3 + 2]; G->fresh[i] = fr[i]; }
 	free(tmp); free(fr);
 }
+/* kill(g, k, files, front, side, rear): k men of the group fall (Game Design 8.1). Who falls is
+ * the man struck: each man's share is the blows on him last step, each at its edge's rate a
+ * minute (front, side, rear); a man struck on every side is the likeliest. Nobody struck (an
+ * arrow, a man worn out): any man. A fallen man's place is taken by the man behind him in his
+ * file, and his by the man behind him, so the file closes up; the gap ends in the back rank,
+ * which closes along (files: men in a rank; 0: no ranks, the rest just stay where they are). */
+static void m_kill(Crowd *c, Args *a, void *r) {
+	int g = (int)a->i[0];
+	if (g < 0 || g >= c->ng || !c->gs[g].used) return;
+	Group *G = &c->gs[g];
+	int n = G->n, k = (int)a->i[1], files = (int)a->i[2];
+	float rate[3] = { (float)a->f[3], (float)a->f[4], (float)a->f[5] };
+	if (k > n) k = n;
+	if (k <= 0) return;
+	float *w = (float *)malloc(sizeof(float) * (size_t)n);
+	int *order = (int *)malloc(sizeof(int) * (size_t)n), *pos = (int *)malloc(sizeof(int) * (size_t)n);
+	if (!w || !order || !pos) { free(w); free(order); free(pos); return; }
+	float tot = 0.0f;
+	for (int i = 0; i < n; i++) {
+		w[i] = rate[0] * G->hit[i * 3] + rate[1] * G->hit[i * 3 + 1] + rate[2] * G->hit[i * 3 + 2];
+		tot += w[i]; order[i] = i; pos[i] = i;
+	}
+	int m = n;
+	uint32_t seed = (uint32_t)(c->time * 1000.0f) * 2654435761u ^ (uint32_t)(g + 1) * 40503u;
+	for (int q = 0; q < k; q++) {
+		seed = seed * 1664525u + 1013904223u;
+		float u01 = (float)(seed >> 8) / 16777216.0f;
+		int v = -1;
+		if (tot > 1e-9f) {
+			float t = u01 * tot;
+			for (int i = 0; i < n; i++) { if (w[i] <= 0.0f) continue; t -= w[i]; if (t <= 0.0f) { v = i; break; } }
+			if (v < 0) for (int i = n - 1; i >= 0; i--) if (w[i] > 0.0f) { v = i; break; }
+		}
+		if (v < 0) {   /* nobody struck: any man still standing */
+			int pick = (int)(u01 * (float)m); if (pick >= m) pick = m - 1;
+			v = order[pick];
+		}
+		tot -= w[v]; if (tot < 0.0f) tot = 0.0f;
+		w[v] = 0.0f;
+		/* his place empties; the man behind steps into it, and so on down his file */
+		int p = pos[v];
+		if (files > 0) {
+			int h = p;
+			while (h + files < m) { order[h] = order[h + files]; pos[order[h]] = h; h += files; }
+			int last0 = ((m - 1) / files) * files;   /* the back rank begins here */
+			if (h >= last0) {
+				for (int j = h; j < m - 1; j++) { order[j] = order[j + 1]; pos[order[j]] = j; }   /* the back rank closes along */
+			} else if (h != m - 1) {
+				order[h] = order[m - 1]; pos[order[h]] = h;   /* (no man behind him: the last of the back rank comes up) */
+			}
+		} else {
+			for (int j = p; j < m - 1; j++) { order[j] = order[j + 1]; pos[order[j]] = j; }
+		}
+		pos[v] = -1;
+		m--;
+		if (tot <= 1e-9f) tot = 0.0f;   /* (a fallen man is never picked again: his share is 0, and he is out of the order) */
+	}
+	/* the survivors, in their new order */
+	float *nx = (float *)malloc(sizeof(float) * (size_t)m * 6);
+	uint8_t *nf = (uint8_t *)malloc((size_t)m * 4);
+	if (nx && nf) {
+		for (int j = 0; j < m; j++) {
+			int o = order[j];
+			nx[j * 6] = G->x[o]; nx[j * 6 + 1] = G->y[o]; nx[j * 6 + 2] = G->f[o];
+			nx[j * 6 + 3] = G->tx[o]; nx[j * 6 + 4] = G->ty[o]; nx[j * 6 + 5] = G->tf[o];
+			nf[j * 4] = G->fresh[o]; nf[j * 4 + 1] = G->hit[o * 3]; nf[j * 4 + 2] = G->hit[o * 3 + 1]; nf[j * 4 + 3] = G->hit[o * 3 + 2];
+		}
+		for (int j = 0; j < m; j++) {
+			G->x[j] = nx[j * 6]; G->y[j] = nx[j * 6 + 1]; G->f[j] = nx[j * 6 + 2];
+			G->tx[j] = nx[j * 6 + 3]; G->ty[j] = nx[j * 6 + 4]; G->tf[j] = nx[j * 6 + 5];
+			G->fresh[j] = nf[j * 4]; G->hit[j * 3] = nf[j * 4 + 1]; G->hit[j * 3 + 1] = nf[j * 4 + 2]; G->hit[j * 3 + 2] = nf[j * 4 + 3];
+		}
+		G->n = m;
+	}
+	free(nx); free(nf); free(w); free(order); free(pos);
+}
 static void m_remove(Crowd *c, Args *a, void *r) {
 	int g = (int)a->i[0];
 	if (g >= 0 && g < c->ng && c->gs[g].used) group_free(&c->gs[g]);
@@ -833,6 +915,7 @@ static Meth METHODS[] = {
 	{ "anchors", "a", 0, m_anchors, { "data" } },
 	{ "step", "f", 0, m_step, { "dt" } },
 	{ "remove", "i", 0, m_remove, { "g" } },
+	{ "kill", "iiifff", 0, m_kill, { "g", "men", "files", "front", "side", "rear" } },
 	{ "reset", "i", 0, m_reset, { "g" } },
 	{ "permute", "ia", 0, m_permute, { "g", "order" } },
 	{ "bodies", "i", 1, m_bodies, { "g" } },

@@ -60,56 +60,56 @@ static func pages() -> Array:
 	# ---- I. The two armies
 	p.append({"head": "The Two Armies", "blocks": [
 		["h1", "I", "The Two Armies"],
-		["p", "Two equal armies meet on open ground, man for man. Neither has more men, better arms or a better hill to stand on. [i]Only your manoeuvres can decide it.[/i]"],
-		["h2", "Each army"],
+		["p", "Two armies meet on open ground. They are exactly equal: the same men, the same weapons, the same ground. [i]Only how you use your men decides who wins.[/i]"],
+		["h2", "What each army has"],
 		["table", [
 			["Infantry 1 to 6", "%s men each" % _thousands(inf)],
 			["Archers 1", "%s men" % _thousands(arch)],
 			["The Mobile Unit", "%s riders" % _thousands(foot / 8)],
 		]],
-		["p", "The infantry stand in one line, the archers behind its centre, the riders of the Mobile Unit behind them, one rider for every eight men on foot."],
-		["p", "Every group has its own general, riding [r]%s m[/r] behind it with his banner. You never command the men themselves: you command their generals." % _n(Rules.GENERAL_BACK)],
+		["p", "The infantry stand in one long line. The archers stand behind the middle of it. The riders of the Mobile Unit wait behind the archers."],
+		["p", "Each group has a general on horseback, [r]%s m[/r] behind it, with a banner. You don't control the soldiers directly. You give orders to the generals, and they pass them on." % _n(Rules.GENERAL_BACK)],
 	]})
 	p.append({"head": "The Two Armies", "blocks": [
-		["plate", "armies", "The armies drawn up, a little over a kilometre apart. Yours stand at the bottom of the field, his at the top.", 500],
-		["p", "Far out, each group is drawn as one block: a box for men on foot, drums for riders. Come close and you see every man in his place."],
+		["plate", "armies", "The two armies at the start, a little over a kilometre apart. Yours are at the bottom, the enemy's at the top.", 500],
+		["p", "Zoomed out, each group is one block: a box for soldiers on foot, drums for riders. Zoom in and you see every soldier."],
 	]})
 
 	# ---- II. Giving orders
 	p.append({"head": "Giving Orders", "blocks": [
 		["h1", "II", "Giving Orders"],
-		["p", "Click a group to choose it, or drag a box round several. Hold Shift to add more. Ctrl and A chooses them all; Esc lets them go."],
-		["p", "[i]Right-click[/i] one of your groups, or its general, and its orders open beside it on a sheet of parchment, in tabs: Movement, Manoeuvres, Arrangement and Engagement. Each kind of group has only the orders it can carry out."],
-		["h2", "Quicker ways"],
+		["p", "Click a group to select it. Drag a box to select several. Shift adds more. Ctrl+A selects all. Esc clears the selection."],
+		["p", "[i]Right-click[/i] one of your groups (or its general) to open its orders. They are in four tabs: Movement, Manoeuvres, Arrangement and Engagement. Each kind of group only shows the orders it can do."],
+		["h2", "Shortcuts"],
 		["table", [
-			["Move the chosen groups", "right-click the ground"],
-			["Form them along a line", "right-drag the line"],
+			["Move the selected groups", "right-click the ground"],
+			["Line them up along a line", "right-drag the line"],
 			["Attack", "right-click an enemy"],
-			["Hurry", "hold Ctrl"],
+			["Go faster", "hold Ctrl"],
 			["Halt", "H"],
-			["Pause, and plan", "Space"],
+			["Pause and plan", "Space"],
 		]],
-		["p", "Paused, you can still give every order. They are carried out when the battle runs on."],
+		["p", "You can give orders while paused. They start when you unpause."],
 	]})
 	p.append({"head": "Giving Orders", "blocks": [
-		["plate", "orders", "A group's orders. At the top, its danger bar: how near the men are to giving way.", 500],
-		["p", "Every order can be cancelled, or changed for another, and the men go back to how they stood."],
+		["plate", "orders", "A group's orders. The bar at the top shows how close the group is to breaking.", 500],
+		["p", "You can cancel or change any order. The soldiers go back to how they stood."],
 	]})
 
 	# ---- III. Generals and messengers
 	p.append({"head": "Generals and Messengers", "blocks": [
 		["h1", "III", "Generals and Messengers"],
-		["p", "An order is not obeyed the moment you give it. You tell the group's general; he tells one of his [r]%d messengers[/r]; the messenger rides to the group at %s m a second, and once within %s m he shouts it as coming from the general. Then it passes down the ranks, which takes %s seconds more." % [Rules.MESSENGERS, _n(Rules.MESSENGER_SPEED), _n(Rules.SHOUT_DIST), _n(Rules.ORDER_DELAY)]],
-		["sketch", "messenger", "The general tells the messenger; the messenger rides and shouts; the ranks pass it on.", 210],
-		["p", "With the general at %s m, an order takes about half a minute, saying the words and all: some %d s to ride, the rest in the telling. If all his messengers are out, the next order waits for one to come back." % [_n(Rules.GENERAL_BACK), roundi(ride)]],
+		["p", "Orders are not instant. You tell the group's general. The general sends one of [r]%d messengers[/r]. The messenger rides to the group at %s m a second and shouts the order from %s m away. Then it takes %s more seconds to pass along the ranks." % [Rules.MESSENGERS, _n(Rules.MESSENGER_SPEED), _n(Rules.SHOUT_DIST), _n(Rules.ORDER_DELAY)]],
+		["sketch", "messenger", "General to messenger, messenger to the group, then along the ranks.", 210],
+		["p", "With the general %s m back, an order takes about half a minute in all (about %d s of that is the ride). If every messenger is out, the next order waits until one comes back." % [_n(Rules.GENERAL_BACK), roundi(ride)]],
 	]})
 	p.append({"head": "Generals and Messengers", "blocks": [
-		["h2", "Bringing him nearer"],
-		["p", "At the foot of the Movement tab, [i]The general[/i] sets how far behind his group he rides, from 30 to 300 m. Nearer, the orders reach the men sooner; within %s m he shouts them himself. He hears this at once, without a messenger." % _n(Rules.SHOUT_DIST)],
-		["p", "Further back, he sees more of the field, and is further from harm; but every order is slower."],
-		["h2", "Without messengers"],
-		["p", "Press M, or turn them off in Settings, and every order arrives at once. It is easier, and less true."],
-		["quote", "Orders arrive in the order they were sent, and so do cancels.", ""],
+		["h2", "Moving the general closer"],
+		["p", "At the bottom of the Movement tab, [i]The general[/i] sets how far behind the group the general rides: 30 to 300 m. Closer means faster orders. Within %s m the general shouts the orders directly, with no messenger." % _n(Rules.SHOUT_DIST)],
+		["p", "Further back, the general sees more and is safer, but every order is slower."],
+		["h2", "Turning messengers off"],
+		["p", "Press M (or use Settings) and every order arrives instantly. Easier, but less realistic."],
+		["quote", "Orders arrive in the order you sent them. So do cancels.", ""],
 	]})
 
 	# ---- IV. Moving the line
@@ -117,145 +117,164 @@ static func pages() -> Array:
 	var m_: Dictionary = k["mobile"]
 	p.append({"head": "Moving the Line", "blocks": [
 		["h1", "IV", "Moving the Line"],
-		["p", "Choose [i]Move[/i] and the cursor becomes the group, exactly its size. It keeps to a straight line forward or back from where the group stands; move off that line to place it anywhere. Click, and it goes there and stops exactly there."],
-		["p", "A line never turns or spins. Sent behind itself, it walks backwards, still facing the enemy, at [r]%s m a second[/r]." % _n(Rules.BACKWARDS)],
-		["h2", "Paces, in metres a second"],
+		["p", "Choose [i]Move[/i] and your cursor becomes the group's outline, at its real size. It slides straight forward or back from where the group stands; move the mouse off that line to put it anywhere. Click, and the group walks there and stops exactly there."],
+		["p", "A group never turns around. Sent backwards, it walks backwards, still facing the enemy, at [r]%s m a second[/r]." % _n(Rules.BACKWARDS)],
+		["h2", "Speeds, in metres a second"],
 		["table", [
-			["Foot: walk, quick, charge", "%s,  %s,  %s" % [_n(i_["walk"]), _n(i_["quick"]), _n(i_["charge"])]],
-			["Horse: walk, trot, charge", "%s,  %s,  %s" % [_n(m_["walk"]), _n(m_["quick"]), _n(m_["charge"])]],
-			["Messenger, a canter", _n(Rules.MESSENGER_SPEED)],
+			["On foot: walk, quick, charge", "%s,  %s,  %s" % [_n(i_["walk"]), _n(i_["quick"]), _n(i_["charge"])]],
+			["Riders: walk, trot, charge", "%s,  %s,  %s" % [_n(m_["walk"]), _n(m_["quick"]), _n(m_["charge"])]],
+			["Messenger", _n(Rules.MESSENGER_SPEED)],
 		]],
-		["p", "Attacking men break into the charge by themselves over the last stretch: foot the last %s m, horse the last %s m." % [_n(i_["charge_from"]), _n(m_["charge_from"])]],
+		["p", "Attacking soldiers charge on their own for the last stretch: %s m on foot, %s m on horseback." % [_n(i_["charge_from"]), _n(m_["charge_from"])]],
 	]})
 	p.append({"head": "Moving the Line", "blocks": [
 		["h2", "The ground"],
-		["p", "Slopes, rough ground, woods and fords all slow the men. Horse suffer most in woods. Hills hide what is behind them: you see only what your men could see."],
-		["h2", "Standing to fight"],
-		["p", "A group standing in its place fights as soon as an enemy reaches it. No order is needed."],
+		["p", "Slopes, rough ground, woods and river crossings slow everyone down. Woods slow riders the most. Hills block the view: you only see what your soldiers can see."],
+		["h2", "Standing still"],
+		["p", "A group standing still fights any enemy that reaches it. You don't need to order it."],
 		["h2", "Arrangement"],
-		["p", "In the Arrangement tab you choose how deep the group stands. Thinner is wider: more men touch the enemy, but fewer stand behind them. [i]Shield wall[/i] turns most arrows; [i]Face both ways[/i] turns the rear ranks about. It helps only a little."],
+		["p", "The Arrangement tab sets how deep the group stands. Fewer ranks make a wider line: more soldiers touch the enemy, but fewer stand behind them. [i]Shield wall[/i] stops most arrows. [i]Face both ways[/i] turns the back ranks around; it helps only a little."],
 	]})
 
 	# ---- V. How men fight
-	p.append({"head": "How Men Fight", "blocks": [
-		["h1", "V", "How Men Fight"],
-		["p", "Only men touching the enemy fight. Each enemy man touching your group puts some of your men out of the fight every minute, and how many depends on where he strikes."],
-		["sketch", "edges", "Where the blow falls, men put out a minute by each enemy man touching.", 240],
-		["p", "Men turned away from the enemy do not fight back. Running men are cut down at %s by each rider and %s by each man on foot." % [_n(Rules.KILL_CHASE_RIDER), _n(Rules.KILL_CHASE_FOOT)]],
+	p.append({"head": "How Soldiers Fight", "blocks": [
+		["h1", "V", "How Soldiers Fight"],
+		["p", "Only soldiers who touch the enemy fight. Every enemy soldier touching your group takes some of your soldiers out of the fight each minute. How many depends on where the blow lands: front, side or back."],
+		["sketch", "edges", "Soldiers taken out each minute by one enemy soldier, by where the blow lands.", 240],
+		["p", "The blows add up, and the soldier who is hit is the one who falls. A soldier with enemies on several sides falls fastest. A surrounded crowd is cut down from the outside in. When a soldier falls, the one behind steps forward into the gap."],
 	]})
-	p.append({"head": "How Men Fight", "blocks": [
-		["plate", "front", "Two lines front to front. The bars over them are still low.", 230],
-		["h2", "Bursts and pauses"],
-		["p", "Two groups fighting front to front fight for [r]%d minutes[/r], step back, rest for %d, then close again. A group struck on its side or rear gets no rest." % [roundi(Rules.BURST / 60.0), roundi(Rules.PAUSE / 60.0)]],
+	p.append({"head": "How Soldiers Fight", "blocks": [
+		["plate", "front", "Two lines fighting face to face. The danger bars above them are still low.", 230],
+		["h2", "Pressing into gaps"],
+		["p", "Soldiers in a fight push into any open ground in front of them, walking straight ahead. If the enemy steps back or leaves a gap, they follow into it on their own, and their ranks break up. Press [i]Halt[/i] to stop them and put them back in ranks where they stand."],
+		["h2", "Fighting and resting"],
+		["p", "Two groups fighting face to face fight for [r]%d minutes[/r], step back, rest for %d, then fight again. A group hit on its side or back gets no rest." % [roundi(Rules.BURST / 60.0), roundi(Rules.PAUSE / 60.0)]],
+	]})
+	p.append({"head": "How Soldiers Fight", "blocks": [
+		["h2", "Running soldiers"],
+		["p", "Soldiers facing away from the enemy don't fight back. Running soldiers are cut down at %s a minute by each rider and %s by each soldier on foot." % [_n(Rules.KILL_CHASE_RIDER), _n(Rules.KILL_CHASE_FOOT)]],
 		["h2", "Pushing"],
-		["p", "More men pushing on a front push the enemy back, up to %s m a minute. The Engagement slider decides whether your men give ground, hold, or push." % _n(Rules.PUSH_MAX * 60.0)],
+		["p", "The side with more soldiers pushing on a front drives the other back, up to %s m a minute. The Engagement slider sets whether your soldiers give ground, hold, or push." % _n(Rules.PUSH_MAX * 60.0)],
 	]})
 
 	# ---- VI. The danger bar
 	p.append({"head": "The Danger Bar", "blocks": [
 		["h1", "VI", "The Danger Bar"],
-		["p", "Men do not count their dead. They see their friends falling, faster and faster, and fear what staying will cost. Each of your groups carries a bar that shows that fear."],
-		["bar", 0.62, "The bar past its first mark: the men are falling back."],
-		["p", "It holds the men already put out in this fight, and those the blows now falling on it will put out in the next %d minutes, as a share of the men it had when the fight began. Flanked, the blows come faster, and the bar climbs quickly." % roundi(Rules.BAR_HORIZON / 60.0)],
+		["p", "Soldiers don't count their losses. They see their friends falling, faster and faster, and get scared. Every group has a bar that shows that fear."],
+		["bar", 0.62, "This bar is past the first mark: the group is falling back."],
+		["p", "The bar counts the soldiers already lost in this fight, plus the ones the blows landing right now will take in the next %d minutes, out of how many the group had when the fight started. Hit from the side or back, the blows come faster and the bar rises fast." % roundi(Rules.BAR_HORIZON / 60.0)],
 		["table", [
-			["At %s" % _pct(Rules.BAR_BACK), "they fall back and regroup"],
-			["At %s" % _pct(Rules.BAR_FLEE), "they flee the field"],
+			["At %s" % _pct(Rules.BAR_BACK), "the group falls back and re-forms"],
+			["At %s" % _pct(Rules.BAR_FLEE), "the group runs from the battle"],
 		]],
 	]})
 	p.append({"head": "The Danger Bar", "blocks": [
-		["plate", "rear", "Riders on a group's rear. Its bar is past the first mark.", 240],
-		["p", "The men do this themselves. You cannot hold them, as no general could."],
-		["p", "The enemy's bars are hidden: you can only guess how near his men are to breaking. Alone against the AI you may show them in Settings."],
-		["p", "The list down the left of the screen shows every bar of yours at once; click a name to look at that group."],
+		["plate", "rear", "Riders attacking a group from behind. Its bar is past the first mark.", 240],
+		["p", "The soldiers decide this themselves. You can't stop them."],
+		["p", "You can't see the enemy's bars, so you have to guess how close the enemy is to breaking. Against the computer you can show them in Settings."],
+		["p", "The list on the left of the screen shows all your bars at once. Click a name to jump to that group."],
 	]})
 
 	# ---- VII. Falling back, and flight
-	p.append({"head": "Falling Back, and Flight", "blocks": [
-		["h1", "VII", "Falling Back, and Flight"],
-		["p", "A group falling back runs [r]%d m[/r] straight back, or out an open side. While the enemy is on its heels it runs on, up to %d m, but never past its own camp. Then it stands and re-forms, which takes %d seconds. Surrounded, it has nowhere to go, and stands." % [roundi(Rules.RUN_BACK), roundi(Rules.RUN_BACK_MAX), roundi(Rules.REFORM_TIME)]],
-		["p", "A group that flees is gone from the battle."],
-		["h2", "The end"],
-		["p", "The battle ends when every group of one side is running at the same time. Groups that have fallen back and re-formed count again: a line that wavers is not yet beaten."],
+	p.append({"head": "Falling Back and Running", "blocks": [
+		["h1", "VII", "Falling Back and Running"],
+		["p", "A group that falls back runs [r]%d m[/r] straight back, or out an open side. If the enemy keeps chasing, it keeps running, up to %d m, but never past its own camp. Then it stops and re-forms, which takes %d seconds. A surrounded group has nowhere to run, so it stays." % [roundi(Rules.RUN_BACK), roundi(Rules.RUN_BACK_MAX), roundi(Rules.REFORM_TIME)]],
+		["p", "A group that runs from the battle is gone for good."],
+		["h2", "How the battle ends"],
+		["p", "The battle ends when every group on one side is running at the same time. A group that fell back and re-formed counts again, so a shaky line isn't beaten yet."],
 		["sketch", "fallback", "Falling back a bowshot, then standing again.", 170],
 	]})
-	p.append({"head": "Falling Back, and Flight", "blocks": [
+	p.append({"head": "Falling Back and Running", "blocks": [
 		["h2", "Chasing"],
-		["p", "Men who beat a group follow it while it runs. Halt them, or send them where you need them: a group chasing is a group not in your line."],
-		["h2", "What it means for you"],
-		["p", "Watch the bars. A group near its first mark can be relieved before it gives way: send riders at whatever presses it, or step the line back level with it."],
-		["p", "And watch the enemy's gaps. Every group of his that falls back leaves its neighbours' sides bare."],
+		["p", "Soldiers who beat a group chase it while it runs. Halt them, or send them somewhere useful: a group that is chasing is a gap in your line."],
+		["h2", "What to watch"],
+		["p", "Watch your bars. A group close to its first mark can be saved before it breaks: send riders at whatever is hitting it, or step the line back level with it."],
+		["p", "Watch for gaps in the enemy line too. Every enemy group that falls back leaves the sides of its neighbours open."],
 	]})
 
 	# ---- VIII. The U
 	p.append({"head": "The U", "blocks": [
 		["h1", "VIII", "The U"],
-		["p", "In the infantry's Manoeuvres tab. [i]Backstep U[/i]: the centre walks back to where you click, still facing the enemy, at up to %s m a second, and the ends hold their ground. [i]Wings forward[/i], the Roman way: the centre holds and the ends march forward. Either way the line becomes a U, and an enemy fighting your centre is inside it." % _n(Rules.back_speed("infantry", "quick"))],
-		["sketch", "u", "He follows the centre in; the ends close round him in files.", 230],
-		["p", "Then the ends close round him in files: each man walks along his lane, and turns to face the enemy only at his place, as the Africans did at Cannae."],
+		["p", "Find it in the infantry's Manoeuvres tab. [i]Backstep U[/i]: the middle of your line walks back to where you click, still facing the enemy, at up to %s m a second, while the two ends stay put. [i]Wings forward[/i]: the middle stays put and the two ends march forward. Either way your line becomes a U." % _n(Rules.back_speed("infantry", "quick"))],
+		["sketch", "u", "The enemy comes into the U; the two ends close around it.", 230],
 	]})
 	p.append({"head": "The U", "blocks": [
+		["p", "The enemy group fighting your middle pushes into the open ground on its own. Nobody orders it in. Its soldiers walk straight forward and lose their ranks. Then your two ends close around it: the soldiers walk in files to their places and turn to face the enemy there. That is how the Africans surrounded the Romans at Cannae."],
 		["h2", "How wide is wide enough"],
-		["p", "To close behind him, each end must walk the length of his side and half his front. So a U closes when your front is about [r]twice his front and twice his depth[/r]."],
-		["p", "An enemy 112 m wide and 12 m deep needs about 254 m of front. %s men 8 deep make only 150 m; the same men 4 deep make 300 m, and close it. The line does not thin by itself: form it thinner first, in the Arrangement tab." % _thousands(inf)],
-		["p", "The cursor tells you before you click whether the ends can close."],
-		["h2", "If he does not follow"],
-		["p", "Cancel, and the group re-forms where it was. He may strike it while it does."],
+		["p", "To close behind the enemy, each end has to walk the whole side of the enemy group and half its front. So the U closes when your line is about [r]twice as wide as the enemy's front, plus twice its depth[/r]."],
+		["p", "An enemy group 112 m wide and 12 m deep needs about 254 m of line. %s soldiers 8 ranks deep make only 150 m; the same soldiers 4 deep make 300 m, which is enough. The line won't thin out by itself: make it thinner first, in the Arrangement tab." % _thousands(inf)],
+		["p", "Before you click, the cursor shows whether the ends can close."],
+	]})
+	p.append({"head": "The U", "blocks": [
+		["h2", "If another enemy group is next to it"],
+		["p", "The U only closes around the enemy group that came in. If an enemy group next to it is fighting one of your ends, that end stays and fights. The other end closes alone, along the side and across the whole back."],
+		["h2", "If the enemy doesn't come in"],
+		["p", "Cancel, and your group goes back to how it stood. The enemy may attack while it does."],
+		["h2", "How to stop the U being done to you"],
+		["p", "Watch for it: the enemy's middle steps back while its ends stand still. Press [i]Halt[/i] and your soldiers stop and re-form their ranks. The ends need about a minute and a half to close, so you have time. Send another group or riders at one of the ends: an end that is busy fighting can't close."],
 	]})
 
 	# ---- IX. The Mobile Unit
 	p.append({"head": "The Mobile Unit", "blocks": [
 		["h1", "IX", "The Mobile Unit"],
-		["p", "The riders of the Mobile Unit are kept out of the line to strike where the enemy is weak: his sides and his rear."],
+		["p", "The riders of the Mobile Unit stay out of the line, ready to strike where the enemy is weak: the sides and the back."],
 		["h2", "Making a gap"],
-		["p", "His groups stand side by side in one line. Step one of yours back a little, giving ground and taking his blows, and the group fighting it follows. It now stands ahead of its neighbours, and a gap opens at its side. Send your riders through that gap and on to its rear."],
-		["p", "He may see it coming and not follow, or send his own riders to close the gap and meet yours."],
+		["p", "The enemy groups stand side by side in one line. Step one of your groups back a little, giving ground. The enemy group fighting it follows. Now it sticks out ahead of its neighbours, and a gap opens beside it. Send your riders through that gap and around to its back."],
+		["p", "The enemy may see it coming and not follow, or send riders to close the gap."],
 		["h2", "The feigned retreat"],
-		["p", "The riders wheel about and gallop back as if beaten, to where you click, then wheel to face him again. Whoever was fighting them follows, out of his line. [i]Pull up[/i] stops them where they are."],
+		["p", "The riders turn and gallop back as if beaten, to where you click, then turn to face the enemy again. Whoever was fighting them follows, out of their own line. [i]Pull up[/i] stops your riders where they are."],
 	]})
 	p.append({"head": "The Mobile Unit", "blocks": [
 		["h2", "Charge along a route"],
-		["p", "Press inside the ring round the riders and draw their path. They file into a column ten abreast, ride it at the trot, form line at its end and charge what stands within %s m." % _n(m_["charge_from"])],
-		["p", "Caught while forming, they are weaker: only the riders already in their places fight."],
+		["p", "Press inside the ring around the riders and draw their path. They form a column ten wide, ride the path at the trot, form a line at the end and charge anything within %s m." % _n(m_["charge_from"])],
+		["p", "If they are hit while forming up, they are weaker: only the riders already in place fight."],
 		["h2", "Split and join"],
-		["p", "Type how many riders form a new part. Each part has its own general, name and shade of colour, and takes its own orders. [i]Join[/i] brings them back together."],
+		["p", "Type how many riders go into a new group. Each part gets its own general, name and shade of colour, and takes its own orders. [i]Join[/i] puts them back together."],
 		["gap", 6],
-		["sketch", "gap", "Making a gap: one group steps back, his follows it, and the riders slip through and behind.", 200],
+		["sketch", "gap", "Making a gap: one group steps back, the enemy follows, and the riders slip through and around.", 200],
 	]})
 
 	# ---- X. Archers, XI. The field, XII. Keys
 	p.append({"head": "Archers", "blocks": [
 		["h1", "X", "Archers"],
-		["p", "Archers only move, shoot at the group you click, and stop shooting. Each man carries %d arrows and looses about %d a minute. Within %d m an arrow puts a man out 1 time in %d; out to %d m, half as often." % [roundi(Rules.ARROWS), roundi(Rules.SHOTS_PER_MIN), roundi(Rules.ARROW_NEAR), roundi(1.0 / Rules.ARROW_HIT), roundi(Rules.ARROW_FAR)]],
-		["p", "They shoot at that group and no other until you say. Another can walk up to them unshot: turn them on it in time."],
-		["p", "Men on foot under arrows stop and raise their shields by themselves, struck a tenth as often, until %d seconds after the last arrow. Riders ride on through them." % roundi(Rules.COVER_QUIET)],
+		["p", "Archers can only move, shoot at the group you click, and stop shooting. Each archer has %d arrows and shoots about %d a minute. Within %d m, 1 arrow in %d takes a soldier out; out to %d m, half as many." % [roundi(Rules.ARROWS), roundi(Rules.SHOTS_PER_MIN), roundi(Rules.ARROW_NEAR), roundi(1.0 / Rules.ARROW_HIT), roundi(Rules.ARROW_FAR)]],
+		["p", "They keep shooting at that one group until you tell them otherwise. Another enemy group can walk right up to them without being shot, so switch targets in time."],
+		["p", "Soldiers on foot under arrows stop and raise their shields on their own, and get hit only a tenth as often, until %d seconds after the last arrow. Riders keep riding through." % roundi(Rules.COVER_QUIET)],
 	]})
 	p.append({"head": "Archers", "blocks": [
-		["h2", "Empty quivers"],
-		["p", "Every arrow shot counts, however often you start and stop. When they are gone, fresh ones take [r]%d minutes[/r] to come up, and the archers cannot shoot at all. Caught then, they fall %d times as fast." % [roundi(Rules.ARROW_REFILL / 60.0), roundi(Rules.ARCHER_EMPTY)]],
-		["p", "Struck on their front they fall as fast as other men struck on a side: keep them behind your foot."],
+		["h2", "Running out of arrows"],
+		["p", "Every arrow counts, however often you start and stop. When they run out, new arrows take [r]%d minutes[/r] to arrive, and the archers can't shoot at all. Caught then, they fall %d times as fast." % [roundi(Rules.ARROW_REFILL / 60.0), roundi(Rules.ARCHER_EMPTY)]],
+		["p", "Hit from the front, archers fall as fast as other soldiers hit from the side. Keep them behind your infantry."],
 	]})
 	p.append({"head": "The Field", "blocks": [
 		["h1", "XI", "The Field"],
-		["p", "Drag with the middle button, or WASD, to look about; the wheel brings you near or far. V tilts the view across the field or looks straight down. Tab goes to your next group."],
+		["p", "Drag with the middle mouse button, or use WASD, to look around. The wheel zooms in and out. V switches between a tilted view and straight down. Tab jumps to your next group."],
+	]})
+	p.append({"head": "Playing with Friends", "blocks": [
+		["h2", "Playing with friends"],
+		["p", "On the start screen, choose [i]Play with Friends[/i]. One of you presses [i]Host[/i] and tells the others their address. The others type it in and press [i]Join[/i]. Everyone needs the same private network, such as Radmin VPN (free)."],
+		["p", "Then everyone picks an army, up to 4 on each. The host can rename the armies, then starts the battle. An army nobody picked is played by the computer."],
+		["p", "Two or more on one army share it along the line: the first player takes the left end, the next the part to their right. You command only your own groups. Your teammates' groups carry their names."],
+		["p", "Anyone can pause. If a player leaves, a teammate takes over their groups. If everyone on an army leaves, the battle pauses: press Space and the computer plays that army until someone joins again."],
 	]})
 	p.append({"head": "Keys at a Glance", "blocks": [
 		["h1", "XII", "Keys at a Glance"],
 		["table", [
-			["Choose groups", "click, or drag a box"],
-			["Add to the choice", "Shift + click"],
-			["All, or none", "Ctrl+A, Esc"],
-			["Their orders", "right-click one of yours"],
+			["Select groups", "click, or drag a box"],
+			["Add to the selection", "Shift + click"],
+			["Select all / none", "Ctrl+A, Esc"],
+			["Open orders", "right-click one of yours"],
 			["Move", "right-click the ground"],
 			["Attack", "right-click an enemy (archers shoot)"],
-			["Hurry", "Ctrl"],
+			["Go faster", "Ctrl"],
 			["Halt", "H"],
 			["Pause", "Space"],
-			["Speed", "1, 2, 3, 4"],
+			["Game speed", "1, 2, 3, 4"],
 			["Next group", "Tab"],
 			["Names, banners", "N, B"],
-			["Messengers", "M"],
+			["Messengers on/off", "M"],
 			["Tilted view", "V"],
-			["This book", "F1"],
+			["This guide", "F1"],
 			["New battle", "R"],
 		]],
 	]})

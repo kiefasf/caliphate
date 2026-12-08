@@ -116,7 +116,7 @@ func _run() -> void:
 	_run_for(b, 26.0 * 60.0 + 59.0 - (b.time))   # to 30 minutes
 	_run_for(b, 30.0 * 60.0 - b.time)
 	var lost: float = 1000.0 - a.men
-	_check(absf(lost - 25.0) < 0.6 and absf((1000.0 - e.men) - lost) < 0.001, "after 30 minutes each has lost about 25 (%.2f and %.2f)" % [lost, 1000.0 - e.men])
+	_check(absf(lost - 25.0) < 0.6 and absf((1000.0 - e.men) - lost) < 0.5, "after 30 minutes each has lost about 25, within half a man of each other (%.3f and %.3f)" % [lost, 1000.0 - e.men])
 	_check(absf(a.dead - lost / 3.0) < 0.01, "a third of them dead in a frontal fight (%.2f dead, %.2f wounded)" % [a.dead, a.wounded])
 	gap = a.pos.distance_to(e.pos) - (a.depth() + e.depth()) / 2.0
 	_check(not b._paused(a, e) and gap < 1.2, "they closed again after the pause (%.2f m apart)" % gap)

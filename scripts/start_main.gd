@@ -41,6 +41,13 @@ var _leaving := false
 var _last_hover := 0
 var _address: LineEdit
 var _status: Label
+var _setup: VBoxContainer   # the Play with Friends page before you are in a game: your name, Host, Join
+var _lobby: VBoxContainer   # ... and once you are: who is on which side, and Start
+var _cols: Array = []       # the two sides' lists
+var _side_btn: Array = []   # "Join Army 1", "Join Army 2"
+var _army_edit: Array = []  # the armies' names (the host can change them)
+var _start_btn: Control
+var _wait: Label
 
 
 func _ready() -> void:
@@ -80,7 +87,11 @@ func _ready() -> void:
 	_wire_sounds(self)
 	var net = _net()
 	if net != null:
-		net.changed.connect(func(t: String) -> void: _status.text = t)
+		net.changed.connect(func(t: String) -> void:
+			_status.text = t
+			_refresh_lobby())
+		net.roster_changed.connect(_refresh_lobby)
+		_refresh_lobby()
 		if net.lost_text != "":
 			_status.text = net.lost_text
 			net.lost_text = ""
@@ -188,7 +199,7 @@ func _main_page() -> VBoxContainer:
 	var p := _page()
 	var items := [
 		["Battle", "battle", "Two equal armies, man for man. Only your manoeuvres decide it."],
-		["Play a Friend", "friend", "One of you hosts, the other joins, both on Radmin VPN."],
+		["Play with Friends", "friend", "One of you hosts, the others join, all on Radmin VPN. Up to %d on each side." % 4],
 		["Guide", "guide", "The Commander's Book: how the armies fight, and every order you can give."],
 		["Settings", "settings", "The battle, the map, orders heard, sound and screen."],
 		["Quit", "quit", "Leave the field."],
@@ -235,42 +246,99 @@ func _battle_page() -> VBoxContainer:
 	return p
 
 
+var _name_edit: LineEdit
+
 func _friend_page() -> VBoxContainer:
 	var p := _page()
-	_heading(p, "Play a Friend", "Both of you on Radmin VPN")
-	p.add_child(_text("One of you hosts and gives the other their address. The other types it in and joins. You command the first army when you host, the second when you join.", 19, 0.8))
-	p.add_child(_gap(14))
+	_heading(p, "Play with Friends", "Everyone on Radmin VPN")
+	_setup = VBoxContainer.new()
+	_setup.add_theme_constant_override("separation", 0)
+	_setup.add_child(_text("One of you hosts and gives the others their address. They type it in and join. Then everyone picks a side, up to %d on each, and the host starts the battle." % 4, 19, 0.8))
+	_setup.add_child(_gap(14))
+	var name_row := HBoxContainer.new()
+	name_row.add_theme_constant_override("separation", 18)
+	var nl := _text("Your name", 21, 0.8)
+	nl.custom_minimum_size = Vector2(130, 0)
+	name_row.add_child(nl)
+	_name_edit = _line_edit("Your name", 260)
+	_name_edit.name = "PlayerName"
+	_name_edit.max_length = 20
+	_name_edit.text = _net().my_name if _net() != null else "Player"
+	name_row.add_child(_name_edit)
+	_setup.add_child(name_row)
+	_setup.add_child(_gap(10))
 	var host := _menu_item("Host", 40, _host)
 	host.get_child(0).name = "Host"
-	p.add_child(host)
-	p.add_child(_gap(6))
+	_setup.add_child(host)
+	_setup.add_child(_gap(6))
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 18)
-	_address = LineEdit.new()
+	_address = _line_edit("Host's address, e.g. 26.12.34.56", 380)
 	_address.name = "Address"
-	_address.placeholder_text = "Host's address, e.g. 26.12.34.56"
-	_address.custom_minimum_size = Vector2(380, 44)
-	_address.add_theme_font_override("font", Parchment.BODY_FONT)
-	_address.add_theme_font_size_override("font_size", 21)
-	_address.add_theme_color_override("font_color", CREAM)
-	_address.add_theme_color_override("font_placeholder_color", Color(CREAM, 0.4))
-	_address.add_theme_color_override("caret_color", GOLD)
-	_address.add_theme_color_override("selection_color", Color(GOLD, 0.3))
-	for s in ["normal", "focus", "read_only"]:
-		var sb := StyleBoxFlat.new()
-		sb.bg_color = Color(0, 0, 0, 0.28)
-		sb.border_color = Color(GOLD, 0.85 if s == "focus" else 0.45)
-		sb.border_width_bottom = 1
-		sb.content_margin_left = 10
-		sb.content_margin_right = 10
-		_address.add_theme_stylebox_override(s, sb)
 	_address.text_submitted.connect(func(_t: String) -> void: _join())
 	row.add_child(_address)
 	var join := _menu_item("Join", 40, _join)
 	join.get_child(0).name = "Join"
 	join.custom_minimum_size.x = 160
 	row.add_child(join)
-	p.add_child(row)
+	_setup.add_child(row)
+	p.add_child(_setup)
+
+	# once you are in a game: the two sides, side by side
+	_lobby = VBoxContainer.new()
+	_lobby.add_theme_constant_override("separation", 0)
+	_lobby.visible = false
+	var sides := HBoxContainer.new()
+	sides.add_theme_constant_override("separation", 40)
+	_cols = []
+	_side_btn = []
+	for side in 2:
+		var col := VBoxContainer.new()
+		col.custom_minimum_size = Vector2(280, 0)
+		var head := HBoxContainer.new()
+		head.add_theme_constant_override("separation", 10)
+		var army := _line_edit("Army %d" % (side + 1), 200)
+		army.name = "ArmyName%d" % side
+		army.max_length = 20
+		army.add_theme_font_override("font", Parchment.TITLE_FONT)
+		army.add_theme_font_size_override("font_size", 30)
+		army.add_theme_color_override("font_color", GOLD)
+		army.add_theme_color_override("font_uneditable_color", GOLD)
+		army.tooltip_text = "Name this army whatever you like"
+		army.text_submitted.connect(func(t: String) -> void: _net().name_army(side, t))
+		army.focus_exited.connect(func() -> void:
+			if _net() != null and _net().is_host:
+				_net().name_army(side, army.text))
+		head.add_child(army)
+		_army_edit.append(army)
+		var title := _text("", 21, 0.75)
+		title.custom_minimum_size = Vector2(60, 0)
+		title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		head.add_child(title)
+		col.add_child(head)
+		var b := _menu_item("Join", 26, func() -> void: _net().choose_side(side))
+		b.custom_minimum_size.x = 280
+		b.get_child(0).size.x = 280
+		b.get_child(0).name = "Side%d" % side
+		col.add_child(b)
+		var names := _text("", 21, 0.9)
+		names.custom_minimum_size = Vector2(280, 4 * 30)
+		col.add_child(names)
+		_cols.append([title, names])
+		_side_btn.append(b)
+		sides.add_child(col)
+	_lobby.add_child(sides)
+	_lobby.add_child(_gap(12))
+	_wait = _text("", 19, 0.8, ITALIC)
+	_lobby.add_child(_wait)
+	_lobby.add_child(_gap(8))
+	_start_btn = _menu_item("Start the battle", 40, func() -> void:
+		_leave(func() -> void: _net().start_battle(), "start"))
+	_start_btn.get_child(0).name = "StartBattle"
+	_start_btn.get_child(0).set_meta("sound", "none")
+	_lobby.add_child(_start_btn)
+	p.add_child(_lobby)
+
 	p.add_child(_gap(10))
 	_status = _text("", 19, 0.85, ITALIC)
 	_status.name = "Status"
@@ -278,6 +346,77 @@ func _friend_page() -> VBoxContainer:
 	p.add_child(_gap(14))
 	p.add_child(_menu_item("Back", 30, _back))
 	return p
+
+
+func _line_edit(hint: String, w: float) -> LineEdit:
+	var e := LineEdit.new()
+	e.placeholder_text = hint
+	e.custom_minimum_size = Vector2(w, 44)
+	e.add_theme_font_override("font", Parchment.BODY_FONT)
+	e.add_theme_font_size_override("font_size", 21)
+	e.add_theme_color_override("font_color", CREAM)
+	e.add_theme_color_override("font_placeholder_color", Color(CREAM, 0.4))
+	e.add_theme_color_override("caret_color", GOLD)
+	e.add_theme_color_override("selection_color", Color(GOLD, 0.3))
+	for s in ["normal", "focus", "read_only"]:
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0, 0, 0, 0.28)
+		sb.border_color = Color(GOLD, 0.85 if s == "focus" else 0.45)
+		sb.border_width_bottom = 1
+		sb.content_margin_left = 10
+		sb.content_margin_right = 10
+		e.add_theme_stylebox_override(s, sb)
+	return e
+
+
+## The Play with Friends page as the game stands: who is on which side, what you can do.
+func _refresh_lobby() -> void:
+	if not is_inside_tree():
+		return   # (the menu closing: the battle is starting)
+	var net = _net()
+	if _lobby == null or net == null:
+		return
+	var inside: bool = net.connected()
+	_setup.visible = not inside
+	_lobby.visible = inside
+	if not inside:
+		return
+	var my_id: int = 1 if net.is_host else multiplayer.get_unique_id()
+	var mine = net._entry(my_id)
+	var in_battle: bool = mine != null and int(mine["seat"]) >= 0
+	for side in 2:
+		var on: Array = net.on_side(side)
+		_cols[side][0].text = "%d/%d" % [on.size(), net.MAX_PER_SIDE]
+		var ed: LineEdit = _army_edit[side]
+		ed.editable = net.is_host
+		if not ed.has_focus():
+			ed.text = net.army_names[side]
+		var sb := ed.get_theme_stylebox("normal").duplicate() as StyleBoxFlat
+		sb.border_width_bottom = 1 if net.is_host else 0
+		sb.bg_color = Color(0, 0, 0, 0.28 if net.is_host else 0.0)
+		ed.add_theme_stylebox_override("read_only", sb)
+		var lines := []
+		for e in on:
+			var t: String = e["name"]
+			if int(e["id"]) == my_id:
+				t += "  (you)"
+			elif int(e["id"]) == 1:
+				t += "  (host)"
+			if not bool(e["here"]):
+				t += "  (left)"
+			lines.append(t)
+		if lines.is_empty():
+			lines = ["The AI"]
+		_cols[side][1].text = "\n".join(lines)
+		_side_btn[side].visible = not in_battle and net.me != side and on.size() < net.MAX_PER_SIDE
+		(_side_btn[side].get_child(0) as Button).text = "Join %s" % net.army_names[side]
+	_start_btn.visible = net.is_host
+	if net.is_host:
+		_wait.text = "Click an army's name to rename it. When everyone is on a side, start the battle. A side with nobody on it is the AI's. Two or more on a side share its army: the first takes the left wing, the next the part to their right."
+	elif in_battle:
+		_wait.text = "A battle is under way."
+	else:
+		_wait.text = "Waiting for the host to start the battle. Two or more on a side share its army: the first takes the left wing, the next the part to their right."
 
 
 ## Every setting in one place (Game Design 15), in four parts. The list scrolls where it stands,
@@ -603,6 +742,10 @@ func _open_guide() -> void:
 
 func _back() -> void:
 	_play("back")
+	if _page_key == "friend" and _net() != null and _net().active:
+		_net().stop()   # leaving the game
+		_status.text = ""
+		_refresh_lobby()
 	_go(_settings_from if _page_key == "settings" else "main")
 
 
@@ -733,15 +876,18 @@ func _start() -> void:
 
 
 func _host() -> void:
+	_net().set_name_to(_name_edit.text)
 	var err: String = _net().host()
 	if err != "":
 		_status.text = err
 		return
 	var where: Array = _net().my_addresses()
-	_status.text = ("Waiting for your friend to join.\nGive them your address: %s\n(If Windows asks, let the game through its firewall.)"
+	_status.text = ("Give the others your address: %s\n(If Windows asks, let the game through its firewall.)"
 		% (where[0] if not where.is_empty() else "your Radmin VPN address"))
+	_refresh_lobby()
 
 
 func _join() -> void:
+	_net().set_name_to(_name_edit.text)
 	var err: String = _net().join(_address.text)
 	_status.text = err if err != "" else "Joining %s ..." % _address.text.strip_edges()

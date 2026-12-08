@@ -67,7 +67,7 @@ func flows(u) -> bool:
 		return false
 	if u.shield or u.cover or u.withdrawing or u.step_back > 0.0 or u.col or u.push < 0.0:   # (giving ground: being pushed back, or stepping back of its own will)
 		return false
-	if u.feign or u.bend > 0.0 or u.regroup or (u.reform_t < 1.0 and u.reform_from > 0):
+	if u.feign or (u.bend > 0.0 and u.wrap < 1.0) or u.regroup or (u.reform_t < 1.0 and u.reform_from > 0):   # (a closed U: its men press in on him too, the ring tightening)
 		return false
 	return not battle._all_paused(u)
 
@@ -95,6 +95,12 @@ func step(dt: float) -> void:
 		var n: int = u.count()
 		var k := kind_of(u)
 		var sz = _sizes.get(u.id)
+		if sz != null and sz[1] == k and n < sz[0] and u.fallen > 0:
+			# men put out: the men struck fall, each as likely as the blows on him; the man behind
+			# steps into a fallen man's place (8.1, 4.2)
+			var files: int = 0 if (u.col or u.loose or u.state == "routing" or _shifting(u)) else Rules.files_of(sz[0], u.shape())
+			crowd.kill(u.id, mini(u.fallen, sz[0] - n), files, battle._kill(u, "front"), battle._kill(u, "side"), battle._kill(u, "rear"))
+		u.fallen = 0
 		if sz == null or sz[0] != n or sz[1] != k:
 			var b: Vector2 = RIDER_BODY if k == 2 else (ARCHER_BODY if k == 1 else FOOT_BODY)
 			crowd.group(u.id, u.side, k, n, b.x, b.y, RIDER_MASS if k == 2 else 1.0)
@@ -164,7 +170,7 @@ func step(dt: float) -> void:
 			continue
 		if u.loose or flows(u):
 			var r: PackedFloat32Array = crowd.report(u.id)
-			if not u.loose and r[8] > 0.0:
+			if not u.loose and r[8] > 0.0 and u.bend <= 0.0:   # (a closed U keeps its places: its men press in from them, and come back to them)
 				u.loose = true
 				battle.went_loose(u)
 			if u.loose:

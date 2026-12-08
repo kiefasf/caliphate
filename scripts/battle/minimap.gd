@@ -174,7 +174,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 ## Moves the camera to the next (step 1) or previous (step -1) of your groups still standing.
 func flip(step: int) -> void:
-	var own: Array = battle.units.filter(func(u): return u.side == battle.me and u.state != "gone")
+	var own: Array = battle.units.filter(func(u): return battle.mine(u) and u.state != "gone")
 	if own.is_empty():
 		return
 	var fl: float = battle._flip()   # left to right as you see them (the friend's view is turned round)

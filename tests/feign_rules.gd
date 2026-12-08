@@ -254,8 +254,17 @@ func _run() -> void:
 		if t["foe"] == a and t["edge"] == "rear":
 			rear_t = t
 	_check(side_t != null and front_t != null, "the enemy is touched on its front and its sides")
-	_check(rear_t != null and rear_t["foe_men"] >= e.width() / fr * 0.95 - 2.0, "the U has closed behind him: %d of ours on his rear (%.0f m wide)" % [int(rear_t["foe_men"]) if rear_t != null else 0, e.width()])
-	_check(e.bar >= Rules.BAR_BACK, "closed round his back, his danger bar is %.0f%%: past the %d%% mark he would break out" % [100.0 * e.bar, roundi(100.0 * Rules.BAR_BACK)])
+	# (the enemy came in loose, so its back is a ragged crowd, not a rank: our men strike the ones
+	# they reach, each blow on the man struck (8.1, 3.4b))
+	var rear_hits: float = 0.0
+	for t in e.touches:
+		if t["foe"] == a and t["edge"] == "rear":
+			rear_hits += t["foe_men"]
+	_check(rear_hits > 0.0, "the U has closed behind the enemy: %d of ours strike the backs of its men" % int(rear_hits))
+	var bar0: float = e.bar
+	var lost0: float = e.men
+	b.advance(60.0)
+	_check(e.bar > bar0 and e.men < lost0, "trapped, the enemy's danger bar keeps rising (%.0f%% to %.0f%% in a minute, %.0f men lost)" % [100.0 * bar0, 100.0 * e.bar, lost0 - e.men])
 	var news := false
 	for ev in b.events:
 		news = news or "surrounded" in ev

@@ -32,6 +32,8 @@ func _ready() -> void:
 		net.attach(battle)
 		battle._update_visibility(true)
 
+	if not battle.remote:
+		battle.bodies.step(0.0)   # every man in his place now: the battle opens paused, and the men are seen at once
 	var men := MenView.new()   # every man as a solid piece, close up (4.8)
 	men.battle = battle
 	battle.add_child(men)

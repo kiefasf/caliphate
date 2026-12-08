@@ -7,3 +7,5 @@
 *.pdb
 # temporary debug scripts
 tests/_dbg*.gd
+build/
+tests/_dbg*.gd.uid

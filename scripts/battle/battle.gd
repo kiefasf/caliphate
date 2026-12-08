@@ -50,6 +50,9 @@ var events: Array:             # the log of the side you command
 		return events_for[me]
 var me := 0          # the side you command (two players: the host 0, the friend 1; Game Design 14a)
 var remote := false  # the friend's copy: it works nothing out, it draws what the host sends
+var seat := 0        # which player you are on your side (two or more on a side: each commands their own wing)
+var stand_in := [{}, {}]   # per side: a player who has left -> the teammate now commanding their groups
+var lead_names := [[], []]   # per side, per player: their name (shown on a teammate's groups)
 var net = null       # the connection (scripts/net.gd) in a two-player battle, else null
 var time := 0.0
 var speed := 4.0
@@ -1741,6 +1744,7 @@ func _lose(u, n: float, dead_share: float) -> void:
 	u.men -= n
 	u.dead += n * dead_share
 	u.wounded += n * (1.0 - dead_share)
+	u.fallen += had - u.count()   # (the bodies take away the men who were struck: bodies.gd)
 	# a fallen man's place is taken by the man behind him: the group keeps its width and gets
 	# shallower; with one rank left, it gets narrower (4.2)
 	if u.count() < had and not u.col:
@@ -2188,6 +2192,7 @@ func _split(u, men: int) -> void:
 	p.setup(units.size(), u.side, u.type, "%s %d" % [UnitTypes.TYPES[u.type]["label"], num], UnitTypes.TYPES, 1.0)
 	if not u.name.ends_with(" 1") and u.name == UnitTypes.TYPES[u.type]["label"]:
 		u.name = "%s 1" % u.name
+	p.lead = u.lead   # the new part has the same commander
 	p.ranks = u.ranks
 	p.wide = 0
 	u.wide = 0
@@ -2626,7 +2631,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif _right_down:
 				_right_down = false
 				# a right-click on one of your groups (or its general) opens its orders (6.1)
-				var own = _unit_at(get_global_mouse_position(), me)
+				var own = _own_at(get_global_mouse_position())
 				if popup != null and own != null and own.is_active() and (get_global_mouse_position() - _right_start).length() * _zoom() < 20.0:
 					for o in units:
 						o.selected = o == own
@@ -2665,7 +2670,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_A:
 				if key.ctrl_pressed:
 					for u in units:
-						u.selected = u.side == me and u.is_active()
+						u.selected = mine(u) and u.is_active()
 
 
 func _finish_select(end_screen: Vector2, add: bool) -> void:
@@ -2673,14 +2678,14 @@ func _finish_select(end_screen: Vector2, add: bool) -> void:
 		for u in units:
 			u.selected = false
 	if end_screen.distance_to(_box_start) < 6.0:
-		var u = _unit_at(get_global_mouse_position(), me)
+		var u = _own_at(get_global_mouse_position())
 		if u != null:
 			u.selected = not u.selected if add else true
 		return
 	var inv := get_viewport().get_canvas_transform().affine_inverse()
 	var box := Rect2(inv * _box_start, Vector2.ZERO).expand(inv * end_screen)
 	for u in units:
-		if u.side == me and u.state != "gone" and box.has_point(u.pos):
+		if mine(u) and u.state != "gone" and box.has_point(u.pos):
 			u.selected = true
 
 
@@ -2912,15 +2917,11 @@ func _draw_general(u, z: float, plaque_only := false) -> void:
 		if not plaque_only:
 			_draw_banner_fine(u, big, h, k, a, Transform2D(_turn(), Vector2(1.0 / z, 1.0 / (z * t)), 0.0, p))
 	elif not plaque_only:
-		# the pole and its finial: a spearhead (the Arabs) or a small cross (the Romans)
+		# the pole and its finial: a plain spearhead, the same on both sides (no faith symbols)
 		var top := Vector2(0, -h)
 		draw_line(Vector2.ZERO, top, Color(ink, a), pole_w)
-		if u.side == 1:
-			draw_line(top + Vector2(0, -12) * k, top + Vector2(0, 2) * k, Color("d8b15a", a), pole_w)
-			draw_line(top + Vector2(-5, -7) * k, top + Vector2(5, -7) * k, Color("d8b15a", a), pole_w)
-		else:
-			draw_primitive(PackedVector2Array([top + Vector2(0, -13) * k, top + Vector2(3.5, -3) * k, top + Vector2(-3.5, -3) * k]),
-				PackedColorArray([Color("c9c2b0", a), Color("8c8576", a), Color("8c8576", a)]), PackedVector2Array())
+		draw_primitive(PackedVector2Array([top + Vector2(0, -13) * k, top + Vector2(3.5, -3) * k, top + Vector2(-3.5, -3) * k]),
+			PackedColorArray([Color("c9c2b0", a), Color("8c8576", a), Color("8c8576", a)]), PackedVector2Array())
 	if banners and not fine and not plaque_only:
 		var bar_y := -h * (0.8 if big else 0.76)
 		var half := (34.0 if big else 30.0) * k
@@ -3276,6 +3277,8 @@ func _make_symbol_layer() -> void:
 var _sym_sig := PackedFloat64Array()
 
 func _sym_layer_check() -> void:
+	if not is_inside_tree():
+		return   # (the battle closing: the host has left)
 	var ct := get_viewport().get_canvas_transform()
 	var sig := PackedFloat64Array([ct.x.x, ct.x.y, ct.y.x, ct.y.y, ct.origin.x, ct.origin.y, _shake_t, 1.0 if see_through else 0.0, 1.0 if worn else 0.0, me, units.size()])
 	for u in units:
@@ -4037,6 +4040,8 @@ func _draw_riders(r: Rect2, col: Color, a: float, px: float) -> void:
 
 ## Your group's move order: a broad arrow from the group to where it is going (4.7.3).
 func _draw_move_arrow(u, z: float) -> void:
+	if not (z > 0.0 and is_finite(z)):
+		return   # (no screen to draw it on)
 	var px := 1.0 / z
 	var from: Vector2 = u.pos
 	var to: Vector2 = u.move_target
@@ -4087,15 +4092,17 @@ func _draw_labels(z: float, names: bool) -> void:
 	var fl := _flip()
 	list.sort_custom(func(a, b): return a.pos.y * fl > b.pos.y * fl)
 	for u in list:
+		# a teammate's group always carries its name and theirs, so you can tell whose it is
+		var nm: bool = names or (net != null and u.side == me and not mine(u))
 		var tag := _tag(u, z)
-		if not names:
+		if not nm:
 			tag["bw"] = clampf(u.width() * z - 4.0, 80.0, 110.0)   # (room for its two points' words)
 		tag["bw"] = maxf(tag["bw"], 80.0)
 		var wd := _bar_words(u)
-		var h: float = (47.0 if names else 24.0) - (0.0 if wd else 13.0)
+		var h: float = (47.0 if nm else 24.0) - (0.0 if wd else 13.0)
 		var lift := 0.0
 		for i in 12:
-			var top := (-60.0 if names else -37.0) + (0.0 if wd else 13.0)
+			var top := (-60.0 if nm else -37.0) + (0.0 if wd else 13.0)
 			var r := Rect2(tag["anchor"] + Vector2(-tag["bw"] / 2.0, top - lift) / z * fl, Vector2.ZERO).expand(tag["anchor"] + Vector2(tag["bw"] / 2.0, top - lift + h) / z * fl)
 			var clear := true
 			for p in placed:
@@ -4106,14 +4113,14 @@ func _draw_labels(z: float, names: bool) -> void:
 				placed.append(r)
 				break
 			lift += 24.0
-		_draw_label(u, z, tag, lift, names)
+		_draw_label(u, z, tag, lift, nm)
 
 
 ## What a group's tag says, how wide it is (screen pixels) and where it hangs.
 ## (worked out afresh only when the group, the zoom or the tilt has changed: it is asked every frame)
 var _tag_cache := {}   # group id -> [what it depended on, the tag]
 func _tag(u, z: float) -> Dictionary:
-	var key := [u.pos, u.angle, u.men, u.ranks, z, _tilt(), map_off.get(u.id, Vector2.ZERO), u.name, u.identified, me]
+	var key := [u.pos, u.angle, u.men, u.ranks, z, _tilt(), map_off.get(u.id, Vector2.ZERO), u.name, u.identified, me, commander(u), seat]
 	var c = _tag_cache.get(u.id)
 	if c != null and c[0] == key:
 		return (c[1] as Dictionary).duplicate()
@@ -4126,6 +4133,8 @@ func _tag_fresh(u, z: float) -> Dictionary:
 	var font := ThemeDB.fallback_font
 	var fs := 13
 	var text: String = u.name if u.side == me else (u.name if u.identified else "?")
+	if u.side == me and not mine(u):
+		text += "  (%s)" % teammate_name(u)   # a teammate's group: theirs to command
 	# just above the top of the group as drawn (a line is far wider than deep, so its half-width
 	# would float the tag well above it)
 	var fl := _flip()   # (the friend's view is turned round: the top of the screen is the south)
@@ -4181,6 +4190,46 @@ func add_ai(side: int) -> void:
 	ais.append(a)
 
 
+## Two or more players on a side (Game Design 14a): each commands their own groups.
+## Yours: on your side, and commanded by you (or by a teammate who left and handed them to you).
+func mine(u) -> bool:
+	return u.side == me and commander(u) == seat
+
+
+## Who commands the group now: its own player, or the teammate standing in for them.
+func commander(u) -> int:
+	return int(stand_in[u.side].get(u.lead, u.lead))
+
+
+func teammate_name(u) -> String:
+	var names: Array = lead_names[u.side]
+	var c := commander(u)
+	return String(names[c]) if c >= 0 and c < names.size() else "your teammate"
+
+
+## Shares a side's groups out among its `n` players along the line, the way an army was
+## commanded by wings: the first player takes the left (as that side looks at the enemy), the
+## next the part to their right, and so on, each about the same number of groups.
+func share_out(side: int, n: int) -> void:
+	var own: Array = units.filter(func(u): return u.side == side)
+	if own.is_empty():
+		return
+	var facing := Vector2.ZERO
+	for u in own:
+		facing += u.facing()
+	var right: Vector2 = facing.normalized().orthogonal() * -1.0   # (y points down the screen)
+	own.sort_custom(func(a, b): return a.pos.dot(right) < b.pos.dot(right) or (a.pos.dot(right) == b.pos.dot(right) and a.id < b.id))
+	n = maxi(n, 1)
+	for i in own.size():
+		own[i].lead = mini(i * n / own.size(), n - 1)
+
+
+## The group under the mouse, if it is yours to command.
+func _own_at(p: Vector2):
+	var u = _unit_at(p, me)
+	return u if u != null and mine(u) else null
+
+
 ## Messengers on or off (a rule of the battle: in a two-player battle only the host sets it).
 func set_messengers(on: bool) -> void:
 	if remote or messengers == on:
@@ -4223,7 +4272,7 @@ func pack_state(viewer: int) -> Dictionary:
 	for u in units:
 		who.append([u.side, u.type, u.name])
 	return {"u": us, "x": who, "c": _pack(couriers), "p": ps, "t": time, "n": step_count, "pa": paused,
-		"sp": speed, "w": winner, "m": messengers, "e": events_for[viewer]}
+		"sp": speed, "w": winner, "m": messengers, "e": events_for[viewer], "cv": stand_in.duplicate(true)}
 
 
 func apply_state(s: Dictionary) -> void:
@@ -4255,9 +4304,12 @@ func apply_state(s: Dictionary) -> void:
 	winner = s["w"]
 	messengers = s["m"]
 	events_for[me] = s["e"]
+	if s.get("cv") is Array and s["cv"].size() == 2:
+		stand_in = s["cv"]
 	# the men walk on the friend's copy too, to the places the host's groups give them
 	if bodies == null:
 		bodies = Bodies.new(self)
+		bodies.step(0.0)   # (the men in their places at once, the battle still paused)
 	var gone_t: float = clampf(time - _body_time, 0.0, 1.0)
 	_body_time = time
 	var steps := ceili(gone_t / Rules.STEP - 1e-6)
@@ -4311,7 +4363,7 @@ var order_mode := {}      # the order being placed: {"kind", "unit"}, or empty
 
 ## An order chosen in the pop-up.
 func begin_order(kind: String, u) -> void:
-	if u == null or not u.is_active() or u.side != me:
+	if u == null or not u.is_active() or not mine(u):
 		return
 	match kind:
 		"halt":
@@ -4359,30 +4411,30 @@ func order_on_way(u, kind: String):
 
 ## The engagement slider set (7.3): "push", "hold" or "give".
 func order_engage(u, setting: String) -> void:
-	if u != null and u.is_active() and u.side == me and setting in ["push", "hold", "give"]:
+	if u != null and u.is_active() and mine(u) and setting in ["push", "hold", "give"]:
 		command({"kind": "engage", "unit": u.id, "setting": setting})
 
 
 func order_arrangement(u, ranks: int) -> void:
-	if u != null and u.is_active() and u.side == me:
+	if u != null and u.is_active() and mine(u):
 		command({"kind": "arrange", "unit": u.id, "ranks": ranks})
 
 
 ## Split from the pop-up (6.6): `men` riders form the new part.
 func order_split(u, men: int) -> void:
-	if u != null and u.is_active() and u.side == me:
+	if u != null and u.is_active() and mine(u):
 		command({"kind": "split", "unit": u.id, "men": men})
 
 
 ## Join from the pop-up (6.6): u rides to the other part and they become one.
 func order_join(u, other) -> void:
-	if u != null and other != null and u.is_active() and u.side == me:
+	if u != null and other != null and u.is_active() and mine(u) and mine(other):
 		command({"kind": "join", "unit": u.id, "with": other.id})
 
 
 ## How far behind its group a general rides (5): told to him directly.
 func order_general(u, back: float) -> void:
-	if u != null and u.is_active() and u.side == me:
+	if u != null and u.is_active() and mine(u):
 		command({"kind": "general", "unit": u.id, "back": back})
 
 

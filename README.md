@@ -19,6 +19,14 @@ numbered from the army's left), Archers 1 (800, 35 m behind the centre) and the 
 Unit (1,000 riders, one per 8 foot, 180 m behind). Every group has its own general riding
 behind it; there is no army commander on the field.
 
+## Playing with friends (Game Design 14a, 14b)
+
+Play with Friends on the start screen. One player hosts; the others join with the
+host's address on a shared private network such as Radmin VPN (port 24600, UDP). Everyone
+picks an army, up to 4 on each; the host can rename the armies ("Army 1" and "Army 2" at
+first) and starts the battle. An army nobody picked is the AI's. Two or more on an army
+share it along the line, left wing first; each commands only their own groups.
+
 ## Deployment (not used for now: Game Design N11)
 
 Before battle you place your army on your side of the field (`scenes/deploy.tscn`).
@@ -117,6 +125,7 @@ Headless checks (no window), run from this folder with the console version of Go
 - `--headless --path . --script res://tests/battle_rules.gd`: x1 and x30 give the same battle; march, wheel and about-face times match the rules
 - `--headless --path . --script res://tests/combat_rules.gd`: every combat number against the worked examples in Game Design section 8
 - `--headless --path . --script res://tests/terrain_rules.gd`: slopes, a march through a wood, a messenger's ride, going round a friendly line, sight over a hill and at 1,500 m
+- `bash tests/duel_test.sh`, `bash tests/net_test.sh`, `bash tests/coop_test.sh`: copies of the game on one computer playing each other over the network (one against one; two against two with a player leaving and another joining; two together against the AI). Each prints NET VERDICT.
 - `--path . --script res://tests/trees_shot.gd -- <folder>`: a wood at four zooms
 - `--path . --script res://tests/shot.gd -- <folder>`: battle screenshots (start, mid-battle, close up)
 - `--path . --script res://tests/fps_probe.gd -- novsync` and `tests/fps_battle.gd`: frame rate at each zoom, with each layer switched off in turn

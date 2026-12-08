@@ -119,7 +119,8 @@ func _process(_delta: float) -> void:
 		battle.time_text(), speed_text, "ON" if battle.messengers else "OFF",
 		battle.men_total(battle.me), battle.men_start(battle.me), battle.men_total(1 - battle.me), battle.men_start(1 - battle.me)]
 	if battle.net != null:
-		_top.text += "   |   " + battle.net.status_text()
+		# (online the bar is shorter by the guide key: the pause notice gives it)
+		_top.text = _top.text.trim_suffix("   |   F1 guide") + "   |   " + battle.net.status_text()
 
 	var sel: Array = battle.selected_units()
 	_sel_panel.visible = not sel.is_empty()
@@ -694,7 +695,7 @@ func _update_sidebar(vp: Vector2) -> void:
 	if now - _side_t < 100 and not (_side.visible and _set_panel.visible):
 		return
 	_side_t = now
-	var own: Array = battle.units.filter(func(u): return u.side == battle.me and u.state != "gone")
+	var own: Array = battle.units.filter(func(u): return battle.mine(u) and u.state != "gone")
 	var fl: float = battle._flip()
 	own.sort_custom(func(a, b): return a.pos.x * fl < b.pos.x * fl)
 	# the rows follow the groups: new ones (a split) added, gone ones taken away, in line order

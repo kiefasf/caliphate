@@ -64,7 +64,9 @@ var held := 0             # ends of the U held by another enemy group fighting t
 var loose := false        # foot out of their ranks, pressed into open ground in a fight (3.4b): till an order
 var regroup := false      # walking back into their ranks after being loose (3.4b)
 var fought_at := -1.0e9   # battle time it last touched an enemy (3.4b: men press after one who has just stepped away)
+var fallen := 0   # whole men put out since the bodies last took them away: the struck men fall (8.1)
 var halted := false   # told to Halt in the fight: they stand in their ranks till this fight is over (3.4b)
+var lead := 0         # which player on its side commands it, when two or more share a side (0 = the first)
 var wrap_on := Vector3.ZERO   # what they close round: the hollow (lo, hi) and how far ahead his rear stands
 var reform_from := 0      # re-forming into a new width and depth: the ranks it had (0: not re-forming)
 var reform_t := 1.0       # how far the men have got to their new places, 0 to 1

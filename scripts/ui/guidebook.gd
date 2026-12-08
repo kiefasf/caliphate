@@ -39,6 +39,8 @@ const INK := Color(0.20, 0.13, 0.07)
 const RUBRIC := Color(0.56, 0.14, 0.08)
 const GILT := Color(0.88, 0.70, 0.36)
 const FLIP_TIME := 0.78
+const RIFFLE_TIME := 1.5           # going to a chapter far off: all the pages between turn in about this long
+const CONTENTS_AT := Rect2(44, 22, 130, 40)   # the "Contents" word at the top of every left page (page units)
 const COVER_TIME := 1.05
 const BEND := 1.15                # how much a page curls as it turns (radians across it)
 
@@ -92,7 +94,7 @@ func _ready() -> void:
 	_layer.draw.connect(_draw_book)
 	add_child(_layer)
 	_hint = Label.new()
-	_hint.text = "Click a page, or use the arrow keys, to turn it.      Esc closes the book."
+	_hint.text = "Click a page to turn it. Click a chapter to go there, Contents to come back.      Esc closes the book."
 	_hint.add_theme_font_override("font", ITALIC)
 	_hint.add_theme_font_size_override("font_size", 17)
 	_hint.add_theme_color_override("font_color", Color(0.94, 0.88, 0.76, 0.0))
@@ -210,6 +212,11 @@ func _page_viewport(i: int) -> SubViewport:
 		head.position = Vector2(60, 34)
 		head.size = Vector2(PAGE.x - 120, 20)
 		root.add_child(head)
+		if left:
+			# back to the contents from anywhere: one click (_gui_input)
+			var back := _label("‹ Contents", ITALIC, 19, RUBRIC)
+			back.position = CONTENTS_AT.position + Vector2(14, 6)
+			root.add_child(back)
 		var deco := Control.new()
 		deco.position = Vector2(0, 0)
 		deco.size = PAGE
@@ -465,7 +472,7 @@ func _title_page(w: float) -> Control:
 	fl.position = Vector2(0, 584)
 	fl.draw.connect(func() -> void: _flourish(fl, Vector2(w * 0.5, 10), 90.0))
 	c.add_child(fl)
-	var by := _label("WRITTEN FOR THE CALIPH AND HIS COMMANDERS", Parchment.TITLE_FONT, 13, Color(RUBRIC, 0.85))
+	var by := _label("A GUIDE FOR EVERY COMMANDER", Parchment.TITLE_FONT, 13, Color(RUBRIC, 0.85))
 	by.add_theme_font_override("font", _spaced(Parchment.TITLE_FONT, 2))
 	by.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	by.size = Vector2(w, 20)
@@ -1045,7 +1052,7 @@ func _sketch(ci: Control, kind: String) -> void:
 			_ink_block(ci, e, his, 3, 7.0)
 			_note(ci, e.get_center() + Vector2(0, 5), "the enemy", his, 14, HORIZONTAL_ALIGNMENT_CENTER, 140)
 			_arrow(ci, PackedVector2Array([Vector2(w * 0.5, y0 + 4), Vector2(w * 0.5, e.position.y - 34)]), his, 1.4, true)
-			_note(ci, Vector2(w * 0.5 + 8, y0 + 18), "he follows in", his, 14)
+			_note(ci, Vector2(w * 0.5 + 8, y0 + 18), "the enemy comes in", his, 14)
 			var lx := w * 0.5 - 170
 			var rx := w * 0.5 + 170
 			_ink_block(ci, Rect2(lx - 30, y0, 40, 16), ours, 2, 1.0)
@@ -1053,7 +1060,7 @@ func _sketch(ci: Control, kind: String) -> void:
 			_ink_block(ci, Rect2(lx - 6, y0 + 22, 14, yb - y0 - 22), ours, 1, 3.0)
 			_ink_block(ci, Rect2(rx - 8, y0 + 22, 14, yb - y0 - 22), ours, 1, 4.0)
 			_ink_block(ci, Rect2(lx + 14, yb - 8, rx - lx - 36, 14), ours, 1, 5.0)
-			_note(ci, Vector2(w * 0.5, yb + 26), "the centre, against him", ours, 14, HORIZONTAL_ALIGNMENT_CENTER, 220)
+			_note(ci, Vector2(w * 0.5, yb + 26), "your centre, facing them", ours, 14, HORIZONTAL_ALIGNMENT_CENTER, 220)
 			# the ends close in files: those beside him step in to his flank; the rest walk down
 			# their lane to behind his rear rank, then along it to his middle (no swinging)
 			var lane := e.position.y - 12.0
@@ -1074,7 +1081,7 @@ func _sketch(ci: Control, kind: String) -> void:
 				var back := 26.0 if k == 1 else 0.0   # ours steps back
 				_ink_block(ci, Rect2(xs[k] - bw * 0.5, y_o + back, bw, 24), ours, 2, k + 9.0)
 			ci.draw_rect(Rect2(xs[1] - bw * 0.5, y_o, bw, 24), Color(ours, 0.4), false, 1.0)
-			_note(ci, Vector2(xs[1], y_e + 34 + 40), "he pushes ahead", his, 14, HORIZONTAL_ALIGNMENT_CENTER, 200)
+			_note(ci, Vector2(xs[1], y_e + 34 + 40), "the enemy presses on", his, 14, HORIZONTAL_ALIGNMENT_CENTER, 200)
 			_note(ci, Vector2(xs[1], y_o + 17), "you step back", ours, 14, HORIZONTAL_ALIGNMENT_CENTER, 200)   # (inside where it stood)
 			# the riders slip through the gap at his side and behind him
 			var start := Vector2(xs[2] + bw * 0.5 + 34, y_o + 4)
@@ -1098,16 +1105,31 @@ func _can_turn(side: int) -> bool:
 
 
 ## Turns to a spread: one page turning, from where you are straight to there.
-func _turn_to(to: int) -> void:
+func _turn_to(to: int, time := FLIP_TIME) -> void:
 	to = clampi(to, 0, _n_spreads - 1)
 	if to == _spread:
 		return
 	if not _flip.is_empty():
 		if _queue.size() < 3:
-			_queue.append(to)
+			_queue.append([to, time])
 		return
-	_flip = {"t": 0.0, "dir": 1 if to > _spread else -1, "to": to, "time": FLIP_TIME}
-	_play(SND_PAGES[randi() % SND_PAGES.size()], -5.0)
+	_flip = {"t": 0.0, "dir": 1 if to > _spread else -1, "to": to, "time": time}
+	_play(SND_PAGES[randi() % SND_PAGES.size()], -5.0 if time >= FLIP_TIME else -9.0)
+
+
+## Goes to a far spread (a chapter from the contents, or back to them): every page between
+## turns, quickly, one after another, as when you riffle through a book to find a place.
+func _riffle_to(to: int) -> void:
+	to = clampi(to, 0, _n_spreads - 1)
+	if to == _spread or not _flip.is_empty():
+		return
+	var n := absi(to - _spread)
+	var step := 1 if to > _spread else -1
+	var time := FLIP_TIME if n == 1 else clampf(RIFFLE_TIME / n, 0.16, 0.42)
+	_queue.clear()
+	for k in range(2, n + 1):
+		_queue.append([_spread + step * k, time])
+	_turn_to(_spread + step, time)
 
 
 func _end_flip() -> void:
@@ -1119,8 +1141,8 @@ func _end_flip() -> void:
 	_flip = {}
 	_layer.queue_redraw()
 	if not _queue.is_empty():
-		var nxt: int = _queue.pop_front()
-		_turn_to(nxt)
+		var nxt: Array = _queue.pop_front()
+		_turn_to(int(nxt[0]), float(nxt[1]))
 
 
 func close_book() -> void:
@@ -1166,8 +1188,12 @@ func _gui_input(event: InputEvent) -> void:
 			var q := (p - Vector2(_book.get_center().x, _book.position.y)) / _s
 			for l in _links:
 				if (l[0] as Control).get_global_rect().has_point(q):
-					_turn_to(int(l[1]) / 2)
+					_riffle_to(int(l[1]) / 2)
 					return
+		# "Contents" at the top of the left page: back to them
+		if _spread > 0 and p.x < _book.get_center().x and CONTENTS_AT.has_point((p - _book.position) / _s):
+			_riffle_to(0)
+			return
 		_turn_to(_spread + (1 if p.x > _book.get_center().x else -1))
 
 
@@ -1187,7 +1213,7 @@ func _input(event: InputEvent) -> void:
 				_turn_to(_spread - 1)
 		KEY_HOME:
 			if _state == "open":
-				_turn_to(0)
+				_riffle_to(0)
 		_:
 			return
 	get_viewport().set_input_as_handled()

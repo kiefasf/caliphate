@@ -2,17 +2,14 @@ extends RefCounted
 ## What is said when an order is given (Game Design 5.1): the general tells his messenger, the
 ## messenger rides up and shouts it to the group as coming from him; near enough, the general
 ## shouts it himself. Only your own side's words are shown.
-## Words: plain, short, as men shout them in a fight. The Arab side calls its commander "the
-## commander" (your words: "Remove "amir". It must be general/commander"). Only the
-## orders are said (your words: "remove Allahu akbar. The player can say it himself if he wants
-## to. Let just the orders be said.").
-## The Byzantine side says "the general".
+## Words: plain, short, as men shout them in a fight. Only the orders are said (your words:
+## "Let just the orders be said."). Both sides say the same words: both armies are the same.
 
 const Rules = preload("res://scripts/rules/rules.gd")
 
 
 static func chief(side: int) -> String:
-	return "the commander" if side == 0 else "the general"
+	return "the general"   # (both sides alike)
 
 
 ## The order in a few words, as shouted to the men.
