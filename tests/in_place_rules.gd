@@ -73,10 +73,10 @@ func _run() -> void:
 		var on_foe := 0.0
 		for t in m.touches:
 			if t["foe"] == foe:
-				on_m = t["foe_men"]
+				on_m += t["foe_men"]   # (one entry per pair of edges touching: all of them)
 		for t in foe.touches:
 			if t["foe"] == m:
-				on_foe = t["foe_men"]
+				on_foe += t["foe_men"]
 		return [on_m, on_foe]
 	var r: Array = meet.call()
 	var share: float = b._in_place(m, "front")

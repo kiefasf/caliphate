@@ -33,7 +33,8 @@ func _run() -> void:
 	print("seed %d: start %d v %d men" % [sd, _men(b, 0), _men(b, 1)])
 	var t0 := Time.get_ticks_msec()
 	var printed := false
-	while b.winner == -1 and b.time < 3600.0:
+	var cap := float(args[1]) * 60.0 if args.size() > 1 else 3600.0
+	while b.winner == -1 and b.time < cap:
 		b.advance(6.0)
 		if not printed and b.time >= 600.0:
 			printed = true
@@ -47,5 +48,5 @@ func _run() -> void:
 	for u in b.units:
 		states[u.state] = states.get(u.state, 0) + 1
 	print("ended %s, winner %d, men left %d v %d, groups %s; ran in %d s" % [b.time_text(), b.winner, _men(b, 0), _men(b, 1), str(states), (Time.get_ticks_msec() - t0) / 1000])
-	print("PASS" if b.winner != -1 else "FAIL: no winner in an hour")
+	print("PASS" if b.winner != -1 else "FAIL: no winner by the cap")
 	quit()

@@ -272,8 +272,8 @@ func _run() -> void:
 	if side_t != null:
 		_check(e.trapped, "he can't pause: he is trapped (%d of our men on his sides)" % int(side_t["foe_men"]))
 		var m0: float = e.men
-		b.advance(1.0)
-		var lost: float = (m0 - e.men) * 60.0
+		b.advance(Rules.STEP)   # (one step: the touches below are the ones that step's blows came from)
+		var lost: float = (m0 - e.men) * 60.0 / Rules.STEP
 		var want := 0.0
 		var edges := []
 		for t in e.touches:

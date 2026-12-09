@@ -229,11 +229,7 @@ static func slot_local(kind: String, men: int, ranks: int, i: int) -> Vector2:
 	var r := i / files
 	var p := Vector2(-s.x / 2.0 + (f + 0.5) * float(k["frontage"]), -s.y / 2.0 + (r + 0.5) * float(k["rank_depth"]))
 	if banded(kind):
-		for band in bands_of(files):
-			if f < band[0] + band[1]:
-				p += Vector2(band[2], band[3])
-				break
-		p += Vector2((_band_hash(i, 4.0) - 0.5) * 2.0 * BAND_LOOSE.x, (_band_hash(i, 5.0) - 0.5) * 2.0 * BAND_LOOSE.y)
+		return slots_of(kind, men, ranks)[i]   # (riders kept clear of each other: worked out together)
 	return p
 
 
@@ -272,7 +268,43 @@ static func _slots_of(kind: String, men: int, ranks: int) -> PackedVector2Array:
 		if banded_now:
 			p += Vector2((_band_hash(i, 4.0) - 0.5) * 2.0 * BAND_LOOSE.x, (_band_hash(i, 5.0) - 0.5) * 2.0 * BAND_LOOSE.y)
 		out[i] = p
+	if banded_now:
+		_keep_clear(out, files)
 	return out
+
+
+## Riders off their places (BAND_LOOSE) must not stand inside each other: no touching for no
+## reason (Game Design 3.4d). Each rider and his neighbours (beside him and in the ranks before
+## and behind) are nudged apart, half each, until their horses are BAND_CLEAR apart. Horses face
+## the front (along y), so each is a line 2 * RIDER_HALF long with RIDER_RAD round it.
+const RIDER_RAD := 0.3     # as bodies.gd RIDER_BODY
+const RIDER_HALF := 0.7
+const BAND_CLEAR := 0.06   # the least gap between two horses standing (6 cm)
+
+static func _keep_clear(p: PackedVector2Array, files: int) -> void:
+	var n := p.size()
+	var need := 2.0 * RIDER_RAD + BAND_CLEAR
+	for pass_n in 8:
+		var moved := false
+		for i in n:
+			var f := i % files
+			for j in [i + 1, i + files - 1, i + files, i + files + 1]:
+				if j >= n or (j == i + 1 and f == files - 1) or (j == i + files - 1 and f == 0) or (j == i + files + 1 and f == files - 1):
+					continue
+				var d: Vector2 = p[j] - p[i]
+				# the nearest points of the two lines (both along y)
+				var gy := maxf(absf(d.y) - 2.0 * RIDER_HALF, 0.0)
+				var v := Vector2(d.x, signf(d.y) * gy)
+				var l := v.length()
+				if l >= need:
+					continue
+				var dir := v / l if l > 1e-4 else Vector2(1.0 if (i % 2 == 0) else -1.0, 0.0)
+				var push := dir * (need - l) * 0.5
+				p[i] -= push
+				p[j] += push
+				moved = true
+		if not moved:
+			break
 
 
 ## The formation's outline on the ground (front edge first: points 0 and 1).

@@ -181,7 +181,7 @@ static func pages() -> Array:
 		["p", "A group that falls back runs [r]%d m[/r] straight back, or out an open side. If the enemy keeps chasing, it keeps running, up to %d m, but never past its own camp. Then it stops and re-forms, which takes %d seconds. A surrounded group has nowhere to run, so it stays." % [roundi(Rules.RUN_BACK), roundi(Rules.RUN_BACK_MAX), roundi(Rules.REFORM_TIME)]],
 		["p", "A group that runs from the battle is gone for good."],
 		["h2", "How the battle ends"],
-		["p", "The battle ends when every group on one side is running at the same time. A group that fell back and re-formed counts again, so a shaky line isn't beaten yet."],
+		["p", "You beat the enemy one group at a time. Each group you drive from the battle is gone for good. The battle is won when the enemy has no group left standing. A group that only fell back re-forms and fights again, so it isn't beaten yet."],
 		["sketch", "fallback", "Falling back a bowshot, then standing again.", 170],
 	]})
 	p.append({"head": "Falling Back and Running", "blocks": [

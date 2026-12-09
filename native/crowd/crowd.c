@@ -27,9 +27,11 @@ static int64_t prof_now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); re
  * however many threads run them, and in whatever order. */
 typedef void (*TaskFn)(void *ctx, int t);
 #define POOL_MAX 15
+#define POOL_SPIN 40000   /* (a helper keeps watching this many turns, some tens of microseconds, before he sleeps: waking a sleeping thread costs more than a step's part) */
 static struct {
-	HANDLE th[POOL_MAX], go[POOL_MAX], done[POOL_MAX];
-	int n, ready; volatile LONG next, quit; int count; TaskFn fn; void *ctx;
+	HANDLE th[POOL_MAX], go[POOL_MAX];
+	volatile LONG sleeping[POOL_MAX];
+	int n, ready; volatile LONG next, quit, gen, busy; int count; TaskFn fn; void *ctx;
 } pool;
 static void pool_run(void) {
 	for (;;) {
@@ -40,13 +42,22 @@ static void pool_run(void) {
 }
 static DWORD WINAPI pool_worker(LPVOID p) {
 	int w = (int)(intptr_t)p;
+	LONG seen = 0;
 	for (;;) {
-		WaitForSingleObject(pool.go[w], INFINITE);
+		/* wait for new work: watch a while, then sleep */
+		int s = 0;
+		while (pool.gen == seen && !pool.quit && s < POOL_SPIN) { YieldProcessor(); s++; }
+		if (pool.gen == seen && !pool.quit) {
+			InterlockedExchange(&pool.sleeping[w], 1);
+			if (pool.gen == seen && !pool.quit) WaitForSingleObject(pool.go[w], INFINITE);
+			InterlockedExchange(&pool.sleeping[w], 0);
+			continue;   /* (woken, maybe by an old signal: look again) */
+		}
 		if (pool.quit) break;
+		seen = pool.gen;
 		pool_run();
-		SetEvent(pool.done[w]);
+		InterlockedDecrement(&pool.busy);
 	}
-	SetEvent(pool.done[w]);
 	return 0;
 }
 static void pool_start(void) {
@@ -57,33 +68,36 @@ static void pool_start(void) {
 	if (n > POOL_MAX) n = POOL_MAX;
 	if (n > 7) n = 7;   /* (more gains little: the work is a few ms, and Godot's own threads need cores too) */
 	{ char *e = getenv("CROWD_HELPERS"); if (e) { n = atoi(e); if (n < 0) n = 0; if (n > POOL_MAX) n = POOL_MAX; } }   /* (tests: the same result with any number) */
+	pool.gen = 0; pool.busy = 0;
 	for (int w = 0; w < n; w++) {
 		pool.go[w] = CreateEventA(NULL, FALSE, FALSE, NULL);
-		pool.done[w] = CreateEventA(NULL, FALSE, FALSE, NULL);
+		pool.sleeping[w] = 0;
 		pool.th[w] = CreateThread(NULL, 0, pool_worker, (LPVOID)(intptr_t)w, 0, NULL);
-		if (!pool.th[w]) break;
+		if (!pool.th[w]) { CloseHandle(pool.go[w]); break; }
 		pool.n = w + 1;
 	}
 }
 static void pool_stop(void) {
 	if (!pool.ready) return;
-	pool.quit = 1;
+	InterlockedExchange(&pool.quit, 1);
 	for (int w = 0; w < pool.n; w++) SetEvent(pool.go[w]);
 	if (pool.n) WaitForMultipleObjects(pool.n, pool.th, TRUE, 2000);
-	for (int w = 0; w < pool.n; w++) { CloseHandle(pool.th[w]); CloseHandle(pool.go[w]); CloseHandle(pool.done[w]); }
+	for (int w = 0; w < pool.n; w++) { CloseHandle(pool.th[w]); CloseHandle(pool.go[w]); }
 	pool.n = 0; pool.ready = 0; pool.quit = 0;
 }
 /* run fn(ctx, t) for t in 0..count-1, spread over the helpers and this thread */
 static void par_for(int count, TaskFn fn, void *ctx) {
 	if (count <= 0) return;
 	pool_start();
-	int use = pool.n < count - 1 ? pool.n : count - 1;
-	if (use <= 0 || count * 1 < 2) { for (int t = 0; t < count; t++) fn(ctx, t); return; }
+	if (pool.n <= 0 || count < 2) { for (int t = 0; t < count; t++) fn(ctx, t); return; }
 	pool.fn = fn; pool.ctx = ctx; pool.count = count;
 	InterlockedExchange(&pool.next, 0);
-	for (int w = 0; w < use; w++) SetEvent(pool.go[w]);
+	InterlockedExchange(&pool.busy, pool.n);
+	InterlockedIncrement(&pool.gen);   /* (a full barrier: the work above is seen before the new number) */
+	for (int w = 0; w < pool.n; w++) if (pool.sleeping[w]) SetEvent(pool.go[w]);
 	pool_run();
-	WaitForMultipleObjects(use, pool.done, TRUE, INFINITE);
+	int s = 0;
+	while (pool.busy > 0) { if (++s < POOL_SPIN) YieldProcessor(); else SwitchToThread(); }
 }
 
 #define EXPORT __declspec(dllexport)
@@ -143,11 +157,17 @@ typedef struct {
 	float *tx, *ty, *tf;       /* this step's target */
 	uint8_t *fresh;            /* not yet placed: put straight at his place */
 	uint8_t *hit;              /* last step, per man: enemy men whose front struck his front, side, rear */
+	float *sq;                 /* last step, per man: squeeze (3.4d): the shoves on him added up, minus how far they moved him (m) */
+	float *vx, *vy, *ox, *oy;  /* last step, per man: how fast he went (m/s, shoves and all), and where he stood at its start */
 	float *lx, *ly, *lf; int nl, capl;   /* places in the group's own frame */
 	float *wx, *wy, *wf; int nw, capw;   /* places on the ground (M_WORLD) */
 	float ax, ay, aa, speed, dirx, diry, press, catchup;
 	int files;                 /* men in the front rank (and in the rear rank): only they step up to an enemy */
 	int mode, tgt, active;
+	int astray;                /* a man off his place or a horse turning, last step: its bodies are checked */
+	int crowded;               /* this step: how many groups of his side are within reach of seeing a bump coming (move) */
+	int nbr[8];                /* which (the first 8; more and every man looks) */
+	float most;                /* this step: the furthest any of its men means to go (own_step_path) */
 	int flow, loose, flowing;  /* engaged foot (3.4b): may press into open ground; loose: out of
 	                            * the ranks, every man where he is; men walking in, this step */
 	float bx0, by0, bx1, by1;  /* bounds of its bodies, last step */
@@ -162,6 +182,11 @@ typedef struct {
 	int total, cap;
 	int *mg, *mi;              /* man k -> group, index */
 	float *X, *Y, *HX, *HY, *RA, *W; int8_t *S;   /* every body, flat: place, half its length along its facing, radius, mass, side */
+	uint8_t *TK;               /* this step: an enemy man already stands on him (riders flow round to one free, 3.4a) */
+	float *TKD;                /* this step: how far the nearest enemy stands from him, if within RIDE_TAKEN (else 1e9) */
+	float *QA, *QX, *QY;       /* this step, per body: the shoves on him added up, and as one vector (squeeze) */
+	float *VX, *VY;            /* each body's speed last step (for seeing a bump coming) */
+	float *PX, *PY;            /* where each body means to step this step (before the bodies rule) */
 	int *cell_start, *cell_items; int hcap; float cell;
 	int *slot_g; int8_t *slot_e;   /* two contact slots per man: foe group, edge his front strikes (-1 none) */
 	int *CX, *CY;              /* each man's cell when the hash was built */
@@ -190,7 +215,7 @@ static Group *grp(Crowd *c, int g) {
 }
 
 static void group_free(Group *G) {
-	free(G->x); free(G->y); free(G->f); free(G->tx); free(G->ty); free(G->tf); free(G->fresh); free(G->hit);
+	free(G->x); free(G->y); free(G->f); free(G->tx); free(G->ty); free(G->tf); free(G->fresh); free(G->hit); free(G->sq); free(G->vx); free(G->vy); free(G->ox); free(G->oy);
 	free(G->lx); free(G->ly); free(G->lf); free(G->wx); free(G->wy); free(G->wf);
 	memset(G, 0, sizeof(Group));
 }
@@ -204,9 +229,12 @@ static void group_size(Group *G, int n) {
 		G->ty = realloc(G->ty, c * sizeof(float)); G->tf = realloc(G->tf, c * sizeof(float));
 		G->fresh = realloc(G->fresh, c);
 		G->hit = realloc(G->hit, (size_t)c * 3);
+		G->sq = realloc(G->sq, c * sizeof(float));
+		G->vx = realloc(G->vx, c * sizeof(float)); G->vy = realloc(G->vy, c * sizeof(float));
+		G->ox = realloc(G->ox, c * sizeof(float)); G->oy = realloc(G->oy, c * sizeof(float));
 		G->cap = c;
 	}
-	for (int i = G->n; i < n; i++) { G->x[i] = G->ax; G->y[i] = G->ay; G->f[i] = G->aa; G->fresh[i] = 1; G->hit[i * 3] = G->hit[i * 3 + 1] = G->hit[i * 3 + 2] = 0; }
+	for (int i = G->n; i < n; i++) { G->x[i] = G->ax; G->y[i] = G->ay; G->f[i] = G->aa; G->fresh[i] = 1; G->hit[i * 3] = G->hit[i * 3 + 1] = G->hit[i * 3 + 2] = 0; G->sq[i] = 0.0f; G->vx[i] = G->vy[i] = 0.0f; G->ox[i] = G->ax; G->oy[i] = G->ay; }
 	G->n = n;   /* a group that loses men loses its last ones: the ranks behind step up */
 }
 
@@ -254,7 +282,7 @@ static uint32_t cell_hash(int cx, int cy, int mask) {
 
 static void build_hash(Crowd *c) {
 	int need = 1024;
-	while (need < c->total * 4) need *= 2;
+	while (need < c->total) need *= 2;   /* (a few men share each cell, so as many slots as men leave few clashes; more only costs clearing them) */
 	if (need != c->hcap) {
 		c->cell_start = realloc(c->cell_start, (need + 1) * sizeof(int));
 		c->hcap = need;
@@ -277,17 +305,26 @@ static void build_hash(Crowd *c) {
 	for (int k = 0; k < c->total; k++) c->cell_items[fill[hk[k]]++] = k;
 }
 
-static void gather(Crowd *c) {
-	for (int k = 0; k < c->total; k++) {
+#define COPY_CHUNK 2048   /* (men per helper's share when copying the flat lists) */
+static void gather_task(void *p, int t) {
+	Crowd *c = (Crowd *)p;
+	int k1 = (t + 1) * COPY_CHUNK; if (k1 > c->total) k1 = c->total;
+	for (int k = t * COPY_CHUNK; k < k1; k++) {
 		Group *G = &c->gs[c->mg[k]]; int i = c->mi[k];
 		c->X[k] = G->x[i]; c->Y[k] = G->y[i];
 		if (G->half > 0.0f) { c->HX[k] = cosf(G->f[i]) * G->half; c->HY[k] = sinf(G->f[i]) * G->half; } else c->HX[k] = c->HY[k] = 0.0f;
 		c->RA[k] = G->rad; c->W[k] = G->mass; c->S[k] = (int8_t)G->side;
+		c->VX[k] = G->vx[i]; c->VY[k] = G->vy[i];
 	}
 }
+static void gather(Crowd *c) { par_for((c->total + COPY_CHUNK - 1) / COPY_CHUNK, gather_task, c); }
 
 static void scatter(Crowd *c) {
-	for (int k = 0; k < c->total; k++) { Group *G = &c->gs[c->mg[k]]; int i = c->mi[k]; G->x[i] = c->X[k]; G->y[i] = c->Y[k]; }
+	for (int k = 0; k < c->total; k++) {
+		Group *G = &c->gs[c->mg[k]]; int i = c->mi[k]; G->x[i] = c->X[k]; G->y[i] = c->Y[k];
+		float q = c->QA[k] - sqrtf(c->QX[k] * c->QX[k] + c->QY[k] * c->QY[k]);
+		G->sq[i] = q > 0.0f ? q : 0.0f;
+	}
 }
 
 /* the nearest man of group tgt (or of any enemy group if tgt < 0) to (px, py), within reach:
@@ -314,6 +351,44 @@ static int nearest_foe(Crowd *c, int side, int tgt, float px, float py, float re
 	return found;
 }
 
+/* riders in a fight ride in on an enemy man up to this far from them (estimate; as far as a
+ * rider can see who is free to strike over the heads of his own men) */
+#define RIDE_IN_REACH 40.0f
+#define RIDE_TAKEN 1.5f    /* a friend this near an enemy man (middles: a horse touching him head on is 1.25 m) already stands on him */
+#define RIDE_KEEP_FACE 0.5f   /* cos 60 degrees */
+#define RIDE_TIE 0.02f   /* (two riders as near as each other to an enemy man, within this: both his) */
+#define RIDE_BEHIND 3.0f   /* one of his own closer than this before him: he waits behind him */
+#define RIDE_INSIDE_R 1.6f /* a man with this many of his own within this reach stands inside their ranks: */
+#define RIDE_INSIDE_N 7    /* in ranks a pace apart he has 8, on an edge 5, at a corner 3 */
+
+/* is (px, py) within reach of the ground any enemy group stands on? (a cheap test first: the
+ * search for the nearest enemy man looks at every cell within reach) */
+static int near_enemy_box(Crowd *c, int side, float px, float py, float reach) {
+	for (int h = 0; h < c->ng; h++) {
+		Group *H = &c->gs[h];
+		if (!H->used || H->n == 0 || H->side == side) continue;
+		if (px > H->bx0 - reach && px < H->bx1 + reach && py > H->by0 - reach && py < H->by1 + reach) return 1;
+	}
+	return 0;
+}
+
+
+/* the nearest point of the ground an enemy group stands on, within reach of (px, py): riders in
+ * a fight further than RIDE_IN_REACH from every enemy man ride for it, round their own men, to
+ * find one free to strike (3.4a: "those who can't reach flow on round the sides") */
+#define RIDE_FAR 150.0f
+static int nearest_enemy_ground(Crowd *c, int side, int tgt, float px, float py, float reach, float *qx, float *qy) {
+	float best = reach * reach; int found = 0;
+	for (int h = 0; h < c->ng; h++) {
+		Group *H = &c->gs[h];
+		if (!H->used || H->n == 0 || H->side == side || (tgt >= 0 && h != tgt)) continue;
+		float x = px < H->bx0 ? H->bx0 : (px > H->bx1 ? H->bx1 : px);
+		float y = py < H->by0 ? H->by0 : (py > H->by1 ? H->by1 : py);
+		float d2 = (x - px) * (x - px) + (y - py) * (y - py);
+		if (d2 < best) { best = d2; *qx = x; *qy = y; found = 1; }
+	}
+	return found;
+}
 /* is a man of his own side (not himself, g/i) standing within r of (px, py), and nearer the
  * enemy man at (fx, fy) than he is by more than ahead? (one before him, in his way) */
 static int friend_near(Crowd *c, int side, int g, int i, float px, float py, float r, float fx, float fy, float my_d, float ahead) {
@@ -334,8 +409,112 @@ static int friend_near(Crowd *c, int side, int g, int i, float px, float py, flo
 	return 0;
 }
 
+
+/* How near the nearest enemy stands to each man (within RIDE_TAKEN, middles), and which stand
+ * inside their own ranks, from where all stood at the start of the step; each man's mark written by his own helper. Only needed while
+ * riders fight (their flowing round to a free enemy, 3.4a). */
+static void taken_task(void *p, int t) {
+	Crowd *c = (Crowd *)p;
+	int k1 = (t + 1) * COPY_CHUNK; if (k1 > c->total) k1 = c->total;
+	float inv = 1.0f / c->cell; int mask = c->hcap - 1;
+	for (int k = t * COPY_CHUNK; k < k1; k++) {
+		float px = c->X[k], py = c->Y[k]; int side = c->S[k], own = 0; float near2 = RIDE_TAKEN * RIDE_TAKEN;
+		int cx = (int)floorf(px * inv), cy = (int)floorf(py * inv);
+		for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+			uint32_t h = cell_hash(cx + dx, cy + dy, mask);
+			for (int q = c->cell_start[h]; q < c->cell_start[h + 1]; q++) {
+				int j = c->cell_items[q];
+				float ex = c->X[j] - px, ey = c->Y[j] - py, e2 = ex * ex + ey * ey;
+				if (c->S[j] != side) { if (e2 < near2) near2 = e2; }
+				else if (j != k && e2 < RIDE_INSIDE_R * RIDE_INSIDE_R) own++;
+			}
+		}
+		/* 2: inside his own ranks, out of reach; and how near the nearest enemy is */
+		c->TK[k] = (uint8_t)(own >= RIDE_INSIDE_N ? 2 : 0);
+		c->TKD[k] = near2 < RIDE_TAKEN * RIDE_TAKEN ? sqrtf(near2) : 1e9f;
+	}
+}
+static void build_free(Crowd *c);
+static void mark_taken(Crowd *c) {
+	int any = 0;
+	for (int g = 0; g < c->ng; g++) if (c->gs[g].used && c->gs[g].kind == 2 && c->gs[g].press != 0.0f) any = 1;
+	if (any && c->total > 0) { par_for((c->total + COPY_CHUNK - 1) / COPY_CHUNK, taken_task, c); build_free(c); }
+}
+/* The men a rider can reach (TK 0: on the outside of their ranks), in a grid of
+ * their own with cells FREE_CELL wide, so a rider looking for one within RIDE_IN_REACH looks at a
+ * few big cells, not every small one (for speed: the same men are found). Built once a step,
+ * in the order of the flat list. */
+#define FREE_CELL 8.0f
+static int *free_start = NULL, *free_items = NULL; static int free_cap = 0, free_n = 0, free_hcap = 0;
+static void build_free(Crowd *c) {
+	free_n = 0;
+	for (int k = 0; k < c->total; k++) if (!c->TK[k]) free_n++;
+	int need = 256; while (need < free_n) need *= 2;
+	if (need != free_hcap) { free_start = realloc(free_start, (need + 1) * sizeof(int)); free_hcap = need; }
+	if (free_cap < free_n + 1) { free_cap = free_n + 1; free_items = realloc(free_items, free_cap * sizeof(int)); }
+	static int *fill = NULL; static int fill_cap = 0;
+	if (fill_cap < free_hcap) { fill = realloc(fill, free_hcap * sizeof(int)); fill_cap = free_hcap; }
+	int mask = free_hcap - 1; float inv = 1.0f / FREE_CELL;
+	memset(free_start, 0, (free_hcap + 1) * sizeof(int));
+	for (int k = 0; k < c->total; k++) if (!c->TK[k]) free_start[cell_hash((int)floorf(c->X[k] * inv), (int)floorf(c->Y[k] * inv), mask) + 1]++;
+	for (int h = 0; h < free_hcap; h++) free_start[h + 1] += free_start[h];
+	memcpy(fill, free_start, free_hcap * sizeof(int));
+	for (int k = 0; k < c->total; k++) if (!c->TK[k]) free_items[fill[cell_hash((int)floorf(c->X[k] * inv), (int)floorf(c->Y[k] * inv), mask)]++] = k;
+}
+
+/* the enemy men within r of (px, py), at most max of them (the hash's own order: the same each
+ * time); their indices into nb, how many back */
+#define RIDE_NEAR_R 2.2f
+#define RIDE_NEAR_MAX 24
+static int enemies_near(Crowd *c, int side, float px, float py, float r, int *nb, int max) {
+	float inv = 1.0f / c->cell; int mask = c->hcap - 1, n = 0;
+	int x0 = (int)floorf((px - r) * inv), x1 = (int)floorf((px + r) * inv), y0 = (int)floorf((py - r) * inv), y1 = (int)floorf((py + r) * inv);
+	for (int cy = y0; cy <= y1; cy++) for (int cx = x0; cx <= x1; cx++) {
+		uint32_t h = cell_hash(cx, cy, mask);
+		for (int q = c->cell_start[h]; q < c->cell_start[h + 1]; q++) {
+			int k = c->cell_items[q];
+			if (c->S[k] == side || c->CX[k] != cx || c->CY[k] != cy) continue;
+			float ex = c->X[k] - px, ey = c->Y[k] - py;
+			if (ex * ex + ey * ey < r * r && n < max) nb[n++] = k;
+		}
+	}
+	return n;
+}
+
+/* the nearest enemy man within reach of (px, py) free to strike: nobody stands within RIDE_TAKEN
+ * of him, or he (at px, py) is the nearest who does, so each enemy man is the one rider's nearest
+ * him and the others look further (riders flow round to an enemy free to strike, 3.4a; play,
+ * 9 Dec: counting a man taken by whoever was near, riders side by side left each other gaps).
+ * If none within reach is free, the nearest (the body rules keep him behind whoever is there).
+ * Returns his index + 1, or 0. */
+static int nearest_free_foe(Crowd *c, int side, float px, float py, float reach, float *qx, float *qy) {
+	float inv = 1.0f / FREE_CELL;
+	int cx = (int)floorf(px * inv), cy = (int)floorf(py * inv), mask = free_hcap - 1;
+	int rings = (int)ceilf(reach * inv);
+	float best = reach * reach; int found = 0;
+	for (int r = 0; r <= rings; r++) {
+		float ring_d = (r - 1) * FREE_CELL;
+		if (found && ring_d > 0 && ring_d * ring_d > best) break;
+		for (int dy = -r; dy <= r; dy++) for (int dx = -r; dx <= r; dx++) {
+			if (dx != -r && dx != r && dy != -r && dy != r) continue;
+			uint32_t h = cell_hash(cx + dx, cy + dy, mask);
+			for (int q = free_start[h]; q < free_start[h + 1]; q++) {
+				int k = free_items[q];
+				if (c->S[k] == side) continue;
+				float ddx = c->X[k] - px, ddy = c->Y[k] - py, d2 = ddx * ddx + ddy * ddy;
+				if (d2 < best && (c->TKD[k] > RIDE_TAKEN || d2 <= (c->TKD[k] + RIDE_TIE) * (c->TKD[k] + RIDE_TIE))) { best = d2; *qx = c->X[k]; *qy = c->Y[k]; found = k + 1; }
+			}
+		}
+	}
+	if (found) return found;
+	return nearest_foe(c, side, -1, px, py, reach, qx, qy);
+}
+
 /* is a man of his own side standing just before (px, py), the way (hx, hy) faces: along it
  * more than a few cm and less than ahead, and less than a man's width to either side? */
+/* the least room friends keep between their bodies unless something presses them together (3.4d) */
+#define FRIEND_GAP 0.06f
+
 static int friend_ahead(Crowd *c, int side, int g, int i, float px, float py, float hx, float hy, float ahead) {
 	float inv = 1.0f / c->cell;
 	int cx = (int)floorf(px * inv), cy = (int)floorf(py * inv), mask = c->hcap - 1;
@@ -458,6 +637,7 @@ static void targets_task(void *p, int t) {
 					G->f[i] = G->aa + G->lf[i];
 				} else { G->x[i] = G->ax; G->y[i] = G->ay; G->f[i] = G->aa; }
 				G->fresh[i] = 0;
+				G->ox[i] = G->x[i]; G->oy[i] = G->y[i]; G->vx[i] = G->vy[i] = 0.0f;
 			}
 			if (G->mode == M_WORLD && i < G->nw) { tx = G->wx[i]; ty = G->wy[i]; tf = G->wf[i]; }
 			else if (G->mode == M_HOLD || (G->mode != M_WORLD && G->mode != M_FLEE && i >= G->nl)) { tx = G->x[i]; ty = G->y[i]; tf = G->f[i]; }
@@ -473,8 +653,8 @@ static void targets_task(void *p, int t) {
 					uint32_t h = cell_hash(cx + dx, cy + dy, mask);
 					for (int q = c->cell_start[h]; q < c->cell_start[h + 1]; q++) {
 						int k = c->cell_items[q];
-						if (c->S[k] == G->side) continue;
 						float ddx = px - c->X[k], ddy = py - c->Y[k], d2 = ddx * ddx + ddy * ddy;
+						if (c->S[k] == G->side) continue;   /* (friends: the body rules keep him clear of them, 3.4c) */
 						if (d2 > 0.0001f && d2 < 36.0f) { ax += ddx / d2; ay += ddy / d2; }
 					}
 				}
@@ -507,7 +687,8 @@ static void targets_task(void *p, int t) {
 					int up = 0;
 					int edge_man = loose || G->kind == 2 || i < G->files || (i >= G->n - G->files && i < G->nl && fabsf(G->lf[i]) > 1.5708f);   /* riders have no ranks (3.4a): any who can, rides up */
 					if (loose && friend_ahead(c, G->side, g, i, G->x[i], G->y[i], gx, gy, FLOW_FILE)) edge_man = 0;   /* one of his own before him */
-					int kf = edge_man ? nearest_foe(c, G->side, -1, tx, ty, G->kind == 2 ? 6.0f : 3.5f, &qx, &qy) : 0;
+					int kf = 0;
+					if (edge_man) kf = nearest_foe(c, G->side, -1, tx, ty, G->kind == 2 ? 6.0f : 3.5f, &qx, &qy);   /* riders too: first one just before his place, as foot (3.4a) */
 					if (kf) {
 						float dx = qx - tx, dy = qy - ty, d = sqrtf(dx * dx + dy * dy);
 						if (d > 1e-4f && (dx * hx + dy * hy) > 0.34f * d) {   /* within 70 degrees of his front */
@@ -542,6 +723,59 @@ static void targets_task(void *p, int t) {
 							}
 						}
 					}
+					/* (one of his own just before his place, up -1, or just before him: he stays behind him,
+					 * as before; play, 9 Dec: riders of the ranks behind, riding round, were struck on the
+					 * side by the enemy's other men and broke) */
+					if (G->kind == 2 && up == 0 && !friend_ahead(c, G->side, g, i, G->x[i], G->y[i], hx, hy, RIDE_BEHIND)) {
+							/* riders (3.4a: "they surge round an enemy, each rider riding in until he
+							 * touches an enemy man; those who can't reach flow on round the sides"): one with
+							 * nobody just before his place goes for the nearest
+							 * enemy man free to strike near him, whichever way he stands, until their bodies just touch. Where his own men are in
+							 * the way the body rules keep him out of them and he goes round (3.4c).
+							 * (Found in play, 9 Dec: going only for an enemy within a few paces of his
+							 * place and before its front, riders on a group's side or rear stood off it.) */
+							float ox = G->x[i], oy = G->y[i];
+							if (near_enemy_box(c, G->side, ox, oy, RIDE_IN_REACH) && (kf = nearest_free_foe(c, G->side, ox, oy, RIDE_IN_REACH, &qx, &qy))) {
+								float dx = qx - ox, dy = qy - oy, d = sqrtf(dx * dx + dy * dy);
+								if (d > 1e-4f) {
+									float gap = 0.02f - 0.02f * beat;
+									float lo = 0.0f, hi = 1.0f;
+									/* he turns his horse to him only if he is off to the side: one already before him
+									 * (within RIDE_KEEP_FACE of the way he faces) he rides at as he faces, so the
+									 * enemy men beside that one meet his front, not his side (play, 9 Dec: riders
+									 * turning to face one man in a line were struck on the side by the next) */
+									float fx = cosf(G->f[i]), fy = sinf(G->f[i]), face = G->f[i];
+									if (dx * fx + dy * fy < RIDE_KEEP_FACE * d) { fx = dx / d; fy = dy / d; face = atan2f(dy, dx); }
+									float ex = G->half * fx, ey = G->half * fy;
+									/* how far he can ride before his body meets that man or any beside him (he stops where he
+									 * first touches the enemy, not in the gaps between their men; play, 9 Dec) */
+									int nb[RIDE_NEAR_MAX]; int nn = enemies_near(c, G->side, qx, qy, RIDE_NEAR_R, nb, RIDE_NEAR_MAX);
+									for (int it = 0; it < 12; it++) {
+										float m = (lo + hi) * 0.5f, px = ox + dx * m, py = oy + dy * m;
+										int hit = 0;
+										for (int z = 0; z < nn && !hit; z++) {
+											int kk = nb[z]; float rr = G->rad + c->RA[kk] + gap;
+											float p1x, p1y, p2x, p2y;
+											seg_closest(px - ex, py - ey, px + ex, py + ey,
+												c->X[kk] - c->HX[kk], c->Y[kk] - c->HY[kk], c->X[kk] + c->HX[kk], c->Y[kk] + c->HY[kk], &p1x, &p1y, &p2x, &p2y);
+											float sx = p2x - p1x, sy = p2y - p1y;
+											if (sx * sx + sy * sy <= rr * rr) hit = 1;
+										}
+										if (hit) hi = m; else lo = m;
+									}
+									float sx = ox + dx * lo, sy = oy + dy * lo;
+									tx = ox + (sx - ox) * 0.5f; ty = oy + (sy - oy) * 0.5f;
+									tf = face;
+									up = 1;
+								}
+							} else if (G->tgt >= 0 && !near_enemy_box(c, G->side, tx, ty, RIDE_IN_REACH) && nearest_enemy_ground(c, G->side, G->tgt, ox, oy, RIDE_FAR, &qx, &qy)) {
+								/* none near him, and none near his place in the line either (he would wait there out of the
+								 * fight): he rides round for the enemy he fights. A rider whose place is near the enemy
+								 * takes his place first, and rides in from there (play, 9 Dec: riders coming up from a
+								 * column went straight at the enemy and piled into one heap) */
+								float dx = qx - ox, dy = qy - oy;
+								if (dx * dx + dy * dy > 1e-4f) { tx = qx; ty = qy; tf = atan2f(dy, dx); up = 1; }
+							}					}
 					if (up == 0 && G->flow && G->kind == 0) {
 						/* engaged foot (3.4b): open ground before him, he walks into it; in the
 						 * ranks only toward an enemy well before his place (closing two lines is
@@ -600,26 +834,321 @@ static void targets(Crowd *c, float dt) {
 	par_for(J.ntask, targets_task, &J);
 }
 
+/* Seeing a bump coming (Game Design 3.4c, the body rules): a man steers round a friend he would
+ * walk into within the next few seconds, judged by the time until they'd meet, not the distance
+ * (Karamouzas, Skinner and Guy 2014: E = k / tau^2 * exp(-tau / T0); the push on him is minus
+ * its gradient in his velocity). Each body as circles: a man one, a horse three along its length.
+ * Read from where everyone stood and how fast they went at the start of the step, so the order
+ * of the men doesn't matter. Enemies are left out: stepping up to them is a wish of its own. */
+#define TTC_K 1.5f       /* the law's strength (m^2/s^2; the paper's fit) */
+#define TTC_T0 3.0f      /* beyond about 3 s ahead people pay no heed (the paper) */
+#define TTC_LOOK 3.0f    /* seconds ahead a man looks for friends */
+#define TTC_FMAX 6.0f    /* the most it can change his speed, m/s each second */
+#define TTC_RINGS 2      /* cells each way a man looks for friends */
+#define TTC_MOVING 0.3f  /* only a man going faster than this (m/s) looks ahead; leaning and drifting men don't need to */
+/* Each man near another, packed by cell in the order the hash lists them, so a man looking
+ * round reads his neighbours from memory in a row (for speed only: the same numbers as the flat
+ * lists). px, py: where each means to step; brought up to date after each part of the move. */
+typedef struct { float x, y, vx, vy, hx, hy, ra, px, py; int k, s; } Near;
+static Near *NB; static int nb_cap;
+static void near_build_task(void *p, int t) {
+	Crowd *c = (Crowd *)p;
+	int q1 = (t + 1) * COPY_CHUNK; if (q1 > c->total) q1 = c->total;
+	for (int q = t * COPY_CHUNK; q < q1; q++) {
+		int k = c->cell_items[q]; Near *n = &NB[q];
+		n->x = c->X[k]; n->y = c->Y[k]; n->vx = c->VX[k]; n->vy = c->VY[k];
+		n->hx = c->HX[k]; n->hy = c->HY[k]; n->ra = c->RA[k]; n->px = n->x; n->py = n->y;
+		n->k = k; n->s = c->S[k];
+	}
+}
+static void near_build(Crowd *c) {
+	if (nb_cap < c->total + 1) { nb_cap = c->total + 1; NB = realloc(NB, (size_t)nb_cap * sizeof(Near)); }
+	par_for((c->total + COPY_CHUNK - 1) / COPY_CHUNK, near_build_task, c);
+}
+static void near_steps_task(void *p, int t) {
+	Crowd *c = (Crowd *)p;
+	int q1 = (t + 1) * COPY_CHUNK; if (q1 > c->total) q1 = c->total;
+	for (int q = t * COPY_CHUNK; q < q1; q++) { Near *n = &NB[q]; n->px = c->PX[n->k]; n->py = c->PY[n->k]; }
+}
+static void near_steps(Crowd *c) { par_for((c->total + COPY_CHUNK - 1) / COPY_CHUNK, near_steps_task, c); }
+
+/* a man of a group with friends of another near, himself within their reach (move) */
+static int man_crowded(Crowd *c, Group *G, float x, float y) {
+	if (G->crowded > 8) return 1;
+	for (int j = 0; j < G->crowded; j++) {
+		Group *H = &c->gs[G->nbr[j]];
+		float m = TTC_RINGS * c->cell + G->half + G->rad + H->half + H->rad;
+		if (x > H->bx0 - m && x < H->bx1 + m && y > H->by0 - m && y < H->by1 + m) return 1;
+	}
+	return 0;
+}
+static void avoid(Crowd *c, Group *G, int self, float px, float py, float f, float dt, float *vx, float *vy) {
+	float sp = sqrtf(*vx * *vx + *vy * *vy);
+	float reach = 2.0f * (G->rad + G->half) + sp * TTC_LOOK;
+	if (reach > 8.0f) reach = 8.0f;
+	float inv = 1.0f / c->cell;
+	int mask = c->hcap - 1;
+	float lr = reach > TTC_RINGS * c->cell ? TTC_RINGS * c->cell : reach;   /* (for speed) */
+	int x0 = (int)floorf((px - lr) * inv), x1 = (int)floorf((px + lr) * inv);
+	int y0 = (int)floorf((py - lr) * inv), y1 = (int)floorf((py + lr) * inv);
+	float hx = cosf(f) * G->half, hy = sinf(f) * G->half;
+	int np = G->half > 0.3f ? 3 : 1;
+	float fx = 0.0f, fy = 0.0f;
+	for (int yy = y0; yy <= y1; yy++) for (int xx = x0; xx <= x1; xx++) {
+		uint32_t h = cell_hash(xx, yy, mask);
+		for (int q = c->cell_start[h]; q < c->cell_start[h + 1]; q++) {
+			const Near *n = &NB[q];
+			if (n->s != G->side || n->k == self) continue;
+			float rvx = *vx - n->vx, rvy = *vy - n->vy;
+			float a = rvx * rvx + rvy * rvy;
+			if (a < 0.01f) continue;   /* within 0.1 m/s of his way and pace: a bump that slow the bodies rule takes */
+			float ex = px - n->x, ey = py - n->y;
+			if (ex * ex + ey * ey > lr * lr) continue;
+			float hk = fabsf(n->hx) + fabsf(n->hy);
+			{
+				/* (their middles never come within both bodies' reach in the time he looks ahead: no bump) */
+				float rmax = G->rad + G->half + n->ra + hk;
+				float t = -(ex * rvx + ey * rvy) / a;
+				if (t < 0.0f) t = 0.0f; else if (t > TTC_LOOK) t = TTC_LOOK;
+				float cx = ex + rvx * t, cy = ey + rvy * t;
+				if (cx * cx + cy * cy > rmax * rmax) continue;
+			}
+			int nq = hk > 0.3f ? 3 : 1;
+			/* the pair of points (his and the friend's) that would meet first */
+			float best = 1e9f, bnx = 0.0f, bny = 0.0f, bnv = 0.0f;
+			for (int s = 0; s < np; s++) for (int u = 0; u < nq; u++) {
+				float os = np == 3 ? (float)(s - 1) : 0.0f, ou = nq == 3 ? (float)(u - 1) : 0.0f;
+				float wx = ex + hx * os - n->hx * ou, wy = ey + hy * os - n->hy * ou;
+				float r = G->rad + n->ra + (np == 1 ? G->half : 0.0f) + (nq == 1 ? hk : 0.0f);
+				float b = wx * rvx + wy * rvy;
+				if (b >= 0.0f) continue;   /* drawing apart */
+				float cc = wx * wx + wy * wy - r * r;
+				if (cc <= 0.0f) continue;  /* already touching: the bodies rule takes over */
+				float disc = b * b - a * cc;
+				if (disc <= 0.0f) continue;   /* they'd pass clear */
+				float tau = (-b - sqrtf(disc)) / a;
+				if (tau <= 0.0f || tau > TTC_LOOK || tau >= best) continue;
+				float nx = wx + rvx * tau, ny = wy + rvy * tau;   /* from him to... the way he must give, at the meeting */
+				best = tau; bnx = nx; bny = ny; bnv = nx * rvx + ny * rvy;
+			}
+			if (best > TTC_LOOK || bnv >= -1e-5f) continue;
+			/* F = -dE/dv = k e^(-tau/T0) (2/tau + 1/T0) / (tau (-n.v)) n */
+			float m = TTC_K * expf(-best / TTC_T0) * (2.0f / best + 1.0f / TTC_T0) / (best * -bnv);
+			fx += bnx * m; fy += bny * m;
+		}
+	}
+	float fl = sqrtf(fx * fx + fy * fy);
+	if (fl > TTC_FMAX) { fx *= TTC_FMAX / fl; fy *= TTC_FMAX / fl; }
+	*vx += fx * dt; *vy += fy * dt;
+}
+
+/* The bodies rule for his own step (3.4c): his own step never takes his body closer than
+ * FRIEND_GAP to a friend's (where they stood at the start of the step), or closer than he
+ * already was; he stops short or slides along. Only shoves from others close him up further. */
+static float own_step_clear(Crowd *c, Group *G, int self, float of, float ox, float oy, float f, float fr0, float fr1, float *px, float *py) {
+	float inv = 1.0f / c->cell;
+	int mask = c->hcap - 1;
+	float hx = cosf(f) * G->half, hy = sinf(f) * G->half;
+	float hox = cosf(of) * G->half, hoy = sinf(of) * G->half;   /* (his body as it stood: how close he already was) */
+	for (int it = 0; it < 3; it++) {   /* (twice moved, the third time only measured: how far he is still in, 0 none) */
+		int cx = (int)floorf(*px * inv), cy = (int)floorf(*py * inv);
+		float mx = 0.0f, my = 0.0f, worst = 0.0f;
+		for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+			uint32_t h = cell_hash(cx + dx, cy + dy, mask);
+			for (int q = c->cell_start[h]; q < c->cell_start[h + 1]; q++) {
+				const Near *n = &NB[q];
+				if (n->s != G->side || n->k == self) continue;
+				{
+					/* (far off, both where he stood and where he means to step: no need to look closer) */
+					float lim = G->half + G->rad + fabsf(n->hx) + fabsf(n->hy) + n->ra + FRIEND_GAP;
+					float ax = n->x + (n->px - n->x) * fr0 - *px, ay = n->y + (n->py - n->y) * fr0 - *py, bx = n->x + (n->px - n->x) * fr1 - *px, by = n->y + (n->py - n->y) * fr1 - *py;
+					if (ax * ax + ay * ay > lim * lim && bx * bx + by * by > lim * lim) continue;
+				}
+				float need = G->rad + n->ra + FRIEND_GAP;
+				/* the friend where he stood, and where he means to step: the nearer counts */
+				float nx = 0.0f, ny = 0.0f, d = 1e9f;
+				for (int w = 0; w < 2; w++) {
+					float fr = w ? fr1 : fr0, kx = n->x + (n->px - n->x) * fr, ky = n->y + (n->py - n->y) * fr;
+					float p1x, p1y, p2x, p2y;
+					seg_closest(*px - hx, *py - hy, *px + hx, *py + hy, kx - n->hx, ky - n->hy, kx + n->hx, ky + n->hy, &p1x, &p1y, &p2x, &p2y);
+					float ux = p1x - p2x, uy = p1y - p2y, du = sqrtf(ux * ux + uy * uy);
+					if (du < d) { d = du; nx = ux; ny = uy; }
+				}
+				if (d >= need) continue;
+				float q1x, q1y, q2x, q2y;
+				seg_closest(ox - hox, oy - hoy, ox + hox, oy + hoy, n->x - n->hx, n->y - n->hy, n->x + n->hx, n->y + n->hy, &q1x, &q1y, &q2x, &q2y);
+				float d0 = sqrtf((q1x - q2x) * (q1x - q2x) + (q1y - q2y) * (q1y - q2y));
+				float want = need < d0 ? need : d0;   /* (already closer, shoved there: no closer by his own step) */
+				if (d >= want - 1e-5f) continue;
+				if (want - d > worst) {
+					/* (counted only where his own step does it: no closer than his body as it stood is
+					 * to the friend at that moment; a friend stepping into him is the friend's to stop) */
+					float fr = fr1, kx = n->x + (n->px - n->x) * fr, ky = n->y + (n->py - n->y) * fr;
+					float r1x, r1y, r2x, r2y;
+					seg_closest(ox - hox, oy - hoy, ox + hox, oy + hoy, kx - n->hx, ky - n->hy, kx + n->hx, ky + n->hy, &r1x, &r1y, &r2x, &r2y);
+					float ds = sqrtf((r1x - r2x) * (r1x - r2x) + (r1y - r2y) * (r1y - r2y));
+					if (d < ds - 1e-4f) worst = want - d;
+				}
+				if (d < 1e-5f) { nx = ox - *px; ny = oy - *py; d = sqrtf(nx * nx + ny * ny); if (d < 1e-5f) continue; nx /= d; ny /= d; d = 0.0f; }
+				else { nx /= d; ny /= d; }
+				mx += nx * (want - d); my += ny * (want - d);
+			}
+		}
+		if (mx == 0.0f && my == 0.0f) return 0.0f;
+		if (it == 2) return worst;
+		*px += mx; *py += my;
+	}
+	return 0.0f;
+}
+
+/* The bodies rule along his whole step, not only where it ends: a horse at the gallop goes
+ * further in one step than he is wide, and would pass through a friend between the two ends
+ * (game physics calls this checking continuously). The step is cut into pieces no longer than
+ * OWN_PIECE, counting his own way, the sweep of his turn and the most any friend goes, and each
+ * piece is checked against where the friends are at that moment of the step. */
+#define OWN_PIECE 0.25f
+#define OWN_PIECES_MAX 8
+static float own_most;   /* this step: the furthest any man means to go (move) */
+static void own_step_path(Crowd *c, Group *G, int self, float of, float ox, float oy, float *pf, float *px, float *py) {
+	float dx = *px - ox, dy = *py - oy, da = wrap_pi(*pf - of);
+	/* (the fastest friend who can be near him: of his own group, or of a group beside it) */
+	float fm = G->most;
+	if (G->crowded > 8) fm = own_most;
+	else for (int j = 0; j < G->crowded; j++) if (c->gs[G->nbr[j]].most > fm) fm = c->gs[G->nbr[j]].most;
+	float way = sqrtf(dx * dx + dy * dy) + fabsf(da) * G->half + fm;
+	int ns = (int)ceilf(way / OWN_PIECE);
+	if (ns < 1) ns = 1; else if (ns > OWN_PIECES_MAX) ns = OWN_PIECES_MAX;
+	float cx = ox, cy = oy, cf = of;
+	int turning = da != 0.0f;
+	for (int s = 1; s <= ns; s++) {
+		float fr = (float)s / (float)ns, f0 = (float)(s - 1) / (float)ns;
+		float nx = cx + dx / (float)ns, ny = cy + dy / (float)ns;
+		float tf = turning ? of + da * fr : cf;
+		float v = own_step_clear(c, G, self, of, ox, oy, tf, f0, fr, &nx, &ny);
+		if (G->kind == 2 && v > 0.01f && turning) {
+			/* no room to swing his length round here: he stops turning, and goes on as he faces */
+			float ax = cx + dx / (float)ns, ay = cy + dy / (float)ns;
+			float v2 = own_step_clear(c, G, self, of, ox, oy, cf, f0, fr, &ax, &ay);
+			if (v2 < v) { nx = ax; ny = ay; tf = cf; turning = 0; v = v2; }
+		}
+		if (G->kind == 2 && v > 0.01f) break;   /* no clear place for this piece: a rider stops short where he is (foot, in ranks a hand apart, press on and the shoving sorts them: they never sat inside each other) */
+		cx = nx; cy = ny; cf = tf;
+	}
+	*px = cx; *py = cy; *pf = cf;
+}
+
+#define ASTRAY 0.5f        /* a man this far from his place may walk into a friend */
+#define ASTRAY_TURN 0.2f   /* a horse turning this far (radians) sweeps its length round */
+/* Each man's step, in three parts (the body rules, 3.4c): 0. his step as he wants it, steered
+ * round friends he would walk into; 1. and 2. the bodies rule for his own step (own_step_clear),
+ * no closer to a friend than FRIEND_GAP, judged against where each friend stood and where he
+ * means to step, so two can't step into the same room; twice, the second time against where the
+ * others ended the first (a man sliding aside to make room can slide toward a third). Each part
+ * reads only the part before and writes only the man's own, so the men are shared out among the
+ * helpers and the order doesn't matter. (QX, QY, QA: scratch here; the squeeze sums start after.) */
+typedef struct { Crowd *c; float dt; int phase, ntask, cap; int *tg, *ti, *tk; } MoveJob;
+static void move_task(void *p, int t) {
+	MoveJob *J = (MoveJob *)p;
+	Crowd *c = J->c; float dt = J->dt;
+	int g = J->tg[t]; Group *G = &c->gs[g];
+	int i1 = J->ti[t] + TARGET_CHUNK; if (i1 > G->n) i1 = G->n;
+	int rider = G->kind == 2;
+	float cap = (G->speed + G->catchup) * dt;
+	float turn = (rider ? 1.6f : 4.0f) * dt;
+	for (int i = J->ti[t], k = J->tk[t]; i < i1; i++, k++) {
+		if (J->phase == 0) {
+			float dx = G->tx[i] - G->x[i], dy = G->ty[i] - G->y[i], d = sqrtf(dx * dx + dy * dy);
+			if (d > cap && d > 1e-6f) { dx *= cap / d; dy *= cap / d; }
+			/* seeing a bump coming: a man off his place or seeking his own way, or whose group has friends of
+			 * another near; a man at his place in a group alone is kept apart by its spacing (as in collide) */
+			int look = rider || man_crowded(c, G, G->x[i], G->y[i]) || G->mode == M_SURGE || G->mode == M_FLEE || G->loose || G->flow || d > G->speed * dt + ASTRAY;   /* (his place moves on with his group: off it is beyond that) */
+
+			if (look && dx * dx + dy * dy > (TTC_MOVING * dt) * (TTC_MOVING * dt)) {
+				float vx = dx / dt, vy = dy / dt;
+				avoid(c, G, k, G->x[i], G->y[i], G->f[i], dt, &vx, &vy);
+				dx = vx * dt; dy = vy * dt;
+				float l = sqrtf(dx * dx + dy * dy);
+				if (l > cap && l > 1e-6f) { dx *= cap / l; dy *= cap / l; }
+			}
+			c->PX[k] = G->x[i] + dx; c->PY[k] = G->y[i] + dy;
+			continue;
+		}
+		float d = sqrtf((G->tx[i] - G->x[i]) * (G->tx[i] - G->x[i]) + (G->ty[i] - G->y[i]) * (G->ty[i] - G->y[i]));
+		float want = G->tf[i];
+		float nx = c->PX[k], ny = c->PY[k];
+		float dx = nx - G->x[i], dy = ny - G->y[i];
+		/* a rider faces the way his horse goes; a man on foot keeps facing the enemy (4.5),
+		 * unless he runs */
+		float moved = sqrtf(dx * dx + dy * dy);
+		if ((rider && d > 1.5f) || (G->mode == M_FLEE && moved > 0.25f * dt)) want = atan2f(dy, dx);   /* riding somewhere, not jostled near his place */
+		float da0 = wrap_pi(want - G->f[i]), da = da0;
+		if (da > turn) da = turn; else if (da < -turn) da = -turn;
+		float nf = wrap_pi(G->f[i] + da);
+		/* his own step and his own turn both (a horse swinging round sweeps its length) */
+		/* (only where his body can meet a friend, as in collide: off his place, a horse swinging round,
+		 * seeking his own way, or friends of another group near; a man at his place in a group alone is
+		 * kept apart by its spacing) */
+		int near = rider || man_crowded(c, G, G->x[i], G->y[i]) || G->mode == M_SURGE || G->mode == M_FLEE || G->loose || G->flow || d > G->speed * dt + ASTRAY || (rider && fabsf(da0) > ASTRAY_TURN);
+
+		if (near && (dx != 0.0f || dy != 0.0f || da != 0.0f)) own_step_path(c, G, k, G->f[i], G->x[i], G->y[i], &nf, &nx, &ny);
+		if (J->phase == 1) { c->QX[k] = nx; c->QY[k] = ny; continue; }
+		/* off his place, or a horse swinging round: he may meet a friend, so his group is checked */
+		c->QA[k] = (d > ASTRAY || (rider && fabsf(da0) > ASTRAY_TURN)) ? 1.0f : 0.0f;
+		G->x[i] = nx; G->y[i] = ny; G->f[i] = nf;
+	}
+}
+static void bounds(Crowd *c);
 static void move(Crowd *c, float dt) {
+	/* which groups have another of their side near (from where they stand now) */
+	bounds(c);
 	for (int g = 0; g < c->ng; g++) {
 		Group *G = &c->gs[g];
 		if (!G->used) continue;
-		int rider = G->kind == 2;
-		float cap = (G->speed + G->catchup) * dt;
-		float turn = (rider ? 1.6f : 4.0f) * dt;
-		for (int i = 0; i < G->n; i++) {
-			float dx = G->tx[i] - G->x[i], dy = G->ty[i] - G->y[i], d = sqrtf(dx * dx + dy * dy);
-			float want = G->tf[i];
-			if (d > cap && d > 1e-6f) { dx *= cap / d; dy *= cap / d; }
-			G->x[i] += dx; G->y[i] += dy;
-			/* a rider faces the way his horse goes; a man on foot keeps facing the enemy (4.5),
-			 * unless he runs */
-			float moved = sqrtf(dx * dx + dy * dy);
-			if ((rider && d > 1.5f) || (G->mode == M_FLEE && moved > 0.25f * dt)) want = atan2f(dy, dx);   /* riding somewhere, not jostled near his place */
-			float da = wrap_pi(want - G->f[i]);
-			if (da > turn) da = turn; else if (da < -turn) da = -turn;
-			G->f[i] = wrap_pi(G->f[i] + da);
+		G->crowded = 0;
+		if (G->n == 0) continue;
+		for (int h = 0; h < c->ng; h++) {
+			Group *H = &c->gs[h];
+			if (h == g || !H->used || H->n == 0 || H->side != G->side) continue;
+			float m = TTC_RINGS * c->cell + G->half + G->rad + H->half + H->rad;
+			if (G->bx0 - m < H->bx1 && H->bx0 - m < G->bx1 && G->by0 - m < H->by1 && H->by0 - m < G->by1) { if (G->crowded < 8) G->nbr[G->crowded] = h; G->crowded++; }
 		}
+	}
+	static MoveJob J;
+	J.c = c; J.dt = dt; J.ntask = 0;
+	int k = 0;
+	for (int g = 0; g < c->ng; g++) {
+		Group *G = &c->gs[g];
+		if (!G->used) continue;
+		for (int i0 = 0; i0 < G->n; i0 += TARGET_CHUNK) {
+			if (J.ntask >= J.cap) {
+				J.cap = J.cap ? J.cap * 2 : 256;
+				J.tg = realloc(J.tg, (size_t)J.cap * sizeof(int)); J.ti = realloc(J.ti, (size_t)J.cap * sizeof(int)); J.tk = realloc(J.tk, (size_t)J.cap * sizeof(int));
+			}
+			J.tg[J.ntask] = g; J.ti[J.ntask] = i0; J.tk[J.ntask] = k + i0; J.ntask++;
+		}
+		k += G->n;
+	}
+	for (J.phase = 0; J.phase < 3; J.phase++) {
+		int64_t tq = prof_now();
+		if (J.phase == 0) near_build(c);
+		par_for(J.ntask, move_task, &J);
+		if (J.phase == 1) { memcpy(c->PX, c->QX, (size_t)k * sizeof(float)); memcpy(c->PY, c->QY, (size_t)k * sizeof(float)); }
+		if (J.phase < 2) {
+			near_steps(c);
+			float m2 = 0.0f;
+			for (int g = 0; g < c->ng; g++) c->gs[g].most = 0.0f;
+			for (int q = 0; q < c->total; q++) { float ux = c->PX[q] - c->X[q], uy = c->PY[q] - c->Y[q], u2 = ux * ux + uy * uy; if (u2 > m2) m2 = u2; Group *H = &c->gs[c->mg[q]]; if (u2 > H->most) H->most = u2; }
+			for (int g = 0; g < c->ng; g++) c->gs[g].most = sqrtf(c->gs[g].most);
+			own_most = sqrtf(m2);   /* (for cutting each step into pieces: own_step_path) */
+		}
+		prof_n[J.phase] += (double)(prof_now() - tq);
+	}
+	k = 0;
+	for (int g = 0; g < c->ng; g++) {
+		Group *G = &c->gs[g];
+		if (!G->used) continue;
+		G->astray = 0;
+		for (int i = 0; i < G->n; i++, k++) if (c->QA[k] != 0.0f) G->astray = 1;
 	}
 }
 
@@ -671,6 +1200,9 @@ static void collide_stripe(void *p, int t) {
 					if (ea == E_FRONT) { uint8_t *h = &B->hit[c->mi[m] * 3 + eb]; if (*h < 255) (*h)++; }
 					if (eb == E_FRONT) { uint8_t *h = &A->hit[c->mi[k] * 3 + ea]; if (*h < 255) (*h)++; }
 				}
+				/* friends keep a little room between them unless something presses them together
+				 * (3.4d: no touching for no reason); every formation leaves them more than this */
+				if (S[k] == S[m]) rr += FRIEND_GAP;
 				if (d >= rr) continue;
 				if (d < 1e-5f) {   /* on top of each other: part them by their order */
 					nx = (float)((k * 7 + m * 13) % 17) - 8.0f; ny = (float)((k * 11 + m * 5) % 19) - 9.0f;
@@ -681,6 +1213,9 @@ static void collide_stripe(void *p, int t) {
 				float wa = W[m] / (W[k] + W[m]), wb = 1.0f - wa;
 				X[k] -= nx * over * wa; Y[k] -= ny * over * wa;
 				X[m] += nx * over * wb; Y[m] += ny * over * wb;
+				/* the shoves, for squeeze (3.4d): each man's own step never comes in here */
+				c->QA[k] += over * wa; c->QX[k] -= nx * over * wa; c->QY[k] -= ny * over * wa;
+				c->QA[m] += over * wb; c->QX[m] += nx * over * wb; c->QY[m] += ny * over * wb;
 			}
 		}
 	}
@@ -760,8 +1295,13 @@ static void list_men(Crowd *c, int only) {
 		c->X = realloc(c->X, cp * sizeof(float)); c->Y = realloc(c->Y, cp * sizeof(float));
 		c->HX = realloc(c->HX, cp * sizeof(float)); c->HY = realloc(c->HY, cp * sizeof(float));
 		c->RA = realloc(c->RA, cp * sizeof(float)); c->W = realloc(c->W, cp * sizeof(float)); c->S = realloc(c->S, cp);
+		c->TK = realloc(c->TK, cp);
+		c->TKD = realloc(c->TKD, cp * sizeof(float));
 		c->CX = realloc(c->CX, cp * sizeof(int)); c->CY = realloc(c->CY, cp * sizeof(int));
 		c->ST = realloc(c->ST, cp * sizeof(int)); c->sorder = realloc(c->sorder, cp * sizeof(int));
+		c->QA = realloc(c->QA, cp * sizeof(float)); c->QX = realloc(c->QX, cp * sizeof(float)); c->QY = realloc(c->QY, cp * sizeof(float));
+		c->VX = realloc(c->VX, cp * sizeof(float)); c->VY = realloc(c->VY, cp * sizeof(float));
+		c->PX = realloc(c->PX, cp * sizeof(float)); c->PY = realloc(c->PY, cp * sizeof(float));
 		c->cap = cp;
 	}
 	int k = 0;
@@ -772,24 +1312,62 @@ static void list_men(Crowd *c, int only) {
 	}
 }
 
+/* (tests only, CROWD_DIAG set: riders of one side sitting more than 10 cm inside each other,
+ * counted at three moments of each step, into prof_n[3..5]) */
+static int diag_on = -1;
+static void diag_count(Crowd *c, int slot) {
+	list_men(c, 0); gather(c); build_hash(c);
+	float inv = 1.0f / c->cell; int mask = c->hcap - 1; double n = 0.0;
+	for (int k = 0; k < c->total; k++) {
+		if (c->gs[c->mg[k]].kind != 2) continue;
+		int cx = (int)floorf(c->X[k] * inv), cy = (int)floorf(c->Y[k] * inv);
+		for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+			uint32_t h = cell_hash(cx + dx, cy + dy, mask);
+			for (int q = c->cell_start[h]; q < c->cell_start[h + 1]; q++) {
+				int j = c->cell_items[q];
+				if (j <= k || c->S[j] != c->S[k] || c->gs[c->mg[j]].kind != 2) continue;
+				float p1x, p1y, p2x, p2y;
+				seg_closest(c->X[k] - c->HX[k], c->Y[k] - c->HY[k], c->X[k] + c->HX[k], c->Y[k] + c->HY[k], c->X[j] - c->HX[j], c->Y[j] - c->HY[j], c->X[j] + c->HX[j], c->Y[j] + c->HY[j], &p1x, &p1y, &p2x, &p2y);
+				float d = sqrtf((p1x - p2x) * (p1x - p2x) + (p1y - p2y) * (p1y - p2y));
+				if (d < c->RA[k] + c->RA[j] - 0.1f) { n += 1.0; if (slot == 5 && (!c->gs[c->mg[k]].active || !c->gs[c->mg[j]].active)) prof_n[6] += 1.0; if (slot == 5 && c->mg[k] == c->mg[j]) prof_n[7] += 1.0; }
+			}
+		}
+	}
+	prof_n[slot] += n;
+}
+
 static void step(Crowd *c, float dt) {
 	int64_t pa = prof_now();
 	int seek = 0;
 	for (int g = 0; g < c->ng; g++) if (c->gs[g].used && (c->gs[g].mode == M_SURGE || c->gs[g].mode == M_FLEE || c->gs[g].press != 0.0f || c->gs[g].flow || c->gs[g].loose)) seek = 1;
+	/* how fast each man went last step, shoves and all (for seeing a bump coming) */
+	for (int g = 0; g < c->ng; g++) {
+		Group *G = &c->gs[g];
+		if (!G->used) continue;
+		for (int i = 0; i < G->n; i++) { G->vx[i] = (G->x[i] - G->ox[i]) / dt; G->vy[i] = (G->y[i] - G->oy[i]) / dt; G->ox[i] = G->x[i]; G->oy[i] = G->y[i]; }
+	}
+	(void)seek;
+	int64_t s1 = prof_now();
 	list_men(c, 0);
-	if (seek) { gather(c); build_hash(c); }   /* (where they stood: for the nearest enemy and running clear) */
+	int64_t s2 = prof_now();
+	gather(c); build_hash(c);   /* (where they stood: for the nearest enemy, running clear and seeing a bump coming) */
+	if (diag_on < 0) diag_on = getenv("CROWD_DIAG") != NULL;
+	if (diag_on) diag_count(c, 3);
 	int64_t p0 = prof_now();
+	mark_taken(c);
 	prof_t[3] += (double)(p0 - pa);
 	targets(c, dt);
 	int64_t p1 = prof_now();
 	move(c, dt);
+	if (diag_on) diag_count(c, 4);
 	bounds(c);
 	/* Only bodies that can touch another are checked: groups whose ground comes within a
 	 * metre of another group's, and men surging, running or riding to new places. A group
-	 * standing or marching alone keeps its men apart by its own spacing. */
+	 * standing or marching alone, every man at his place, keeps its men apart by its own spacing;
+	 * a man off his place, or a horse turning, can walk into a friend, so his group is checked. */
 	for (int g = 0; g < c->ng; g++) {
 		Group *G = &c->gs[g];
-		if (G->used) G->active = G->mode == M_SURGE || G->mode == M_FLEE || G->mode == M_WORLD;
+		if (G->used) G->active = G->mode == M_SURGE || G->mode == M_FLEE || G->mode == M_WORLD || G->astray;
 	}
 	for (int g = 0; g < c->ng; g++) {
 		Group *G = &c->gs[g];
@@ -801,7 +1379,7 @@ static void step(Crowd *c, float dt) {
 			if (G->bx0 - m < H->bx1 && H->bx0 - m < G->bx1 && G->by0 - m < H->by1 && H->by0 - m < G->by1) G->active = H->active = 1;
 		}
 	}
-	for (int g = 0; g < c->ng; g++) { Group *G = &c->gs[g]; if (G->used && G->n > 0) memset(G->hit, 0, (size_t)G->n * 3); }
+	for (int g = 0; g < c->ng; g++) { Group *G = &c->gs[g]; if (G->used && G->n > 0) { memset(G->hit, 0, (size_t)G->n * 3); memset(G->sq, 0, (size_t)G->n * sizeof(float)); } }
 	int64_t pb = prof_now();
 	list_men(c, 1);
 	for (int t = 0; t < c->total * 2; t++) { c->slot_g[t] = -1; c->slot_e[t] = -1; }
@@ -812,6 +1390,7 @@ static void step(Crowd *c, float dt) {
 		int64_t p2 = prof_now();
 		prof_t[4] += (double)(p2 - pb);
 		stripes(c);
+		memset(c->QA, 0, (size_t)c->total * sizeof(float)); memset(c->QX, 0, (size_t)c->total * sizeof(float)); memset(c->QY, 0, (size_t)c->total * sizeof(float));
 		for (int pass = 0; pass < 2; pass++) collide(c, pass == 1);
 		prof_t[1] += (double)(prof_now() - p2);
 		int64_t p3 = prof_now();
@@ -828,6 +1407,7 @@ static void step(Crowd *c, float dt) {
 			if (e >= 0) rec_of(c, foe, c->mg[m])->a[e]++; /* and strikes it on edge e */
 		}
 	}
+	if (diag_on) diag_count(c, 5);
 	prof_t[0] += (double)(p1 - p0);
 	prof_t[5] += (double)(pb - p1);
 	prof_t[2] += (double)(prof_now() - p0);
@@ -898,7 +1478,7 @@ static void m_place(Crowd *c, Args *a, void *r) {
 	Group *G = grp(c, (int)a->i[0]);
 	if (!G || !G->used) return;
 	int n = (int)(a->an / 3); if (n > G->n) n = G->n;
-	for (int i = 0; i < n; i++) { G->x[i] = a->a[i * 3]; G->y[i] = a->a[i * 3 + 1]; G->f[i] = a->a[i * 3 + 2]; G->fresh[i] = 0; }
+	for (int i = 0; i < n; i++) { G->x[i] = a->a[i * 3]; G->y[i] = a->a[i * 3 + 1]; G->f[i] = a->a[i * 3 + 2]; G->fresh[i] = 0; G->ox[i] = G->x[i]; G->oy[i] = G->y[i]; G->vx[i] = G->vy[i] = 0.0f; }
 }
 /* anchors([g, x, y, angle, speed, mode, target, dir_x, dir_y, press, catchup, files] per group) */
 #define ANCHOR_N 14
@@ -1060,6 +1640,14 @@ static void m_bodies(Crowd *c, Args *a, void *r) {
 	float *o = pfa_out(r, (int64_t)n * 3);
 	for (int i = 0; i < n; i++) { o[i * 3] = G->x[i]; o[i * 3 + 1] = G->y[i]; o[i * 3 + 2] = G->f[i]; }
 }
+/* squeeze(g) -> per man, last step: the shoves on him added up, minus how far they moved him (m; 3.4d) */
+static void m_squeeze(Crowd *c, Args *a, void *r) {
+	int g = (int)a->i[0];
+	Group *G = g >= 0 && g < c->ng && c->gs[g].used ? &c->gs[g] : NULL;
+	int n = G ? G->n : 0;
+	float *o = pfa_out(r, (int64_t)n);
+	for (int i = 0; i < n; i++) o[i] = G->sq[i];
+}
 /* contacts() -> [g, foe, his men striking g's front, side, rear, g's men touching him] */
 static void m_contacts(Crowd *c, Args *a, void *r) {
 	float *o = pfa_out(r, (int64_t)c->nrec * 6);
@@ -1076,7 +1664,7 @@ static void m_contacts(Crowd *c, Args *a, void *r) {
 static void m_report(Crowd *c, Args *a, void *r) {
 	int g = (int)a->i[0];
 	Group *G = g >= 0 && g < c->ng && c->gs[g].used ? &c->gs[g] : NULL;
-	float *o = pfa_out(r, 9);
+	float *o = pfa_out(r, 12);
 	memset(o, 0, 9 * sizeof(float));
 	if (!G || G->n == 0) return;
 	float fx = cosf(G->aa), fy = sinf(G->aa), sx = 0, sy = 0, lag = 0; int off = 0;
@@ -1120,13 +1708,65 @@ static void m_clear(Crowd *c, Args *a, void *r) {
 }
 static void m_prof(Crowd *c, Args *a, void *r) {
 	LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-	float *o = pfa_out(r, 8);
+	float *o = pfa_out(r, 14);
 	for (int k = 0; k < 6; k++) { o[k] = (float)(prof_t[k] * 1000.0 / (double)fq.QuadPart); prof_t[k] = 0; }
-	(void)prof_n;
+	for (int k = 0; k < 3; k++) { o[6 + k] = (float)(prof_n[k] * 1000.0 / (double)fq.QuadPart); prof_n[k] = 0; }   /* (6-8: the three parts of move) */
+	for (int k = 3; k < 8; k++) { o[6 + k] = (float)prof_n[k]; prof_n[k] = 0; }   /* (9-13: CROWD_DIAG counts) */
 }
 
-/* column(men, trail [x, y per point], frontage, rank_depth, t, seed) -> [x, y, face] per man:
- * riders in a column along the trail (ride.gd column_men: the same layout, done here for speed) */
+/* Riders on the move flow like water but don't touch each other (Game Design 3.4d: "cavalry
+ * moving like water, doesn't mean they're touching each other"): each drifts only inside his own
+ * gap. A horse is a line COL_HALF each way along its facing with COL_RAD round it (bodies.gd
+ * RIDER_BODY); COL_CLEAR is the least room left between two; COL_TILT the most a horse turns off
+ * the stream's way. */
+#define COL_RAD 0.3f
+#define COL_HALF 0.7f
+#define COL_CLEAR 0.06f
+#define COL_TILT 0.04f
+
+/* Where the rows ride: back along the trail from its newest end, rd apart on the straight. Through
+ * a bend the inner side of the stream is shorter than its middle, so the rows space out there,
+ * just enough that the riders on the inside keep rd between them (3.4d: no touching for no
+ * reason): s >= rd / cos(a/2) + 2 W tan(a/2), a the turn between two rows, W how far their riders
+ * ride out on the inside. sm gets x, y, dx, dy per row; the return is how far back the tail ends. */
+#define COL_TURN_MAX 2.4
+static double col_rows(const float *tr, int tn, double rd, int rows, const double *wl, const double *wr, double *sm) {
+	int i = tn - 1, k = 0;
+	double d0x = 1.0, d0y = 0.0, acc = 0.0, at = 0.0, want = rd * 0.5;   /* acc: how far back trail[i] is */
+	if (tn > 1) {
+		double dx = tr[2] - tr[0], dy = tr[3] - tr[1], l = sqrt(dx * dx + dy * dy);
+		if (l > 0.0) { d0x = dx / l; d0y = dy / l; }
+	}
+	while (k < rows) {
+		double sx, sy, l, ex, ey;   /* the piece of trail from acc back to acc + l, going (sx, sy) */
+		if (i <= 0) { sx = d0x; sy = d0y; l = 1e30; ex = tr[0]; ey = tr[1]; }
+		else {
+			sx = (double)tr[i * 2] - tr[i * 2 - 2]; sy = (double)tr[i * 2 + 1] - tr[i * 2 - 1];
+			l = sqrt(sx * sx + sy * sy);
+			if (l < 0.0001) { i--; continue; }
+			sx /= l; sy /= l; ex = tr[i * 2]; ey = tr[i * 2 + 1];
+		}
+		if (k > 0) {
+			/* the turn from this piece to the row before, and which side is the inside */
+			double px = sm[k * 4 - 2], py = sm[k * 4 - 1];
+			double cr = sx * py - sy * px, dt = sx * px + sy * py;
+			double ang = atan2(fabs(cr), dt); if (ang > COL_TURN_MAX) ang = COL_TURN_MAX;
+			double w = cr > 0.0 ? (wl[k - 1] > wl[k] ? wl[k - 1] : wl[k]) : (wr[k - 1] > wr[k] ? wr[k - 1] : wr[k]);
+			if (w < 0.0) w = 0.0;
+			want = at + rd / cos(ang * 0.5) + 2.0 * w * tan(ang * 0.5);
+		}
+		if (acc + l >= want) {
+			double w = want > acc ? want - acc : 0.0;
+			sm[k * 4] = ex - sx * w; sm[k * 4 + 1] = ey - sy * w; sm[k * 4 + 2] = sx; sm[k * 4 + 3] = sy;
+			at = acc + w; k++;
+		} else { acc += l; i--; }
+	}
+	return at + rd * 0.5;
+}
+
+/* column(men, trail [x, y per point], frontage, rank_depth, t, seed) -> [x, y, face] per man, and
+ * last how far back along the trail the column's tail is: riders in a column along the trail
+ * (ride.gd column_men_gd: the same layout, done here for speed) */
 static void m_column(Crowd *c, Args *a, void *r) {
 	int n = (int)a->i[0];
 	int tn = (int)(a->an / 2);
@@ -1135,53 +1775,44 @@ static void m_column(Crowd *c, Args *a, void *r) {
 	if (n <= 0 || tn <= 0) { pfa_out(r, 0); return; }
 	int files = n < 10 ? n : 10;
 	int rows = (n + files - 1) / files;
-	double *sm = (double *)malloc(sizeof(double) * (size_t)rows * 4);
+	double *sm = (double *)malloc(sizeof(double) * (size_t)rows * 6 + sizeof(double) * (size_t)n * 2);
 	if (!sm) { pfa_out(r, 0); return; }
-	/* samples(trail, rd / 2, rd, rows): back along the trail from its newest end */
-	{
-		int i = tn - 1, k = 0;
-		double acc = 0.0, want = rd * 0.5, d0x = 1.0, d0y = 0.0;
-		if (tn > 1) {
-			double dx = tr[2] - tr[0], dy = tr[3] - tr[1], l = sqrt(dx * dx + dy * dy);
-			if (l > 0.0) { d0x = dx / l; d0y = dy / l; } else { d0x = d0y = 0.0; }
-		}
-		while (k < rows) {
-			if (i <= 0) {
-				sm[k * 4] = tr[0] - d0x * (want - acc); sm[k * 4 + 1] = tr[1] - d0y * (want - acc);
-				sm[k * 4 + 2] = d0x; sm[k * 4 + 3] = d0y;
-				k++; want += rd; continue;
-			}
-			double sx = (double)tr[i * 2] - tr[i * 2 - 2], sy = (double)tr[i * 2 + 1] - tr[i * 2 - 1];
-			double l = sqrt(sx * sx + sy * sy);
-			if (l < 0.0001) { i--; continue; }
-			if (acc + l >= want) {
-				double w = (want - acc) / l;
-				sm[k * 4] = tr[i * 2] + (tr[i * 2 - 2] - tr[i * 2]) * w; sm[k * 4 + 1] = tr[i * 2 + 1] + (tr[i * 2 - 1] - tr[i * 2 + 1]) * w;
-				sm[k * 4 + 2] = sx / l; sm[k * 4 + 3] = sy / l;
-				k++; want += rd;
-			} else { acc += l; i--; }
-		}
-	}
-	float *o = pfa_out(r, (int64_t)n * 3);
+	double *wl = sm + rows * 4, *wr = wl + rows, *lt = wr + rows, *lg = lt + n;
+	for (int k = 0; k < rows; k++) { wl[k] = -1e30; wr[k] = -1e30; }
+	/* each rider's place across and along his row first (it doesn't hang on where the row is) */
 	for (int i = 0; i < n; i++) {
 		int rr = i / files, f = i % files;
-		double dx = sm[rr * 4 + 2], dy = sm[rr * 4 + 3];
-		double sdx = -dy, sdy = dx;
 		double swell = 1.0 + 0.5 * sin(rr * 0.17 + seed) + 0.25 * sin(rr * 0.53 + seed * 2.3);
-		swell = (swell > 0.55 ? swell : 0.55) * (rr < 4 ? 1.25 : 1.0);
+		swell = (swell > 0.77 ? swell : 0.77) * (rr < 4 ? 1.25 : 1.0);
 		double lat = ((f + 0.5) * fr - files * fr * 0.5) * swell * 1.3;
 		double v1 = i * 0.7548777 + seed, v2 = i * 0.5698403 + seed * 0.37, v3 = i * 0.4142136 + seed * 0.71;
 		double h1 = v1 - floor(v1) - 0.5, h2 = v2 - floor(v2) - 0.5, h3 = v3 - floor(v3);
-		lat += h1 * fr * 2.0 + sin(rr * 0.06 - t * 0.35 + seed) * 4.0 + sin(rr * 0.15 - t * 0.6 + seed * 1.7) * 1.5;
-		if (h3 > 0.93) lat += (lat > 0.0 ? 1.0 : (lat < 0.0 ? -1.0 : 0.0)) * fr * (1.0 + (h3 - 0.93) * 40.0);
-		double along = h2 * rd * 1.3;
+		/* the whole stream snakes (shared by a row, so it moves no rider towards his neighbour) */
+		lat += sin(rr * 0.06 - t * 0.35 + seed) * 4.0 + sin(rr * 0.15 - t * 0.6 + seed * 1.7) * 1.5;
+		/* each rider drifts only inside his own gap, half of it each way (3.4d: no touching for no reason) */
+		double gl = fr * swell * 1.3 - 2.0 * COL_RAD - COL_CLEAR - 2.0 * COL_HALF * COL_TILT;
+		double ga = rd - 2.0 * (COL_RAD + COL_HALF) - COL_CLEAR;
+		double al = gl > 0.0 ? gl * 0.5 : 0.0, aa = ga > 0.0 ? ga * 0.5 : 0.0;
 		double ph = i * 2.3999632 + seed;
-		lat += sin(t * (0.25 + 0.2 * (h1 + 0.5)) + ph) * fr * 0.9;
-		along += sin(t * (0.2 + 0.2 * (h2 + 0.5)) + ph * 1.3) * rd * 1.2;
-		o[i * 3] = (float)(sm[rr * 4] + sdx * lat - dx * along);
-		o[i * 3 + 1] = (float)(sm[rr * 4 + 1] + sdy * lat - dy * along);
-		o[i * 3 + 2] = (float)(atan2(dy, dx) + h1 * 0.25);
+		lat += al * (h1 + 0.5 * sin(t * (0.25 + 0.2 * (h1 + 0.5)) + ph));
+		/* a few on the outer files straggle out to the side, where no one rides */
+		if (h3 > 0.93 && (f == 0 || f == files - 1)) lat += (f == 0 ? -1.0 : 1.0) * fr * (1.0 + (h3 - 0.93) * 40.0);
+		lt[i] = lat;
+		lg[i] = aa * (h2 + 0.5 * sin(t * (0.2 + 0.2 * (h2 + 0.5)) + ph * 1.3));
+		if (lat > wl[rr]) wl[rr] = lat;
+		if (-lat > wr[rr]) wr[rr] = -lat;
 	}
+	double len = col_rows(tr, tn, rd, rows, wl, wr, sm);
+	float *o = pfa_out(r, (int64_t)n * 3 + 1);
+	for (int i = 0; i < n; i++) {
+		int rr = i / files;
+		double dx = sm[rr * 4 + 2], dy = sm[rr * 4 + 3];
+		double v1 = i * 0.7548777 + seed, h1 = v1 - floor(v1) - 0.5;
+		o[i * 3] = (float)(sm[rr * 4] - dy * lt[i] - dx * lg[i]);
+		o[i * 3 + 1] = (float)(sm[rr * 4 + 1] + dx * lt[i] - dy * lg[i]);
+		o[i * 3 + 2] = (float)(atan2(dy, dx) + h1 * 2.0 * COL_TILT);
+	}
+	o[n * 3] = (float)len;
 	free(sm);
 }
 
@@ -1204,6 +1835,7 @@ static Meth METHODS[] = {
 	{ "permute", "ia", 0, m_permute, { "g", "order" } },
 	{ "bodies", "i", 1, m_bodies, { "g" } },
 	{ "contacts", "", 1, m_contacts, { 0 } },
+	{ "squeeze", "i", 1, m_squeeze, { "g" } },
 	{ "report", "i", 1, m_report, { "g" } },
 	{ "clear", "", 0, m_clear, { 0 } },
 	{ "draw", "iiiifff", 1, m_draw, { "g", "from", "to", "reverse", "side", "fade", "id_r" } },
@@ -1281,7 +1913,7 @@ static void destroy(void *ud, GDExtensionClassInstancePtr inst) {
 	for (int g = 0; g < c->ng; g++) if (c->gs[g].used) group_free(&c->gs[g]);
 	free(c->gs); free(c->mg); free(c->mi); free(c->cell_start); free(c->cell_items);
 	free(c->slot_g); free(c->slot_e); free(c->recs);
-	free(c->X); free(c->Y); free(c->HX); free(c->HY); free(c->RA); free(c->W); free(c->S);
+	free(c->VX); free(c->VY); free(c->PX); free(c->PY); free(c->QA); free(c->QX); free(c->QY); free(c->X); free(c->Y); free(c->HX); free(c->HY); free(c->RA); free(c->W); free(c->S);
 	free(c);
 }
 

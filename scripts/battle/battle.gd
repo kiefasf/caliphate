@@ -27,6 +27,9 @@ const MIN_CONTACT := 1.0   # metres of two edges facing each other before men ca
 ## Two groups' ground this close: they have met, and their men close until their bodies touch
 ## (3.4a, 8.1). Only touching men fight; this only says who is meeting whom.
 const CONTACT_REACH := 2.0
+## Met, standing still, and nobody striking for this long: their men can't reach each other (side
+## by side, or only a few men touching side to side), so they are not in a fight and may move.
+const QUIET_CONTACT := 20.0
 ## An enemy this close to an edge closes that way out (8.6).
 const WAY_REACH := 8.0
 const SPEEDS := [1.0, 4.0, 10.0, 30.0]
@@ -65,6 +68,7 @@ var camp_back := [Vector2.DOWN, Vector2.UP]      # and the way back into it
 var bodies = null   # every man's body (bodies.gd, the native Crowd module)
 var _body_time := 0.0   # (the friend's copy: how far its men have walked)
 var pairs := {}   # "id_id" -> {a, b, t, pause}: two groups touching, with their fighting-burst clock
+var _quiet := {}  # "id_id" -> [since, a.pos, b.pos]: two groups met with nobody striking (QUIET_CONTACT)
 
 var _seq := 0
 var _carry := 0.0   # game time owed but not yet stepped (less than one step)
@@ -89,6 +93,7 @@ func start(seed_value: int) -> void:
 	paused = true
 	hovered = null
 	pairs.clear()
+	_quiet.clear()
 	bodies = Bodies.new(self)
 	# both armies drawn up on the same centre line, each group straight across from its
 	# opposite number
@@ -456,6 +461,7 @@ func _apply_order(u, o: Dictionary) -> void:
 				u.has_move = false
 				u.fast = o["fast"]
 				u.withdrawing = false
+				_face_target(u, t)
 		"route":
 			_start_route(u, Array(o["path"]))
 		"split":
@@ -577,6 +583,14 @@ func _update_couriers(dt: float) -> void:
 			continue
 		if c.get("wait", 0.0) > 0.0:
 			c["wait"] -= dt   # still hearing the order, or still shouting it
+			# he keeps by the one he is talking to: hearing the order, he rides along with his
+			# general; shouting it, he keeps his distance from the group (Playtest notes, 9 Dec:
+			# standing still, he was left up to 70 m behind a general riding with his group)
+			if not c["back"]:
+				c["pos"] = u.gen_pos
+				c["face"] = (u.pos - u.gen_pos).angle()
+			elif c.has("by"):
+				c["pos"] = u.pos + (c["by"] as Vector2)
 			continue
 		if not c["back"]:
 			if not u.is_active():
@@ -593,6 +607,7 @@ func _update_couriers(dt: float) -> void:
 				_say(u, words, c)
 				c["back"] = true
 				c["wait"] = said_secs(words)   # he rides back only once it is all said and has faded
+				c["by"] = c["pos"] - u.pos
 			else:
 				c["pos"] = c["pos"] + to.normalized() * step
 				c["face"] = to.angle()
@@ -816,6 +831,9 @@ func _find_contacts() -> void:
 					met[_pair_key(a, b)] = [a, b]
 	var keys := met.keys()
 	keys.sort()
+	for k in _quiet.keys():
+		if not met.has(k):
+			_quiet.erase(k)   # (apart again: next time they meet, the men close afresh)
 	for key in keys:
 		var a = met[key][0]
 		var b = met[key][1]
@@ -826,6 +844,23 @@ func _find_contacts() -> void:
 		var touching: bool = ha[3] > 0.0 or hb[3] > 0.0
 		if not touching and _overlap_len(a, b, ea) < MIN_CONTACT and _overlap_len(b, a, eb) < MIN_CONTACT:
 			continue   # only corners near each other, and nobody touching
+		# met, but nobody striking (3.4a: only touching men fight): while they close, or in a
+		# lull, that is the fight; standing so for QUIET_CONTACT, their men can't reach each
+		# other, and it is no fight: they may move off
+		var blows: bool = ha[0] + ha[1] + ha[2] + hb[0] + hb[1] + hb[2] > 0.0
+		var p0 = pairs.get(key)
+		# (nor while one was sent at the other: its men are still coming on to him. Found in play,
+		# 9 Dec: riders sent at a group stood off it, the fight given up as quiet)
+		var sent: bool = a.attack_target == b or b.attack_target == a
+		if blows or sent or (p0 != null and (p0["pause"] or p0["closing"])):
+			_quiet.erase(key)
+		else:
+			var q: Array = _quiet.get(key, [])
+			if q.is_empty() or (a.state != "routing" and (q[1] as Vector2).distance_to(a.pos) > 3.0) or (b.state != "routing" and (q[2] as Vector2).distance_to(b.pos) > 3.0):
+				q = [time, a.pos, b.pos]   # (still coming on: the men are closing; men running away aren't)
+				_quiet[key] = q
+			if time - float(q[0]) >= QUIET_CONTACT:
+				continue
 		a.engaged.append(b)
 		b.engaged.append(a)
 		a.touches.append_array(_touch_list(a, b, ea, eb, ha, hb))
@@ -1437,7 +1472,15 @@ func _update_unit(u, dt: float) -> void:
 		u.withdrawing = false
 		return
 
-	if not u.engaged.is_empty() and not u.withdrawing:
+	# chasing (10): touching only men who run, they keep going after him, striking those they
+	# reach as they go (8.2); an enemy who stands against them stops them, and they fight
+	var only_runners: bool = u.chasing
+	if only_runners:
+		for e in u.engaged:
+			if e.state != "routing":
+				only_runners = false
+				break
+	if not u.engaged.is_empty() and not u.withdrawing and not only_runners:
 		u.state = "fighting"
 		u.has_move = false
 		u.fight_time += dt
@@ -2144,6 +2187,18 @@ func _start_route(u, path: Array) -> void:
 		return
 	var from := Ride.men_of(u, time)
 	var start: Vector2 = u.pos + u.facing() * u.depth() * 0.5 if not u.col else u.pos + u.facing() * u.d * 0.5
+	if not u.col:
+		# the head files off from the edge of the block the route leaves by: the middle of the
+		# front for a route ahead, of the rear for one behind, the end for one to the side (play,
+		# 9 Dec: always from the front, a route behind them took the head back through its own
+		# men while the rest rode out past the front to wait)
+		var to0: Vector2 = path[0] - u.pos
+		if to0.length() > 1.0:
+			to0 = to0.normalized()
+			var af := absf(to0.dot(u.facing()))
+			var aside := absf(to0.dot(u.facing().orthogonal()))
+			var reach := minf(u.width() * 0.5 / aside if aside > 0.001 else INF, u.depth() * 0.5 / af if af > 0.001 else INF)
+			start = u.pos + to0 * reach
 	var dir: Vector2 = path[0] - start
 	if dir.length() < 1.0:
 		dir = path[1] - path[0]
@@ -2190,6 +2245,37 @@ func _form_line(u) -> bool:
 	_begin_shift(u, from, "fan", u.facing(), u.pos)
 	_add_event_for(u.side, "%s form line, facing the way they rode." % u.name)
 	return true
+
+
+## Riders sent at an enemy who is not before them turn their line to face him (4.5: "riders who
+## ride round behind an enemy line arrive facing it"): each rides to his place in the line facing
+## the new way, the men nearest the new front filling it, none crossing. Found in play (Playtest
+## notes, 9 Dec): kept facing the old way, they reached a group's side or rear and stood off it,
+## for a rider rides up only to an enemy before him (3.4a). Not while fighting, nor in a column.
+const FACE_TURN := deg_to_rad(45.0)
+
+func _face_target(u, t) -> void:
+	if not u.is_cav() or u.col or not u.engaged.is_empty() or u.state == "routing":
+		return
+	var want: float = (t.pos - u.pos).angle()
+	if absf(angle_difference(u.angle, want)) <= FACE_TURN:
+		return
+	var others: Array = []
+	var was := {}
+	for o in units:
+		if o != u and o.side == u.side and o.state != "gone" and o.state != "routing":
+			others.append(o)
+			was[o.id] = _depth(u, o)
+	var from := Ride.men_of(u, time)
+	var old_angle: float = u.angle
+	u.angle = want
+	if not _clear(u, others, was):
+		u.angle = old_angle   # (no room to turn here: they ride on as they face)
+		return
+	u.w = u.width()
+	u.d = u.depth()
+	_begin_shift(u, from, "face", u.facing(), u.pos)
+	_add_event_for(u.side, "%s turn to face %s." % [u.name, t.name])
 
 
 ## At the end of a route the riders charge whatever enemy stands before them, near enough.
@@ -2253,7 +2339,7 @@ func _ride_route(u, dt: float) -> void:
 	u.pos = front - u.facing() * u.d * 0.5
 	u.pace = p
 	# the trail need only reach the column's tail
-	var keep: int = int(ceili(float(u.count()) / Ride.COL_FILES) * float(Rules.KINDS[u.type]["rank_depth"])) + 40
+	var keep: int = int(Ride.column_length(u)) + 40
 	if u.trail.size() > keep + 20:
 		u.trail = u.trail.slice(u.trail.size() - keep)
 
@@ -2681,15 +2767,12 @@ func _unit_at(p: Vector2, side: int):
 
 ## How far p is from a column riding a route: from the nearest point of its length on the ground.
 func _col_dist(u, p: Vector2) -> float:
-	var n: int = u.count()
-	var rd := float(Rules.KINDS[u.type]["rank_depth"])
-	var rows: int = ceili(float(n) / mini(Ride.COL_FILES, maxi(n, 1)))
-	var s := Ride.samples(u.trail, 0.0, 3.0, int(rows * rd / 3.0) + 1)
+	var s := Ride.samples(u.trail, 0.0, 3.0, int(Ride.column_length(u) / 3.0) + 1)
 	if s.size() < 2:
 		return p.distance_to(u.pos)
 	var best := INF
-	for i in s.size() - 1:
-		best = minf(best, p.distance_to(Geometry2D.get_closest_point_to_segment(p, s[i], s[i + 1])))
+	for i in range(0, s.size() - 2, 2):   # (places only: every other entry is the way it rides)
+		best = minf(best, p.distance_to(Geometry2D.get_closest_point_to_segment(p, s[i], s[i + 2])))
 	return best
 
 
@@ -2842,8 +2925,13 @@ func _draw_all() -> void:
 			draw_polyline(ahead, Color(0.95, 0.82, 0.45, 0.6), 2.0 / z)
 			if ahead.size() >= 2:
 				var tip: Vector2 = ahead[ahead.size() - 1]
-				var bk: Vector2 = (ahead[ahead.size() - 2] - tip).normalized() * 12.0 / z
-				draw_colored_polygon(PackedVector2Array([tip, tip + bk.rotated(0.45), tip + bk.rotated(-0.45)]), Color(0.95, 0.82, 0.45, 0.6))
+				var k := ahead.size() - 2
+				while k > 0 and ahead[k].distance_to(tip) < 0.01:
+					k -= 1   # (the last points can fall on the same spot: aim the arrow from the one before)
+				var bk: Vector2 = (ahead[k] - tip).normalized() * 12.0 / z
+				if bk != Vector2.ZERO:
+					# (a plain triangle: one so small, so far out on the map, fails to triangulate as a polygon)
+					draw_primitive(PackedVector2Array([tip, tip + bk.rotated(0.45), tip + bk.rotated(-0.45)]), PackedColorArray([Color(0.95, 0.82, 0.45, 0.6)]), PackedVector2Array())
 		if not u.selected or not u.is_active():
 			continue
 		if u.attack_target != null:
@@ -2868,16 +2956,8 @@ func _draw_all() -> void:
 	for u in units:
 		if u.side == me and u.has_move and u.is_active():
 			_draw_move_arrow(u, z)
-	# the generals and their banners, the nearer (lower on the screen) over the further
-	_banner_frame()
-	var gens: Array = units.filter(func(g): return g.state != "gone" and g.spotted)
-	gens.sort_custom(func(a, b): return a.gen_pos.y < b.gen_pos.y)
-	for u in gens:
-		_draw_general(u, z)
-	_bn_flush()   # the Solid look's banners, all in one draw
-	if banners and commander_names and not see_through:   # their plaques over them
-		for u in gens:
-			_draw_general(u, z, true)
+	# (drawn before the banners: a messenger leaving or coming back passes behind his general's
+	# flag, not over it; Playtest notes, 9 Dec)
 	# your messengers riding out and back (Game Design 5): close in, each a rider of his own
 	# (men_view.gd); further out, a token of his own; gone once he is back with his general
 	for c in couriers:
@@ -2894,6 +2974,16 @@ func _draw_all() -> void:
 				cc["pos"] = c["pos"] + hi
 				c["draw_off"] = hi
 				_draw_messenger(cc, z, true)
+	# the generals and their banners, the nearer (lower on the screen) over the further
+	_banner_frame()
+	var gens: Array = units.filter(func(g): return g.state != "gone" and g.spotted)
+	gens.sort_custom(func(a, b): return a.gen_pos.y < b.gen_pos.y)
+	for u in gens:
+		_draw_general(u, z)
+	_bn_flush()   # the Solid look's banners, all in one draw
+	if banners and commander_names and not see_through:   # their plaques over them
+		for u in gens:
+			_draw_general(u, z, true)
 	# every group's danger bar always; its name over it only with the setting (start screen, off
 	# by default)
 	var t_lbl := Time.get_ticks_usec()
@@ -3237,9 +3327,7 @@ func _draw_unit(u, z: float) -> void:
 	var under := 1.0 - _map_amount(u, z)
 	if u.col and not routing and not pieces:
 		# a column on a route (6.5): a band along the ground it rides over, the head marked
-		var rd := float(Rules.KINDS[u.type]["rank_depth"])
-		var rows: int = ceili(float(n) / mini(Ride.COL_FILES, n))
-		var s := Ride.samples(u.trail, 0.0, 3.0, int(rows * rd / 3.0) + 1)
+		var s := Ride.samples(u.trail, 0.0, 3.0, int(Ride.column_length(u) / 3.0) + 1)
 		var line := PackedVector2Array()
 		for i in range(0, s.size(), 2):
 			line.append(s[i])
@@ -3534,7 +3622,7 @@ func _settle_symbols(z: float) -> void:
 	var tilt := _tilt()
 	var list: Array = []   # [group, shape, its box round it]
 	for u in units:
-		if u.state != "gone" and u.state != "routing" and u.spotted and not u.col:
+		if u.state != "gone" and u.spotted and not u.col:   # (running groups too: an enemy is never drawn inside one)
 			var lift := 0.0
 			if tilt < 0.999:
 				lift = float(_boxes(u, z)["s"]) * 0.45 / tilt
@@ -3543,21 +3631,34 @@ func _settle_symbols(z: float) -> void:
 			for p in sh:
 				r = r.expand(p)
 			list.append([u, sh, r])
-	for k in 4:
+	for k in 8:
 		var moved := false
 		for i in list.size():
 			for j in range(i + 1, list.size()):
 				var A = list[i][0]
 				var B = list[j][0]
 				var same_way := absf(angle_difference(A.angle, B.angle)) <= 0.35
-				if A.side != B.side:
-					continue   # enemies are never pushed apart: where they touch, they fight, and are drawn touching
 				var oa: Vector2 = map_off.get(A.id, Vector2.ZERO)
 				var ob: Vector2 = map_off.get(B.id, Vector2.ZERO)
 				var ra: Rect2 = list[i][2]
 				var rb: Rect2 = list[j][2]
 				if not Rect2(ra.position + oa, ra.size).intersects(Rect2(rb.position + ob, rb.size)):
 					continue
+				if A.side != B.side:
+					# enemies: drawn touching, never one inside the other (your words, 9 Dec: "Some boxes
+					# in the zoomed out view fuse. Make sure that never happens"). The whole block as drawn
+					# is kept apart, half each way: where they fight they touch with no gap, and neither
+					# block's raised top lies over the other (play, 9 Dec: keeping only their ground apart,
+					# the nearer block still covered the foot of the further). A loose group is drawn at the
+					# middle of its men, which can lie on the enemy's ground though no man stands inside another.
+					var fm := _push_apart(_moved(list[i][1], oa), _moved(list[j][1], ob))
+					if fm != Vector2.ZERO:
+						moved = true
+						map_off[B.id] = ob + fm * 0.5
+						map_off[A.id] = oa - fm * 0.5
+					continue
+				if A.state == "routing" or B.state == "routing":
+					continue   # (friends running through their own lines: as before)
 				var pa: PackedVector2Array = list[i][1]
 				var pb: PackedVector2Array = list[j][1]
 				var mv := _push_apart(_moved(pa, oa), _moved(pb, ob))
@@ -4150,13 +4251,18 @@ func _draw_move_arrow(u, z: float) -> void:
 	var head := minf(26.0 * px, l * 0.5)
 	var neck := to - dir * head
 	var start := from + dir * minf(u.depth() * 0.5 + 8.0 * px, l * 0.4)
+	# (drawn from its tip: a shape this small, far out on the map, fails to triangulate in map numbers)
 	var poly := PackedVector2Array([
 		start + side * half, neck + side * half, neck + side * half * 2.6, to,
 		neck - side * half * 2.6, neck - side * half, start - side * half])
+	for i in poly.size():
+		poly[i] -= to
 	var fill := Color(SIDE_STRONG[0], 0.55)
+	draw_set_transform(to)
 	draw_colored_polygon(poly, fill)
 	poly.append(poly[0])
 	draw_polyline(poly, Color(INK, 0.7), 1.5 * px, true)
+	draw_set_transform(Vector2.ZERO)
 
 
 var _vr_frame := -1   # (the view, worked out once a frame: it is asked for by every group)

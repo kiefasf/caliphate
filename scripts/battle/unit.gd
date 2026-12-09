@@ -122,6 +122,7 @@ var form_end := 0.0       # when the last of them is in place
 var reform_d := {}        # foot re-forming: per edge, how far each man there has to walk (sorted)
 var join_with = null      # riding up to join this part of the same unit
 var heading := 0.0        # riders on the move: the way they ride (each faces it: 4.5)
+var col_len := 0.0       # riders on a route: how far back along the trail the column reaches (Ride.column_length)
 var tint := 0.0          # a part split off is drawn a shade paler, to tell the parts apart
 
 
@@ -129,9 +130,7 @@ var tint := 0.0          # a part split off is drawn a shade paler, to tell the 
 func gen_station() -> Vector2:
 	if col and trail.size() >= 2:
 		# riding a route: he trails behind the tail of the column, on the ground it rode over
-		var rd := float(Rules.KINDS[type]["rank_depth"])
-		var length: float = ceilf(float(count()) / mini(COL_FILES, count())) * rd
-		var s: PackedVector2Array = RideScript.samples(trail, length + gen_back, 1.0, 1)
+		var s: PackedVector2Array = RideScript.samples(trail, RideScript.column_length(self) + gen_back, 1.0, 1)
 		return s[0]
 	return pos - facing() * (depth() * 0.5 + gen_back)
 

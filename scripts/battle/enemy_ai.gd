@@ -44,6 +44,16 @@ var debug := false          # print each order (tests)
 var _seen_at := Vector2.ZERO # the middle of his army when last seen
 var _lured := {}             # unit id -> when it last stepped back into a U
 var _threat_at := {}         # unit id -> when riders last threatened its rear
+var _broke := {}             # unit id -> when its riders last broke off a fight
+
+const BREAK_AFTER := 60.0    # s riders stay face to face before breaking off for a better blow
+const BREAK_AGAIN := 180.0   # s before the same riders break off again
+const BREAK_BACK := 300.0    # m they gallop back
+const WINGS_SPARE := 8.0     # m each end must reach past his corner for the U to close on him
+var _winged := {}            # unit id -> when it last sent its ends forward
+const SLOW_FIGHT := 0.1     # men a minute: a fight slower than this both ways is no fight
+const BETTER := 3.0          # riders break off when a rear blow elsewhere kills this many times faster
+const PURSUE_FAR := 500.0    # m: riders this near a group falling back ride it down
 
 
 func update(dt: float) -> void:
@@ -94,6 +104,32 @@ func _bar_if(t, u, edge: String, men := -1.0) -> float:
 	return battle.bar_if_struck(t, u.type, u.men if men < 0.0 else men, u.ranks, edge)
 
 
+## How fast u's fights go, from the men's own bodies and the game's rates (8.2): x the enemy men
+## it puts out a minute, y its own men it loses a minute.
+func _rates(u) -> Vector2:
+	var r := Vector2.ZERO
+	for x in u.touches:
+		var foe = x["foe"]
+		r.x += float(x["my_men"]) * battle._kill(foe, battle._edge_for(foe, x["foe_edge"]))
+		if foe.state != "routing" and battle._faces(foe, x["foe_edge"]):
+			r.y += float(x["foe_men"]) * battle._kill(u, battle._edge_for(u, x["edge"]))
+	return r
+
+
+## The men a minute u would put out with a blow on t's rear, its whole front striking (8.1).
+func _rear_rate(u, t) -> float:
+	var w: float = u.width()
+	var striking: float = float(Rules.files_of(int(u.men), u.ranks)) * minf(w, t.width()) / maxf(w, 0.01)
+	return striking * battle._kill(t, battle._edge_for(t, "rear"))
+
+
+## Is u really in a fight? Engaged groups whose men barely touch (a straggler, a corner) aren't:
+## they are free to strike where it counts.
+func _in_fight(u) -> bool:
+	var r := _rates(u)
+	return r.x >= SLOW_FIGHT or r.y >= SLOW_FIGHT
+
+
 func _held(t) -> bool:
 	for e in t.engaged:
 		if e.side == side:
@@ -106,9 +142,31 @@ func _held(t) -> bool:
 func _riders(horse: Array, theirs: Array) -> void:
 	var free: Array = []
 	for h in horse:
-		if not h.engaged.is_empty() and not h.chasing:
-			continue   # in a fight: they stay in it
+		if h.feign:
+			continue   # galloping off, or wheeling about: let them finish
+		if not h.engaged.is_empty() and (not h.chasing or not _in_fight(h)):
+			_break_off(h, theirs)
+			continue   # in a fight: they stay in it, unless they break off (in contact, no route can start)
+		_face_since.erase(h.id)
 		free.append(h)
+	# the pursuit: men running are cut down at the chasing rate (8.2), twice a blow in the rear;
+	# riders near a group falling back ride it down (10: move them up to him)
+	for h in free.duplicate():
+		if h.col or h.chasing:
+			continue
+		var run = null
+		var rd: float = PURSUE_FAR
+		for e in battle.units_of(1 - side, false):
+			if e.state != "routing" or not e.seen[side] or e.col:
+				continue
+			var d: float = battle._dist_to_block(h.pos, e)
+			if d < rd:
+				rd = d
+				run = e
+		if run != null:
+			free.erase(h)
+			_plan.erase(h.id)
+			_send(h, {"kind": "attack", "target": run, "fast": true})
 	if free.is_empty():
 		return
 	var whole = free[0]
@@ -174,6 +232,44 @@ func _riders(horse: Array, theirs: Array) -> void:
 			continue
 		taken[best.id] = true
 		_hammer(h, best, best_path)
+
+
+## Riders held face to face, where men fall slowest (8.2: the front kills a fifteenth as fast as
+## the rear), while somewhere a blow in a rear would break a group: they wheel about and gallop
+## back as if beaten (6.4), then ride for that rear. Whoever fought them follows, out of his own
+## line, or is left with nobody before him.
+func _break_off(h, theirs: Array) -> void:
+	if h.col:
+		return
+	var r := _rates(h)
+	var loose: bool = r.x < SLOW_FIGHT and r.y < SLOW_FIGHT   # a straggler or a corner: no fight
+	if battle.time - float(_broke.get(h.id, -INF)) < (30.0 if loose else BREAK_AGAIN):
+		return
+	if not loose:
+		for x in h.touches:
+			if x["edge"] == "rear" and float(x["foe_men"]) >= 3.0:
+				return   # struck in the back: turning about won't get it away
+		for e in h.engaged:
+			if e.bar >= Rules.BAR_BACK * 0.75:
+				return   # he is near breaking: finish him
+		var since: float = _face_since.get_or_add(h.id, battle.time)
+		if battle.time - since < BREAK_AFTER:
+			return
+	# the best blow elsewhere: a rear that would break, and how fast it kills
+	var best := 0.0
+	for t in theirs:
+		if t in h.engaged or t.col or t.state == "routing":
+			continue
+		if _bar_if(t, h, "rear") >= Rules.BAR_BACK:
+			best = maxf(best, _rear_rate(h, t))
+	if best <= 0.0 or (not loose and r.x * BETTER >= best):
+		return   # nothing better to ride for
+	_broke[h.id] = battle.time
+	_face_since.erase(h.id)
+	_plan.erase(h.id)
+	var back: Vector2 = h.pos - h.facing() * BREAK_BACK
+	back = Vector2(clampf(back.x, 80.0, battle.field.SIZE.x - 80.0), clampf(back.y, 80.0, battle.field.SIZE.y - 80.0))
+	_send(h, {"kind": "feign", "pos": back, "speed": Rules.manoeuvre_speeds(h.type, "feign").y})
 
 
 ## Ride round to t's rear and charge it.
@@ -280,8 +376,16 @@ func _foot(u, theirs: Array) -> void:
 	for e in u.engaged:
 		if e.state != "routing":
 			fighting = true
+	if fighting and not u.withdrawing and not _in_fight(u) and not u.loose:
+		# touching only by a corner or a straggler: nobody falls here. Step back out of it
+		# (moves on towards him are no use while in contact), and strike where it counts.
+		if battle.time - float(_broke.get(u.id, -INF)) >= BREAK_AGAIN:
+			_broke[u.id] = battle.time
+			_send(u, {"kind": "move", "pos": u.pos - u.facing() * 25.0, "angle": u.angle, "fast": true})
+		return
 	if fighting and not u.withdrawing:
 		_face_since.get_or_add(u.id, battle.time)
+		_wings(u)
 		_lure(u)
 		return
 	_face_since.erase(u.id)
@@ -355,6 +459,10 @@ func _advance(u, theirs: Array) -> void:
 		if absf(l.y) < (u.width() + e.width()) * 0.5 - battle.MIN_CONTACT and gap < in_lane:
 			in_lane = gap
 			target = e
+	if in_lane == INF:
+		# nobody in its lane: strike the group it can hurt fastest
+		if _strike_best(u, theirs):
+			return
 	if in_lane == INF and line == INF:
 		# nobody ahead: turn on the nearest of them
 		var n = _nearest(u, theirs)
@@ -366,6 +474,70 @@ func _advance(u, theirs: Array) -> void:
 	if dist < 2.0:
 		return
 	_send(u, {"kind": "move", "pos": u.pos + u.facing() * dist, "angle": u.angle, "fast": true})
+
+
+## The infantry U (6.4c): fighting one group front to front with a front wider than his, the
+## ends march forward past his corners and close on his sides and rear (6.4b), where men fall
+## five and fifteen times as fast as on the front (8.2). Once per fight.
+func _wings(u) -> void:
+	if u.feign or u.bend > 0.0 or u.type == "archers" or u.both or u.shield:
+		return
+	if battle.time - float(_winged.get(u.id, -INF)) < 300.0:
+		return
+	var foe = null
+	for x in u.touches:
+		if x["foe"].state == "routing":
+			continue
+		if x["edge"] != "front" or x["foe_edge"] != "front":
+			return   # struck elsewhere, or already on his side: no time for it
+		if foe != null and x["foe"] != foe:
+			return   # two groups before it: the ends would only meet the next one
+		foe = x["foe"]
+	if foe == null or foe.is_cav():
+		return
+	var spare: float = (u.width() - foe.width()) * 0.5
+	if spare < WINGS_SPARE:
+		return   # its ends would not reach past his corners
+	_winged[u.id] = battle.time
+	_send(u, {"kind": "wings", "pos": u.pos + u.facing() * (foe.depth() + 10.0)})
+
+
+## A group with nobody before it goes for the enemy group it would put men out of fastest: the
+## edge it would come at from where it stands (8.2: side five times, rear fifteen times the
+## front), how many of its men would reach that edge (8.1), and how far it has to go. A group
+## held by our men can't turn to meet it, so it goes first. False when nothing is worth it.
+func _strike_best(u, theirs: Array) -> bool:
+	var best = null
+	var best_s := 0.0
+	for t in theirs:
+		if t.is_cav() and not _held(t):
+			continue   # loose riders: foot can't catch them
+		if t.state == "routing" or t.col or _taken(t, u):
+			continue
+		var d: Vector2 = (u.pos - t.pos)
+		var fwd: float = d.dot(t.facing())
+		var lat: float = absf(d.dot(t.facing().orthogonal()))
+		var edge := "side"
+		if lat < t.width() * 0.5:
+			edge = "front" if fwd > 0.0 else "rear"
+		if edge == "front" and not _held(t):
+			continue   # face to face with a free group: the line's own business
+		var len_e: float = t.depth() if edge == "side" else t.width()
+		var w: float = u.width()
+		var striking: float = float(Rules.files_of(int(u.men), u.ranks)) * minf(w, len_e) / maxf(w, 0.01)
+		var rate: float = striking * battle._kill(t, battle._edge_for(t, edge))
+		if not _held(t):
+			rate *= 0.5   # free, he may turn to face it
+		var dist: float = battle._dist_to_block(u.pos, t)
+		var s: float = rate / (1.0 + dist / 300.0)
+		if s > best_s:
+			best_s = s
+			best = t
+	if best == null:
+		return false
+	_plan[u.id] = {"target": best.id, "since": battle.time}
+	_send(u, {"kind": "attack", "target": best, "fast": true})
+	return true
 
 
 ## Held face to face for a while with no blow coming on his side or rear: step back into a U,
@@ -437,7 +609,7 @@ func _aim(u, theirs: Array) -> void:
 ## Foot can't ride a route: they walk it point by point, then attack.
 func _walk(u, t, path: Array) -> void:
 	var p = _plan.get(u.id)
-	if p == null or p["target"] != t.id:
+	if p == null or p["target"] != t.id or not p.has("path"):
 		p = {"target": t.id, "path": path, "leg": 0, "since": battle.time}
 		_plan[u.id] = p
 	var pts: Array = p["path"]

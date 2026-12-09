@@ -125,11 +125,18 @@ func _run() -> void:
 		foot.engage = "hold"
 		var a0: float = foot.men
 		var e0: float = foe.men
-		b.advance(30.0)
-		res.append([a0 - foot.men, e0 - foe.men, b._edge_for(foot, "rear")])
+		# step by step: what he loses, and what our men whose fronts reach him should take (each man
+		# strikes with his front only; over half a minute a man or two at the ends can come round)
+		var want := 0.0
+		for st in int(30.0 / Rules.STEP):
+			b.advance(Rules.STEP)
+			for t in foe.touches:
+				if t["foe"] == foot and t["foe_edge"] == "front":
+					want += float(t["foe_men"]) * Rules.KILL[t["edge"]] * Rules.STEP / 60.0
+		res.append([a0 - foot.men, e0 - foe.men, b._edge_for(foot, "rear"), want])
 		b.free()
 		fb[0].free()
-	_check(res[0][1] <= 0.001 and res[1][1] > 0.0, "the enemy behind loses nobody (%.2f) until the back ranks turn (%.2f)" % [res[0][1], res[1][1]])
+	_check(absf(res[0][1] - res[0][3]) < 0.001 and res[0][1] < res[1][1] * 0.01 and res[1][1] > 0.0, "the enemy behind loses only to men whose fronts reach him (%.4f, they'd take %.4f) until the back ranks turn (%.2f)" % [res[0][1], res[0][3], res[1][1]])
 	_check(res[1][0] < res[0][0] and res[1][0] > res[0][0] * 0.7, "facing him helps only a little: our losses %.1f with our backs to him, %.1f facing him" % [res[0][0], res[1][0]])
 	_check(res[0][2] == "rear" and res[1][2] == "turned", "a blow behind counts on our bar as %s with our backs to him, %s facing him" % [res[0][2], res[1][2]])
 	quit()

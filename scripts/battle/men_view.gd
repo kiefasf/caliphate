@@ -405,9 +405,7 @@ func _draw() -> void:
 		var half := 0.0
 		if u.col:
 			# a column on a route: a band along the ground it rides over (6.5)
-			var rd := float(Rules.KINDS[u.type]["rank_depth"])
-			var rows: int = ceili(float(u.count()) / mini(Ride.COL_FILES, u.count()))
-			var s := Ride.samples(u.trail, 0.0, 4.0, int(rows * rd / 4.0) + 1)
+			var s := Ride.samples(u.trail, 0.0, 4.0, int(Ride.column_length(u) / 4.0) + 1)
 			for i in range(0, s.size(), 2):
 				mid.append(s[i])
 			half = u.width() * 0.5

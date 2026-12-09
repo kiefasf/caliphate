@@ -129,10 +129,12 @@ func begin(dt: float, later: bool) -> void:
 			speed = Rules.RUN_SPEED * (4.0 if u.is_cav() else 1.0)   # riders gallop away (D)
 		elif u.state != "routing" and (u.col or _shifting(u)):
 			mode = M_WORLD
-			_world_places(u)
-			if not u.col and _shift.get(u.id, -1.0) != u.shift_start:
+			if _shift.get(u.id, -1.0) != u.shift_start:
 				# a new shape: each man rides to the place the rule pairs him with, the short
-				# way, none crossing (the same pairing that times their arrivals: battle._arrivals)
+				# way, none crossing (the same pairing that times their arrivals: battle._arrivals).
+				# Into a column too: the men nearest the way it goes lead, from the middle out (6.5;
+				# play, 9 Dec: without it each rider took the column place of his number in the
+				# line, and riders from both ends rode across each other, circling)
 				_shift[u.id] = u.shift_start
 				var pl := Ride.men_of(u, battle.time)
 				if pl.size() == n and u.shift_from.size() >= n:
@@ -142,10 +144,21 @@ func begin(dt: float, later: bool) -> void:
 					for i in n:
 						order[i] = map[i]
 					crowd.permute(u.id, order)
+					if u.col:
+						# and each waits where he stands till his place in the column reaches him
+						var wait := PackedFloat32Array()
+						wait.resize(n * 3)
+						for i in n:
+							var p: Vector3 = u.shift_from[map[i]]
+							wait[i * 3] = p.x
+							wait[i * 3 + 1] = p.y
+							wait[i * 3 + 2] = p.z
+						_col_wait[u.id] = [wait, 0]
+			_world_places(u)   # (after the pairing: a man waiting for his place in a column waits from the first step)
 			if not u.col:
 				speed = Ride.FORM_SPEED   # at a canter to their new places (6.5)
 		else:
-			if u.state == "fighting" and not u.withdrawing and u.step_back <= 0.0 and not battle._all_paused(u):
+			if ((u.state == "fighting" and not u.withdrawing and u.step_back <= 0.0) or (k == 2 and u.chasing)) and not battle._all_paused(u):   # (riders chasing ride in on the runners they reach, 10)
 				press = PRESS
 		if (u.wrap > 0.0 and u.wrap < 1.0) or (u.reform_t < 1.0 and u.reform_from > 0):
 			speed = maxf(speed, Rules.walk_speed(u.type))   # walking to their new places: the ends closing round, or re-forming
@@ -156,10 +169,14 @@ func begin(dt: float, later: bool) -> void:
 		var flow := flows(u)
 		if flow or u.loose or u.regroup:
 			speed = maxf(speed, Rules.walk_speed(u.type))   # walking into open ground, or back into their ranks (3.4b)
+		# riders in a fight: the enemy they ride round to (3.4a), the one sent at or else the first met
+		var foe_id := -1
+		if k == 2 and (u.state == "fighting" or u.chasing):
+			foe_id = u.attack_target.id if u.attack_target != null and u.attack_target.state != "gone" else (u.engaged[0].id if not u.engaged.is_empty() else -1)
 		var catchup := 0.8 if k != 2 else 2.5
 		if u.state == "routing":
 			catchup = 0.6   # re-forming: they walk back into their ranks
-		an.append_array([u.id, u.pos.x, u.pos.y, u.angle, speed, mode, -1, dir.x, dir.y, press, catchup, Rules.files_of(n, u.shape()), 1.0 if flow else 0.0, 1.0 if u.loose and u.state != "routing" else 0.0])
+		an.append_array([u.id, u.pos.x, u.pos.y, u.angle, speed, mode, foe_id, dir.x, dir.y, press, catchup, Rules.files_of(n, u.shape()), 1.0 if flow else 0.0, 1.0 if u.loose and u.state != "routing" else 0.0])
 	crowd.anchors(an)
 	if later:
 		crowd.step_later(dt)
@@ -230,9 +247,45 @@ func _shifting(u) -> bool:
 ## Riders on a route or riding to their places in a new shape: each man's place on the ground.
 func _world_places(u) -> void:
 	if u.col:
-		crowd.world(u.id, Ride.column_flat(u.type, u.count(), u.trail, battle.time, u.id * 1.618))
+		var a := Ride.column_flat(u.type, u.count(), u.trail, battle.time, u.id * 1.618)
+		if not a.is_empty():
+			u.col_len = a[a.size() - 1]
+		_col_waiting(u, a)
+		crowd.world(u.id, a)
 	else:
 		crowd.world_line(u.id, Rules.slots_of(u.type, u.count(), u.shape()).to_byte_array().to_float32_array(), u.pos.x, u.pos.y, u.angle)
+
+
+## A column filing off (6.5): the rows whose places are not yet on the trail the head has ridden
+## (beyond its start the places run straight on, out past the line) wait where they stood in the
+## line, and ride to their places as the head draws the column out; row by row, never back.
+## (Play, 9 Dec: "they circles around each other for a while before going down that path":
+## every rider rode out to a place far beyond the line and turned back.)
+var _col_wait := {}   # group id -> [where each man stood, [x, y, face] flat; rows let go]
+func _col_waiting(u, a: PackedFloat32Array) -> void:
+	if not _col_wait.has(u.id):
+		return
+	var w: Array = _col_wait[u.id]
+	var wait: PackedFloat32Array = w[0]
+	var n: int = u.count()
+	if wait.size() != n * 3 or a.size() < n * 3 or u.trail.size() < 2:
+		_col_wait.erase(u.id)
+		return
+	var ln := 0.0
+	for i in range(1, u.trail.size()):
+		ln += u.trail[i].distance_to(u.trail[i - 1])
+	var rd := float(Rules.KINDS[u.type]["rank_depth"])
+	var files := mini(Ride.COL_FILES, n)
+	var rows := ceili(float(n) / files)
+	var go: int = maxi(int(w[1]), mini(rows, int(floorf(ln / rd + 0.5))))
+	w[1] = go
+	if go >= rows:
+		_col_wait.erase(u.id)
+		return
+	for i in range(go * files, n):
+		a[i * 3] = wait[i * 3]
+		a[i * 3 + 1] = wait[i * 3 + 1]
+		a[i * 3 + 2] = wait[i * 3 + 2]
 
 
 ## Each man's place in the group's own frame (x across the front, -y toward it) and how he

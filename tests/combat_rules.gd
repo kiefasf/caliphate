@@ -170,10 +170,14 @@ func _run() -> void:
 	_check(on_side >= 8.0 and on_side <= a.depth() / 0.6 + 1.0, "%.0f riders strike its %.0f m side (no more than fit along it, a horse 0.6 m wide)" % [on_side, a.depth()])
 	var m0: float = a.men
 	var struck := 0.0
+	var killing := 0.0   # (each blow at its edge's rate: a rider round its corner strikes its front)
 	for i in 600:
 		b._step()
 		struck += _sum(a, r).x
-	_check(absf((m0 - a.men) - struck / 600.0 * Rules.KILL["side"]) < 0.02, "it loses %.2f a minute (%.1f riders on average x %s)" % [m0 - a.men, struck / 600.0, str(Rules.KILL["side"])])
+		for x in a.touches:
+			if x["foe"] == r:
+				killing += float(x["foe_men"]) * Rules.KILL[x["edge"]]
+	_check(absf((m0 - a.men) - killing / 600.0) < 0.02, "it loses %.2f a minute (%.1f riders on average x %s)" % [m0 - a.men, struck / 600.0, str(Rules.KILL["side"])])
 	_done(fb)
 
 	# 4. Pushing: 1,500 against 1,000, r = 1.5, so 0.05 m/s = 3 m a minute.

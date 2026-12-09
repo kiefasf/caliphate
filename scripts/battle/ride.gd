@@ -65,16 +65,26 @@ static func samples(trail: PackedVector2Array, first: float, spacing: float, cou
 ## pace, the stream swells and narrows along its length and sways gently as it goes. `t` (the
 ## battle's time) moves the sway; `seed` keeps each group's riders their own.
 static func column_men(type: String, n: int, trail: PackedVector2Array, t := 0.0, seed := 0.0) -> PackedVector3Array:
-	return column_flat(type, n, trail, t, seed).to_byte_array().to_vector3_array()
+	var a := column_flat(type, n, trail, t, seed)
+	return a.slice(0, n * 3).to_byte_array().to_vector3_array()
 
 
-## The same, flat: [x, y, facing] per man (worked out in the crowd module, for speed).
+## The same, flat: [x, y, facing] per man, and last how far back along the trail the column's
+## tail is (worked out in the crowd module, for speed).
 static var _calc: RefCounted = null
 static func column_flat(type: String, n: int, trail: PackedVector2Array, t := 0.0, seed := 0.0) -> PackedFloat32Array:
 	if _calc == null:
 		_calc = ClassDB.instantiate("Crowd")
 	var k: Dictionary = Rules.KINDS[type]
 	return _calc.column(n, trail.to_byte_array().to_float32_array(), float(k["frontage"]), float(k["rank_depth"]), t, seed)
+
+
+## How far back along its trail a column on a route reaches: rd a row on the straight, more
+## through bends (col_rows). Kept from the last time its places were worked out.
+static func column_length(u) -> float:
+	if u.col_len > 0.0:
+		return u.col_len
+	return ceilf(float(u.count()) / mini(COL_FILES, maxi(u.count(), 1))) * float(Rules.KINDS[u.type]["rank_depth"])
 
 
 ## (The same in GDScript: the tests check the module against it.)
@@ -84,34 +94,105 @@ static func column_men_gd(type: String, n: int, trail: PackedVector2Array, t := 
 	var rd := float(k["rank_depth"])
 	var files := mini(COL_FILES, n)
 	var rows := ceili(float(n) / files)
-	var s := samples(trail, rd * 0.5, rd, rows)
+	var lt := PackedFloat64Array(); lt.resize(n)
+	var lg := PackedFloat64Array(); lg.resize(n)
+	var wl := PackedFloat64Array(); wl.resize(rows); wl.fill(-1e30)
+	var wr := PackedFloat64Array(); wr.resize(rows); wr.fill(-1e30)
+	# each rider's place across and along his row first (it doesn't hang on where the row is)
+	for i in n:
+		var r := i / files
+		var f := i % files
+		# the stream swells and narrows along its length (about 8 to 12 m across: never so narrow that horses would have to touch, 3.4d)
+		var swell := 1.0 + 0.5 * sin(r * 0.17 + seed) + 0.25 * sin(r * 0.53 + seed * 2.3)
+		swell = maxf(swell, 0.77) * (1.25 if r < 4 else 1.0)   # the head bunches wider
+		var lat := ((f + 0.5) * fr - files * fr * 0.5) * swell * 1.3
+		var h1 := fposmod(i * 0.7548777 + seed, 1.0) - 0.5
+		var h2 := fposmod(i * 0.5698403 + seed * 0.37, 1.0) - 0.5
+		var h3 := fposmod(i * 0.4142136 + seed * 0.71, 1.0)
+		# the whole stream snakes, the bends running back along it (shared by a row: no rider is moved towards his neighbour)
+		lat += sin(r * 0.06 - t * 0.35 + seed) * 4.0 + sin(r * 0.15 - t * 0.6 + seed * 1.7) * 1.5
+		# and no rider keeps his place: each drifts up and back and from side to side as he rides,
+		# but only inside his own gap, half of it each way (3.4d: no touching for no reason)
+		var gl := fr * swell * 1.3 - 2.0 * COL_RAD - COL_CLEAR - 2.0 * COL_HALF * COL_TILT
+		var ga := rd - 2.0 * (COL_RAD + COL_HALF) - COL_CLEAR
+		var ph := i * 2.3999632 + seed
+		lat += maxf(gl, 0.0) * 0.5 * (h1 + 0.5 * sin(t * (0.25 + 0.2 * (h1 + 0.5)) + ph))
+		# a few on the outer files straggle out to the side, where no one rides
+		if h3 > 0.93 and (f == 0 or f == files - 1):
+			lat += (-1.0 if f == 0 else 1.0) * fr * (1.0 + (h3 - 0.93) * 40.0)
+		lt[i] = lat
+		lg[i] = maxf(ga, 0.0) * 0.5 * (h2 + 0.5 * sin(t * (0.2 + 0.2 * (h2 + 0.5)) + ph * 1.3))
+		wl[r] = maxf(wl[r], lat)
+		wr[r] = maxf(wr[r], -lat)
+	var s := col_rows(trail, rd, rows, wl, wr)
 	var out := PackedVector3Array()
 	out.resize(n)
 	for i in n:
 		var r := i / files
-		var f := i % files
 		var dir: Vector2 = s[r * 2 + 1]
-		var side := Vector2(-dir.y, dir.x)
-		# the stream swells and narrows along its length (about 6 to 12 m across)
-		var swell := 1.0 + 0.5 * sin(r * 0.17 + seed) + 0.25 * sin(r * 0.53 + seed * 2.3)
-		swell = maxf(swell, 0.55) * (1.25 if r < 4 else 1.0)   # the head bunches wider
-		var lat := ((f + 0.5) * fr - files * fr * 0.5) * swell * 1.3
-		# each rider a little off his place, across and along; a few straggle out to the sides
 		var h1 := fposmod(i * 0.7548777 + seed, 1.0) - 0.5
-		var h2 := fposmod(i * 0.5698403 + seed * 0.37, 1.0) - 0.5
-		var h3 := fposmod(i * 0.4142136 + seed * 0.71, 1.0)
-		# the stream snakes slowly as it goes, the bends running back along it
-		lat += h1 * fr * 2.0 + sin(r * 0.06 - t * 0.35 + seed) * 4.0 + sin(r * 0.15 - t * 0.6 + seed * 1.7) * 1.5
-		if h3 > 0.93:
-			lat += signf(lat) * fr * (1.0 + (h3 - 0.93) * 40.0)
-		var along := h2 * rd * 1.3
-		# and no rider keeps his place: each drifts up and back and from side to side as he rides
-		var ph := i * 2.3999632 + seed
-		lat += sin(t * (0.25 + 0.2 * (h1 + 0.5)) + ph) * fr * 0.9
-		along += sin(t * (0.2 + 0.2 * (h2 + 0.5)) + ph * 1.3) * rd * 1.2
-		var p: Vector2 = s[r * 2] + side * lat - dir * along
-		out[i] = Vector3(p.x, p.y, dir.angle() + h1 * 0.25)
+		var p: Vector2 = s[r * 2] + Vector2(-dir.y, dir.x) * lt[i] - dir * lg[i]
+		out[i] = Vector3(p.x, p.y, dir.angle() + h1 * 2.0 * COL_TILT)
 	return out
+
+
+## Where the rows ride (crowd.c col_rows, the same): back along the trail from its newest end, rd
+## apart on the straight. Through a bend the inner side of the stream is shorter than its middle,
+## so the rows space out there, just enough that the riders on the inside keep rd between them
+## (3.4d: no touching for no reason): s >= rd / cos(a/2) + 2 W tan(a/2), a the turn between two
+## rows, W how far their riders ride out on the inside (wl to the left, wr to the right).
+## Each row as two entries, the place and the way it rides; then one more, (how far back the tail ends, 0).
+const COL_TURN_MAX := 2.4
+static func col_rows(trail: PackedVector2Array, rd: float, rows: int, wl: PackedFloat64Array, wr: PackedFloat64Array) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	var i := trail.size() - 1
+	var acc := 0.0   # how far back trail[i] is
+	var at := 0.0
+	var want := rd * 0.5
+	var d0 := Vector2.RIGHT
+	if trail.size() > 1 and (trail[1] - trail[0]).length() > 0.0:
+		d0 = (trail[1] - trail[0]).normalized()
+	var k := 0
+	while k < rows:
+		var sd: Vector2
+		var l: float
+		var e: Vector2
+		if i <= 0:
+			sd = d0; l = 1e30; e = trail[0]
+		else:
+			sd = trail[i] - trail[i - 1]
+			l = sd.length()
+			if l < 0.0001:
+				i -= 1
+				continue
+			sd /= l
+			e = trail[i]
+		if k > 0:
+			var pd: Vector2 = out[k * 2 - 1]
+			var cr := sd.cross(pd)
+			var ang := minf(atan2(absf(cr), sd.dot(pd)), COL_TURN_MAX)
+			var w: float = maxf(wl[k - 1], wl[k]) if cr > 0.0 else maxf(wr[k - 1], wr[k])
+			want = at + rd / cos(ang * 0.5) + 2.0 * maxf(w, 0.0) * tan(ang * 0.5)
+		if acc + l >= want:
+			var w2 := maxf(want - acc, 0.0)
+			out.append(e - sd * w2)
+			out.append(sd)
+			at = acc + w2
+			k += 1
+		else:
+			acc += l
+			i -= 1
+	out.append(Vector2(at + rd * 0.5, 0.0))
+	return out
+
+
+## Riders on the move don't touch each other (crowd.c, the same; Game Design 3.4d): a horse is a
+## line COL_HALF each way along its facing with COL_RAD round it; COL_CLEAR is the least room
+## left between two; COL_TILT the most a horse turns off the stream's way.
+const COL_RAD := 0.3
+const COL_HALF := 0.7
+const COL_CLEAR := 0.06
+const COL_TILT := 0.04
 
 
 ## Every man's place and facing in a block standing in line (the rules' slots).
@@ -138,6 +219,8 @@ static func men_of(u, t := 0.0) -> PackedVector3Array:
 ##  "lead": into a column going along `axis`: the men furthest that way lead, from the middle out.
 ##  "fan": a column forming line facing `axis`: the head fills the front rank from the middle,
 ##         the rest the outer files and the ranks behind.
+##  "face": a line turning to face a new way (`axis`): rank by rank from the new front back,
+##         each keeping his order across it, so the men nearest the new front fill it.
 ##  "side": a block split or joined across its front (`axis` along the front): each keeps his
 ##         order across it.
 static func match_men(from: PackedVector3Array, to: PackedVector3Array, mode: String, axis: Vector2, centre: Vector2) -> PackedInt32Array:
@@ -150,6 +233,8 @@ static func match_men(from: PackedVector3Array, to: PackedVector3Array, mode: St
 				return -roundf(v.dot(axis) * 0.5) * 100000.0 + absf(v.dot(side))
 			"fan":
 				return -roundf(v.dot(axis) * 0.5) * 100000.0 + absf(v.dot(side))
+			"face":
+				return -roundf(v.dot(axis) * 0.5) * 100000.0 + v.dot(side)
 			_:
 				return v.dot(axis) * 1000.0 + v.dot(side)
 	# (each key worked out once, then sorted by the engine: [key, index], ties by index)
@@ -170,6 +255,9 @@ static func match_men(from: PackedVector3Array, to: PackedVector3Array, mode: St
 		fi = by_key.call(from, "lead")
 	elif mode == "fan":
 		ti = by_key.call(to, "fan")
+	elif mode == "face":
+		fi = by_key.call(from, "face")
+		ti = by_key.call(to, "face")
 	else:
 		fi = by_key.call(from, "side")
 		ti = by_key.call(to, "side")
