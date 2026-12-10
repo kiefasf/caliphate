@@ -63,6 +63,7 @@ func _unit(b, side: int, type: String, men: int, ranks: int, pos: Vector2, angle
 func _facing(b, a, other) -> void:
 	other.pos = a.pos + Vector2.from_angle(a.angle) * (a.depth() / 2.0 + other.depth() / 2.0 + 0.05)
 	other.angle = a.angle + PI
+	b.begin_fight(a, other)   # (placed in a fight already under way: fights start on purpose, 3.4c)
 
 
 func _run_for(b, seconds: float) -> void:
@@ -133,6 +134,7 @@ func _run() -> void:
 	_facing(b, a, e)
 	var r = _unit(b, 1, "mobile", 250, 2, Vector2.ZERO, UP)
 	r.pos = a.pos - Vector2.from_angle(a.angle) * (a.depth() / 2.0 + r.depth() / 2.0 + 1.0)
+	b.begin_fight(a, r)   # (riders who rode in on it: the fight under way, on purpose, 3.4c)
 	while a.state != "routing" and b.time < SETTLE:
 		b._step()
 	var rear_n := 0.0
@@ -162,6 +164,7 @@ func _run() -> void:
 	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
 	r = _unit(b, 1, "mobile", 250, 2, Vector2.ZERO, PI)   # facing west, at a's east end
 	r.pos = a.pos + Vector2(a.width() / 2.0 + r.depth() / 2.0 + 1.0, 0.0)
+	b.begin_fight(a, r)   # (riders who rode in on it: the fight under way, on purpose, 3.4c)
 	_run_for(b, SETTLE)
 	t = _touch(a, r)
 	_check(t.get("edge") == "side", "riders at its end touch its side (%s)" % t.get("edge"))
@@ -215,9 +218,11 @@ func _run() -> void:
 	_facing(b, a, e)
 	r = _unit(b, 1, "mobile", 300, 3, Vector2.ZERO, UP)
 	r.pos = a.pos - Vector2.from_angle(a.angle) * (a.depth() / 2.0 + r.depth() / 2.0 + 1.0)
+	b.begin_fight(a, r)   # (riders who rode in on it: the fight under way, on purpose, 3.4c)
 	for s in [-1.0, 1.0]:
 		var f = _unit(b, 1, "infantry", 300, 10, Vector2.ZERO, PI if s > 0.0 else 0.0)
 		f.pos = a.pos + Vector2(s * (a.width() / 2.0 + f.depth() / 2.0 + 0.5), 0.0)
+		b.begin_fight(a, f)   # (riders who rode in on it: the fight under way, on purpose, 3.4c)
 		b.command({"kind": "attack", "unit": f.id, "target": a.id, "fast": false})   # they keep pressing in as its line shrinks
 	var stood_past := false
 	var peak := 0.0
@@ -257,6 +262,7 @@ func _run() -> void:
 	a = _unit(b, 0, "infantry", 1000, 10, AT, DOWN)   # running south, away from the riders
 	r = _unit(b, 1, "mobile", 250, 2, Vector2.ZERO, DOWN)
 	r.pos = a.pos - Vector2.from_angle(a.angle) * (a.depth() / 2.0 + r.depth() / 2.0 + 1.0)
+	b.begin_fight(a, r)   # (riders who rode in on it: the fight under way, on purpose, 3.4c)
 	b.running_rules = false   # (settling: the riders would break it in 2 s)
 	_run_for(b, SETTLE)
 	a.state = "routing"

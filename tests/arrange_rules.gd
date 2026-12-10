@@ -121,6 +121,7 @@ func _run() -> void:
 			_order(b, {"kind": "both", "unit": foot.id, "on": true})
 		foe.angle = foot.angle
 		foe.pos = foot.pos - foot.facing() * (foot.depth() * 0.5 + foe.depth() * 0.5 + 0.3)
+		b.begin_fight(foot, foe)   # (he is on our rear, the fight under way: fights start on purpose, 3.4c)
 		foe.engage = "hold"
 		foot.engage = "hold"
 		var a0: float = foot.men

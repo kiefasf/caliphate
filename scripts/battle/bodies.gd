@@ -178,6 +178,9 @@ func begin(dt: float, later: bool) -> void:
 		if u.state == "routing":
 			catchup = 0.6   # re-forming: they walk back into their ranks
 		an.append_array([u.id, u.pos.x, u.pos.y, u.angle, speed, mode, foe_id, dir.x, dir.y, press, catchup, Rules.files_of(n, u.shape()), 1.0 if flow else 0.0, 1.0 if u.loose and u.state != "routing" else 0.0, 1.0 if press == 0.0 and mode == M_SLOTS and _steps_up(u) else 0.0])
+		var ok := _step_up_foes(u)
+		for j in 6:
+			an.append(ok[j].id if j < ok.size() else -1)
 	crowd.anchors(an)
 	if later:
 		crowd.step_later(dt)
@@ -186,8 +189,9 @@ func begin(dt: float, later: bool) -> void:
 
 
 
-## Wish 4 (3.4c): a man with an enemy a few paces before him steps up to him, whatever his group
-## is doing, as fighting men do (built 10 Dec 2026). Not archers (they never close with the
+## Wish 4 (3.4c): a man with an enemy a few paces before him steps up to him, if his group was sent
+## at that enemy or already fights him (narrowed 10 Dec 2026: fights start on purpose; was any enemy),
+## as fighting men do (built 10 Dec 2026). Not archers (they never close with the
 ## enemy, 9.1), a shield wall or men under arrows (they stand), men stepping back (a pause, a U,
 ## a feigned retreat, pulling out of a fight), a U (its ends walk their own paths), a column, nor
 ## while every fight it is in pauses.
@@ -199,10 +203,24 @@ func _steps_up(u) -> bool:
 		return false
 	if u.bend > 0.0 or u.straighten:
 		return false   # (a U: its ends walk their own paths round him in files, 6.4; found 10 Dec 2026, men stepping up off those paths slowed the closing)
-	for e in battle.units:
-		if e.side != u.side and e.state != "gone" and e.state != "routing" and battle._dist_to_block(u.pos, e) - 0.5 * Vector2(u.w, u.d).length() < STEP_UP_NEAR:
+	for e in _step_up_foes(u):
+		if e.state != "routing" and battle._dist_to_block(u.pos, e) - 0.5 * Vector2(u.w, u.d).length() < STEP_UP_NEAR:
 			return true
 	return false
+
+## The enemy groups u's men may step up to: the one it was sent at, and those it already fights.
+## Fights start on purpose (your words, 10 Dec 2026: "only when one of the sides, purposely
+## positioning them close to the enemy in the way that they touch so they start fighting"): a man
+## doesn't step up to an enemy his group was not sent at and is not fighting, however near; an
+## enemy who walks into him he fights back (3.4c rule 2), for then they are fighting.
+func _step_up_foes(u) -> Array:
+	var out: Array = []
+	if u.attack_target != null and u.attack_target.state != "gone":
+		out.append(u.attack_target)
+	for e in u.engaged:
+		if not (e in out) and e.state != "gone":
+			out.append(e)
+	return out.slice(0, 6)
 
 ## The second half: the touches come back, and the groups that follow their men move with them.
 func finish() -> void:

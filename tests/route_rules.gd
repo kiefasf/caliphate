@@ -93,6 +93,7 @@ func _run() -> void:
 	e = s[3]
 	e.angle = m.angle + PI
 	e.pos = m.pos + m.facing() * (m.depth() * 0.5 + e.depth() * 0.5 + 0.3)
+	b.begin_fight(m, e)   # (a fight under way: fights start on purpose, 3.4c)
 	b.advance(0.3)
 	var q: Vector2 = m.pos + right * 300.0
 	b.command({"kind": "route", "unit": m.id, "path": [m.pos + right * 10.0, q]})

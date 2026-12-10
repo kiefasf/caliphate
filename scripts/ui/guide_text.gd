@@ -141,7 +141,7 @@ static func pages() -> Array:
 	p.append({"head": "How Soldiers Fight", "blocks": [
 		["h1", "V", "How Soldiers Fight"],
 		["p", "Only soldiers who touch the enemy fight. Every enemy soldier touching your group takes some of your soldiers out of the fight each minute. How many depends on where the blow lands: front, side or back."],
-		["p", "A group stops to fight only when an enemy stands in its way, or when it has no order. Marching past an enemy that touches its side, it keeps marching: the soldiers touching him strike him as they go, and he strikes them."],
+		["p", "Fights start on purpose: two groups standing near each other don't fight until one is sent at the other or walks into him. A group stops to fight only when an enemy stands in its way, or when it has no order. Marching past an enemy that touches its side, it keeps marching: the soldiers touching him strike him as they go, and he strikes them."],
 		["sketch", "edges", "Soldiers taken out each minute by one enemy soldier, by where the blow lands.", 240],
 		["p", "The blows add up, and the soldier who is hit is the one who falls. A soldier with enemies on several sides falls fastest. A surrounded crowd is cut down from the outside in. When a soldier falls, the one behind steps forward into the gap."],
 	]})

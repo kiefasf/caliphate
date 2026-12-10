@@ -75,6 +75,7 @@ func _unit(b, side: int, type: String, men: int, ranks: int, pos: Vector2, angle
 func _facing(b, a, other) -> void:
 	other.pos = a.pos + Vector2.from_angle(a.angle) * (a.depth() / 2.0 + other.depth() / 2.0 + 0.05)
 	other.angle = a.angle + PI
+	b.begin_fight(a, other)   # (placed in a fight already under way: fights start on purpose, 3.4c)
 
 
 func _run_for(b, seconds: float) -> void:

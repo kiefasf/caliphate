@@ -801,6 +801,19 @@ func _step_second() -> void:
 ## while they pause between fighting bursts, stepped apart but facing each other). Who strikes
 ## whom comes only from the men's own bodies: an enemy man strikes where his front touches one
 ## of ours, on the edge of ours he touches (bodies.gd). Nobody fights at a distance.
+## A fight already under way between a and b, as if one had been sent at the other and they met
+## (fights start on purpose, 3.4c): for setting up a battle in the middle of a fight. It lasts while
+## they stand met, like any fight.
+func begin_fight(a, b) -> void:
+	if units.find(a) > units.find(b):
+		var t = a
+		a = b
+		b = t
+	var key := _pair_key(a, b)
+	if not pairs.has(key):
+		pairs[key] = {"a": a, "b": b, "t": 0.0, "pause": false, "closing": false, "stepped": []}
+
+
 func _find_contacts() -> void:
 	for u in units:
 		u.engaged.clear()
@@ -858,7 +871,10 @@ func _find_contacts() -> void:
 		# back, the blocks head on but no man touching, riders standing loose; neither counted as a
 		# fight, each stood in the other's way, and both stood still)
 		sent = sent or _walks_into(a, b) or _walks_into(b, a)
-		if not (blows or touching or sent or (p0 != null and (p0["pause"] or p0["closing"]))):
+		# (and a fight begun goes on while they stand met, pausing, closing again or pressing: found
+		# 10 Dec 2026, a group that walked into an enemy stopped, its order done, and before any man
+		# touched the fight was forgotten; fights start on purpose, and then they last)
+		if not (blows or touching or sent or p0 != null):
 			continue
 		a.engaged.append(b)
 		b.engaged.append(a)

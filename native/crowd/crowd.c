@@ -168,6 +168,7 @@ typedef struct {
 	int crowded;               /* this step: how many groups of his side are within reach of seeing a bump coming (move) */
 	int nbr[8];                /* which (the first 8; more and every man looks) */
 	float most;                /* this step: the furthest any of its men means to go (own_step_path) */
+	int ok[6], nok;            /* the enemy groups its men may step up to: the one it was sent at, and those it already fights (decided 10 Dec 2026: fights start on purpose) */
 	int flow, loose, flowing, stepup;  /* engaged foot (3.4b): may press into open ground; loose: out of
 	                            * the ranks, every man where he is; men walking in, this step */
 	float bx0, by0, bx1, by1;  /* bounds of its bodies, last step */
@@ -329,6 +330,35 @@ static void scatter(Crowd *c) {
 
 /* the nearest man of group tgt (or of any enemy group if tgt < 0) to (px, py), within reach:
  * his place in the flat list + 1, or 0 if none */
+static int foe_ok(const Group *G, int gid) {
+	for (int j = 0; j < G->nok; j++) if (G->ok[j] == gid) return 1;
+	return 0;
+}
+
+/* as nearest_foe, but only men of the groups G may step up to */
+static int nearest_foe_ok(Crowd *c, const Group *G, float px, float py, float reach, float *qx, float *qy) {
+	if (G->nok == 0) return 0;
+	float inv = 1.0f / c->cell;
+	int cx = (int)floorf(px * inv), cy = (int)floorf(py * inv), mask = c->hcap - 1;
+	int rings = (int)ceilf(reach * inv);
+	float best = reach * reach; int found = 0;
+	for (int r = 0; r <= rings; r++) {
+		float ring_d = (r - 1) * c->cell;
+		if (found && ring_d > 0 && ring_d * ring_d > best) break;
+		for (int dy = -r; dy <= r; dy++) for (int dx = -r; dx <= r; dx++) {
+			if (dx != -r && dx != r && dy != -r && dy != r) continue;
+			uint32_t h = cell_hash(cx + dx, cy + dy, mask);
+			for (int q = c->cell_start[h]; q < c->cell_start[h + 1]; q++) {
+				int k = c->cell_items[q];
+				if (c->S[k] == G->side || !foe_ok(G, c->mg[k])) continue;
+				float ddx = c->X[k] - px, ddy = c->Y[k] - py, d2 = ddx * ddx + ddy * ddy;
+				if (d2 < best) { best = d2; *qx = c->X[k]; *qy = c->Y[k]; found = k + 1; }
+			}
+		}
+	}
+	return found;
+}
+
 static int nearest_foe(Crowd *c, int side, int tgt, float px, float py, float reach, float *qx, float *qy) {
 	float inv = 1.0f / c->cell;
 	int cx = (int)floorf(px * inv), cy = (int)floorf(py * inv), mask = c->hcap - 1;
@@ -487,7 +517,9 @@ static int enemies_near(Crowd *c, int side, float px, float py, float r, int *nb
  * 9 Dec: counting a man taken by whoever was near, riders side by side left each other gaps).
  * If none within reach is free, the nearest (the body rules keep him behind whoever is there).
  * Returns his index + 1, or 0. */
-static int nearest_free_foe(Crowd *c, int side, float px, float py, float reach, float *qx, float *qy) {
+static int nearest_free_foe(Crowd *c, const Group *G, float px, float py, float reach, float *qx, float *qy) {
+	int side = G->side;
+	if (G->nok == 0) return 0;
 	float inv = 1.0f / FREE_CELL;
 	int cx = (int)floorf(px * inv), cy = (int)floorf(py * inv), mask = free_hcap - 1;
 	int rings = (int)ceilf(reach * inv);
@@ -500,14 +532,14 @@ static int nearest_free_foe(Crowd *c, int side, float px, float py, float reach,
 			uint32_t h = cell_hash(cx + dx, cy + dy, mask);
 			for (int q = free_start[h]; q < free_start[h + 1]; q++) {
 				int k = free_items[q];
-				if (c->S[k] == side) continue;
+				if (c->S[k] == side || !foe_ok(G, c->mg[k])) continue;
 				float ddx = c->X[k] - px, ddy = c->Y[k] - py, d2 = ddx * ddx + ddy * ddy;
 				if (d2 < best && (c->TKD[k] > RIDE_TAKEN || d2 <= (c->TKD[k] + RIDE_TIE) * (c->TKD[k] + RIDE_TIE))) { best = d2; *qx = c->X[k]; *qy = c->Y[k]; found = k + 1; }
 			}
 		}
 	}
 	if (found) return found;
-	return nearest_foe(c, side, -1, px, py, reach, qx, qy);
+	return nearest_foe_ok(c, G, px, py, reach, qx, qy);
 }
 
 /* is a man of his own side standing just before (px, py), the way (hx, hy) faces: along it
@@ -688,7 +720,7 @@ static void targets_task(void *p, int t) {
 					int edge_man = loose || G->kind == 2 || i < G->files || (i >= G->n - G->files && i < G->nl && fabsf(G->lf[i]) > 1.5708f);   /* riders have no ranks (3.4a): any who can, rides up */
 					if (loose && friend_ahead(c, G->side, g, i, G->x[i], G->y[i], gx, gy, FLOW_FILE)) edge_man = 0;   /* one of his own before him */
 					int kf = 0;
-					if (edge_man) kf = nearest_foe(c, G->side, -1, tx, ty, G->kind == 2 ? 6.0f : 3.5f, &qx, &qy);   /* riders too: first one just before his place, as foot (3.4a) */
+					if (edge_man) kf = nearest_foe_ok(c, G, tx, ty, G->kind == 2 ? 6.0f : 3.5f, &qx, &qy);   /* riders too: first one just before his place, as foot (3.4a) */
 					if (kf) {
 						float dx = qx - tx, dy = qy - ty, d = sqrtf(dx * dx + dy * dy);
 						if (d > 1e-4f && (dx * hx + dy * hy) > 0.34f * d) {   /* within 70 degrees of his front */
@@ -735,7 +767,7 @@ static void targets_task(void *p, int t) {
 							 * (Found in play, 9 Dec: going only for an enemy within a few paces of his
 							 * place and before its front, riders on a group's side or rear stood off it.) */
 							float ox = G->x[i], oy = G->y[i];
-							if (near_enemy_box(c, G->side, ox, oy, RIDE_IN_REACH) && (kf = nearest_free_foe(c, G->side, ox, oy, RIDE_IN_REACH, &qx, &qy))) {
+							if (near_enemy_box(c, G->side, ox, oy, RIDE_IN_REACH) && (kf = nearest_free_foe(c, G, ox, oy, RIDE_IN_REACH, &qx, &qy))) {
 								float dx = qx - ox, dy = qy - oy, d = sqrtf(dx * dx + dy * dy);
 								if (d > 1e-4f) {
 									float gap = 0.02f - 0.02f * beat;
@@ -1428,7 +1460,7 @@ typedef struct { const char *name, *sig; int ret; Impl fn; const char *argn[12];
 static void m_group(Crowd *c, Args *a, void *r) {
 	Group *G = grp(c, (int)a->i[0]);
 	if (!G) return;
-	if (!G->used) { G->used = 1; G->catchup = 0.8f; G->tgt = -1; }
+	if (!G->used) { G->used = 1; G->catchup = 0.8f; G->tgt = -1; G->nok = 0; }
 	G->side = (int)a->i[1]; G->kind = (int)a->i[2];
 	G->rad = (float)a->f[4]; G->half = (float)a->f[5]; G->mass = (float)a->f[6] > 0 ? (float)a->f[6] : 1.0f;
 	int n = (int)a->i[3]; if (n < 0) n = 0;
@@ -1486,7 +1518,7 @@ static void m_place(Crowd *c, Args *a, void *r) {
 	for (int i = 0; i < n; i++) { G->x[i] = a->a[i * 3]; G->y[i] = a->a[i * 3 + 1]; G->f[i] = a->a[i * 3 + 2]; G->fresh[i] = 0; G->ox[i] = G->x[i]; G->oy[i] = G->y[i]; G->vx[i] = G->vy[i] = 0.0f; }
 }
 /* anchors([g, x, y, angle, speed, mode, target, dir_x, dir_y, press, catchup, files] per group) */
-#define ANCHOR_N 15
+#define ANCHOR_N 21
 static void m_anchors(Crowd *c, Args *a, void *r) {
 	for (int64_t q = 0; q + ANCHOR_N <= a->an; q += ANCHOR_N) {
 		const float *v = a->a + q;
@@ -1495,6 +1527,8 @@ static void m_anchors(Crowd *c, Args *a, void *r) {
 		G->ax = v[1]; G->ay = v[2]; G->aa = v[3]; G->speed = v[4]; G->mode = (int)v[5]; G->tgt = (int)v[6];
 		G->dirx = v[7]; G->diry = v[8]; G->press = v[9]; G->catchup = v[10]; G->files = (int)v[11];
 		G->flow = v[12] != 0.0f; G->loose = v[13] != 0.0f; G->stepup = v[14] != 0.0f;   /* (3.4c wish 4: his group not fighting, a man with an enemy a few paces before him steps up to him) */
+		G->nok = 0;
+		for (int j = 0; j < 6; j++) if (v[15 + j] >= 0.0f) G->ok[G->nok++] = (int)v[15 + j];
 	}
 }
 static void m_step(Crowd *c, Args *a, void *r) { step(c, (float)a->f[0]); }

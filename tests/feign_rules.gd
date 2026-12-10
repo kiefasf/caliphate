@@ -97,6 +97,7 @@ func _arrange(b, a, ranks: int) -> void:
 func _meet(b, a, e) -> void:
 	e.angle = a.angle + PI
 	e.pos = a.pos + a.facing() * (a.depth() * 0.5 + e.depth() * 0.5 + 0.3)
+	b.begin_fight(a, e)   # (met in a fight already under way: fights start on purpose, 3.4c)
 	b.advance(0.3)
 
 

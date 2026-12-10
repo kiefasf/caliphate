@@ -64,6 +64,13 @@ func _facing(b, a, other) -> void:
 
 
 
+func _order_attack(b, u, t) -> void:
+	b.command({"kind": "attack", "unit": u.id, "target": t.id, "fast": false})
+	b._step()
+	while not u.pending.is_empty():
+		b._step()
+
+
 func _run_for(b, seconds: float) -> void:
 	var end: float = b.time + seconds
 	while b.time < end - 0.0001:
@@ -84,8 +91,9 @@ func _order_move(b, u, to: Vector2) -> void:
 
 
 func _run() -> void:
-	# 1. On the march, it meets an enemy standing at the side of its way: it carries on; the men
-	#    touching him strike as they go, and ours with him a few paces before them step up to him
+	# 1. On the march, an enemy at the side of its way attacks it: it carries on; the men touching
+	#    him strike as they go, and ours with him a few paces before them step up to him (the fight
+	#    is on: he started it on purpose)
 	var fb = await _battle()
 	var b = fb[1]
 	var a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
@@ -94,10 +102,17 @@ func _run() -> void:
 	var right: Vector2 = Vector2.from_angle(a.angle + PI / 2.0)
 	e.w = e.width()
 	e.d = e.depth()
-	e.pos = a.pos + right * (a.width() * 0.5 + e.depth() * 0.5 + 0.05) + Vector2.from_angle(a.angle) * 45.0
+	e.pos = a.pos + right * (a.width() * 0.5 + e.depth() * 0.5 + 0.05)
 	b._step()
 	var p0: Vector2 = a.pos
 	var m0: float = a.men + e.men
+	_order_attack(b, e, a)
+	var w0: float = b.time
+	while not (e in a.engaged) and b.time - w0 < 10.0:
+		b._step()
+	e.attack_target = null   # (he struck, and now holds where he stands: the fight is on, on purpose)
+	p0 = a.pos
+	m0 = a.men + e.men
 	_order_move(b, a, a.pos + Vector2.from_angle(a.angle) * 200.0)
 	var was_fighting := false
 	var met := false
@@ -127,7 +142,7 @@ func _run() -> void:
 	_check(a.state == "fighting" and not a.has_move and e in a.engaged, "into an enemy in its way: it stops at him and fights (%s)" % a.state)
 	_done(fb)
 
-	# 3. Fighting one enemy before it, a second touches its side: with no order it stands and fights both
+	# 3. Attacked by one enemy before it and a second on its side: with no order it stands and fights both
 	fb = await _battle()
 	b = fb[1]
 	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
@@ -138,6 +153,8 @@ func _run() -> void:
 	g.d = g.depth()
 	g.pos = a.pos + Vector2.from_angle(a.angle + PI / 2.0) * (a.width() * 0.5 + g.depth() * 0.5 + 0.05)
 	b._step()
+	_order_attack(b, e, a)   # (both attack it: the fights are on, on purpose)
+	_order_attack(b, g, a)
 	p0 = a.pos
 	_run_for(b, 30.0)
 	_check(a.state == "fighting" and e in a.engaged and g in a.engaged and a.pos.distance_to(p0) < 1.0, "no order: it stands and fights both (%s, moved %.2f m)" % [a.state, a.pos.distance_to(p0)])
@@ -171,6 +188,27 @@ func _run() -> void:
 	_check(e in a.engaged and absf(angle_difference(a.angle, (e.pos - a.pos).angle())) < deg_to_rad(20.0), "sent at an enemy off its side, it turns to face him and meets him (%.0f s; facing off by %.0f deg)" % [b.time - s0, rad_to_deg(absf(angle_difference(a.angle, (e.pos - a.pos).angle())))])
 	_check(front_on, "it meets his front with its front, not its side")
 	_check(b.time - s0 < 150.0, "turning and walking 120 m takes less than creeping sideways would (%.0f s; sideways at a fifth of the pace: %.0f s)" % [b.time - s0, 120.0 / (Rules.pace_speed("infantry", "walk") * 0.2)])
+	_done(fb)
+
+	# 5. Fights start on purpose (your words, 10 Dec 2026): two groups standing 3 m apart, face to
+	#    face, neither sent at the other: their men don't step up, and nobody fights
+	fb = await _battle()
+	b = fb[1]
+	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
+	a.w = a.width()
+	a.d = a.depth()
+	e.w = e.width()
+	e.d = e.depth()
+	e.pos = a.pos + Vector2.from_angle(UP) * (a.d * 0.5 + e.d * 0.5 + 3.0)
+	b._step()
+	m0 = a.men + e.men
+	_run_for(b, 60.0)
+	_check(not (e in a.engaged) and a.state != "fighting" and e.state != "fighting" and m0 - a.men - e.men < 0.001, "3 m apart, neither sent at the other: nobody steps up, nobody fights (%s, %s; %.2f men out)" % [a.state, e.state, m0 - a.men - e.men])
+	# sent at him: now they step up and fight
+	b.command({"kind": "attack", "unit": a.id, "target": e.id, "fast": false})
+	_run_for(b, 60.0)
+	_check(e in a.engaged and m0 - a.men - e.men > 0.0, "sent at him, they close and fight (%.1f men out)" % (m0 - a.men - e.men))
 	_done(fb)
 	print("ALL PASS" if fails == 0 else "%d FAILED" % fails)
 	quit()
