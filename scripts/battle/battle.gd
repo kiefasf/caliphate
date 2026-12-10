@@ -398,9 +398,15 @@ func _apply_order(u, o: Dictionary) -> void:
 					_add_event_for(u.side, "%s: an enemy stands in the way back; %s can't go through him." % [u.name, what])
 					return
 			var lim: Vector3 = Rules.manoeuvre_speeds(u.type, o["kind"])
+			var spd: float = clampf(float(o.get("speed", lim.z)), lim.x, lim.y)
+			if o["kind"] == "feign":
+				var cut = feign_cut_off_by(u, to, spd)
+				if cut != null:
+					_add_event_for(u.side, "%s: no open ground for a feigned retreat there: %s could get into their way first." % [u.name, cut.name])
+					return
 			u.feign = true
 			u.feign_kind = o["kind"]
-			u.feign_speed = clampf(float(o.get("speed", lim.z)), lim.x, lim.y)
+			u.feign_speed = spd
 			u.feign_there = false
 			u.straighten = false
 			u.feign_from = u.pos
@@ -1317,6 +1323,60 @@ func _order_ends(u) -> void:
 		_add_event_about(u, "%s: an enemy stands in their way back; they fight him there.")
 	u.has_move = false
 	u.withdrawing = false
+
+
+## A feigned retreat needs open ground (your words, 11 Dec 2026: "there needs to be mathematically
+## an open area, minimum all round distance for them to be able to attempt such a move").
+## Measured the same day (tests/feign_room_measure.gd): galloping riders need only CONTACT_REACH
+## of room beside the men they pass. What open ground buys is time: no enemy may be able to get
+## into their way before they are past. The riders are s metres along their way after turning
+## about and galloping s, and at the place they turn about again. An enemy standing still needs
+## an order first (the quickest: shouted, then passed along the ranks); one already on the move
+## doesn't. Then he comes at his fastest pace. A friend only may not stand in the way. The enemy
+## they are fighting chases them (10) and is not counted. Returns the first group that could cut
+## them off, or null.
+const FEIGN_SAMPLE := 5.0   # m between the places along the way that are checked
+
+func feign_cut_off_by(u, to: Vector2, speed: float):
+	var run: float = u.pos.distance_to(to)
+	if run < 0.05:
+		return null
+	var dir: Vector2 = (to - u.pos) / run
+	var react: float = 6.0 / WORDS_PER_SEC + Rules.ORDER_DELAY
+	var end_t: float = 2.0 * Rules.TURN_TIME + run / maxf(speed, 0.1)
+	var n: int = maxi(ceili(run / FEIGN_SAMPLE), 1)
+	var p0: Vector2 = u.pos
+	var found = null
+	for o in units:
+		if o == u or not o.is_active() or o in u.engaged:
+			continue
+		var foe: bool = o.side != u.side
+		var v: float = Rules.pace_speed(o.type, "charge")
+		var on_move: bool = o.has_move or o.attack_target != null or o.feign or o.col or o.join_with != null
+		var lead: float = 0.0 if on_move else react
+		var most: float = CONTACT_REACH + v * maxf(end_t - lead, 0.0) if foe else 0.0
+		# (far from the whole way: nothing to look at)
+		var near_way: float = Geometry2D.get_closest_point_to_segment(o.pos, p0, to).distance_to(o.pos)
+		if near_way - o.radius() - u.radius() > most:
+			continue
+		for i in n + 1:
+			var s: float = minf(i * FEIGN_SAMPLE, run)
+			if not foe and s < u.depth():
+				continue   # (friends beside them where they stand: the riders leave that ground)
+			var need := 0.0
+			if foe:
+				var t: float = Rules.TURN_TIME + s / maxf(speed, 0.1) + (Rules.TURN_TIME if i == n else 0.0)
+				need = CONTACT_REACH + v * maxf(t - lead, 0.0)
+			u.pos = p0 + dir * s
+			var gap: float = -_depth(u, o)
+			u.pos = p0
+			if gap < need or (not foe and gap <= 0.0):
+				found = o
+				break
+		if found != null:
+			break
+	u.pos = p0
+	return found
 
 ## Formations are solid: men can't walk through other men. A formation's move this step
 ## is only kept if it goes no deeper into any other formation, friend or foe, even one it is
@@ -4844,6 +4904,8 @@ func _order_mode_input(event: InputEvent) -> bool:
 			if order_mode["kind"] in ["feign", "backstep"]:
 				if (g["pos"] - u.pos).dot(u.facing()) > -1.0:
 					return true   # only behind the group (6.4): the cursor shows it in red
+				if order_mode["kind"] == "feign" and feign_cut_off_by(u, g["pos"], order_mode["speed"]) != null:
+					return true   # no open ground there: the cursor shows it in red
 				command({"kind": order_mode["kind"], "unit": u.id, "pos": g["pos"], "speed": order_mode["speed"]})
 				order_mode = {}
 				return true
@@ -5070,6 +5132,10 @@ func _draw_feign_ghost(u, g: Dictionary, z: float) -> void:
 	var wings: bool = kind == "wings"
 	var back: float = -(p - u.pos).dot(f)
 	var ok := back > 1.0 if not wings else back < -1.0
+	var cut = null   # (a feigned retreat needs open ground: no enemy able to get into the way first)
+	if ok and kind == "feign":
+		cut = feign_cut_off_by(u, p, order_mode["speed"])
+		ok = cut == null
 	var line := Color(0.95, 0.82, 0.45, 0.9) if ok else Color(0.85, 0.2, 0.15, 0.9)
 	if g["snapped"]:
 		var reach: float = absf(back) + 400.0 / z
@@ -5125,6 +5191,8 @@ func _draw_feign_ghost(u, g: Dictionary, z: float) -> void:
 					hint = "%d deep, %d m wide: the ends reach only part of %s's flanks (about %d m closes it)  ·  right-click cancels" % [rk, roundi(sz.x), e.name, roundi(need)]
 				break
 		_draw_slip(text, hint, z)
+	elif cut != null:
+		_draw_slip("No open ground: %s could get into their way first" % cut.name, "Move the cursor where the way back is clear  ·  right-click cancels", z, true)
 	elif wings:
 		_draw_slip("Only in front of the group: the ends go forward", "Move the cursor in front of them  ·  right-click cancels", z, true)
 	else:

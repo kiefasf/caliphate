@@ -264,5 +264,33 @@ func _run() -> void:
 	_no_idle(b, "join")
 	_done(fb)
 
+	# 10. Open ground for a feigned retreat (11 Dec 2026): no enemy may be able to get into the
+	# riders' way before they are past; a friend only may not stand in it
+	var room := func(where: String) -> bool:
+		var fb2: Array = await _battle()
+		var b2 = fb2[1]
+		var r = _unit(b2, 0, "mobile", 1000, 4, AT, UP)
+		var half: float = r.width() * 0.5
+		match where:
+			"foot_far":     _unit(b2, 1, "infantry", 1200, 8, AT + Vector2(half + 80.0 + 75.0, 150), UP)
+			"foot_at_place": _unit(b2, 1, "infantry", 1200, 8, AT + Vector2(half + 10.0 + 75.0, 300), UP)
+			"riders_side":  _unit(b2, 1, "light_cav", 500, 4, AT + Vector2(half + 150.0 + 60.0, 150), UP)
+			"friend_in_way": _unit(b2, 0, "infantry", 1200, 8, AT + Vector2(0, 200), UP)
+			"friend_beside": _unit(b2, 0, "infantry", 1200, 8, AT + Vector2(half + 1.0 + 75.0, 0), UP)
+			"fighting":
+				var g = _unit(b2, 1, "infantry", 300, 8, Vector2.ZERO, 0.0)
+				_facing(r, g)
+				b2.begin_fight(r, g)
+		_order(b2, r, {"kind": "feign", "pos": AT + Vector2(0, 300)})
+		var went: bool = r.feign
+		_done(fb2)
+		return went
+	_check(await room.call("foot_far"), "open ground: foot standing 80 m beside the way can't get there first; the feign goes")
+	_check(not await room.call("foot_at_place"), "open ground: foot standing 10 m beside the place could; the feign is refused")
+	_check(not await room.call("riders_side"), "open ground: enemy riders 150 m beside the way could cut them off; refused")
+	_check(not await room.call("friend_in_way"), "open ground: a friend standing in the way back; refused")
+	_check(await room.call("friend_beside"), "open ground: a friend standing beside them where they start; the feign goes")
+	_check(await room.call("fighting"), "open ground: the enemy they are fighting is not counted (he chases them); the feign goes")
+
 	print("ALL PASS" if fails == 0 else "%d FAILED" % fails)
 	quit(1 if fails > 0 else 0)

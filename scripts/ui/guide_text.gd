@@ -225,6 +225,7 @@ static func pages() -> Array:
 		["p", "The enemy may see it coming and not follow, or send riders to close the gap."],
 		["h2", "The feigned retreat"],
 		["p", "The riders turn and gallop back as if beaten, to where you click, then turn to face the enemy again. Whoever was fighting them follows, out of their own line. [i]Pull up[/i] stops your riders where they are."],
+		["p", "It needs open ground. No enemy may be able to get into their way before they are past: a group standing still needs about 9 s for an order to reach it, then comes at its fastest, so foot must stand farther off than enemy riders do. The cursor turns red where the way back isn't open and names the group that could cut them off. A friend only must not stand in the way."],
 	]})
 	p.append({"head": "The Mobile Unit", "blocks": [
 		["h2", "Charge along a route"],

@@ -264,12 +264,15 @@ func _break_off(h, theirs: Array) -> void:
 			best = maxf(best, _rear_rate(h, t))
 	if best <= 0.0 or (not loose and r.x * BETTER >= best):
 		return   # nothing better to ride for
+	var back: Vector2 = h.pos - h.facing() * BREAK_BACK
+	back = Vector2(clampf(back.x, 80.0, battle.field.SIZE.x - 80.0), clampf(back.y, 80.0, battle.field.SIZE.y - 80.0))
+	var spd: float = Rules.manoeuvre_speeds(h.type, "feign").y
+	if battle.feign_cut_off_by(h, back, spd) != null:
+		return   # no open ground behind them: the same rule as for the player (11 Dec 2026)
 	_broke[h.id] = battle.time
 	_face_since.erase(h.id)
 	_plan.erase(h.id)
-	var back: Vector2 = h.pos - h.facing() * BREAK_BACK
-	back = Vector2(clampf(back.x, 80.0, battle.field.SIZE.x - 80.0), clampf(back.y, 80.0, battle.field.SIZE.y - 80.0))
-	_send(h, {"kind": "feign", "pos": back, "speed": Rules.manoeuvre_speeds(h.type, "feign").y})
+	_send(h, {"kind": "feign", "pos": back, "speed": spd})
 
 
 ## Ride round to t's rear and charge it.
