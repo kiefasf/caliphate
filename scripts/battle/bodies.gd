@@ -26,6 +26,7 @@ const RIDER_MASS := 4.0                     # a horse shoulders a man aside, not
 ## (each to his own rhythm), so the two front ranks stand body to body (8.1): enough to close
 ## the half rank-gap of both sides.
 const PRESS := 0.9
+const STEP_UP_NEAR := 8.0   # (m: an enemy group this near, beyond the few paces a man steps up, with room to spare)
 
 var battle
 var crowd: RefCounted
@@ -176,13 +177,32 @@ func begin(dt: float, later: bool) -> void:
 		var catchup := 0.8 if k != 2 else 2.5
 		if u.state == "routing":
 			catchup = 0.6   # re-forming: they walk back into their ranks
-		an.append_array([u.id, u.pos.x, u.pos.y, u.angle, speed, mode, foe_id, dir.x, dir.y, press, catchup, Rules.files_of(n, u.shape()), 1.0 if flow else 0.0, 1.0 if u.loose and u.state != "routing" else 0.0])
+		an.append_array([u.id, u.pos.x, u.pos.y, u.angle, speed, mode, foe_id, dir.x, dir.y, press, catchup, Rules.files_of(n, u.shape()), 1.0 if flow else 0.0, 1.0 if u.loose and u.state != "routing" else 0.0, 1.0 if press == 0.0 and mode == M_SLOTS and _steps_up(u) else 0.0])
 	crowd.anchors(an)
 	if later:
 		crowd.step_later(dt)
 	else:
 		crowd.step(dt)
 
+
+
+## Wish 4 (3.4c): a man with an enemy a few paces before him steps up to him, whatever his group
+## is doing, as fighting men do (built 10 Dec 2026). Not archers (they never close with the
+## enemy, 9.1), a shield wall or men under arrows (they stand), men stepping back (a pause, a U,
+## a feigned retreat, pulling out of a fight), a U (its ends walk their own paths), a column, nor
+## while every fight it is in pauses.
+## Only near an enemy group, so the search for enemy men costs nothing on the march.
+func _steps_up(u) -> bool:
+	if u.state == "routing" or u.state == "gone" or u.col or u.type == "archers" or u.shield or u.cover:
+		return false
+	if u.feign or u.withdrawing or u.step_back > 0.0 or battle._all_paused(u):
+		return false
+	if u.bend > 0.0 or u.straighten:
+		return false   # (a U: its ends walk their own paths round him in files, 6.4; found 10 Dec 2026, men stepping up off those paths slowed the closing)
+	for e in battle.units:
+		if e.side != u.side and e.state != "gone" and e.state != "routing" and battle._dist_to_block(u.pos, e) - 0.5 * Vector2(u.w, u.d).length() < STEP_UP_NEAR:
+			return true
+	return false
 
 ## The second half: the touches come back, and the groups that follow their men move with them.
 func finish() -> void:

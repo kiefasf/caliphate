@@ -665,15 +665,15 @@ func _engage_refresh() -> void:
 		_eng_text.text = "In shield wall the group holds where it stands. Leave the shield wall to push or give ground."
 		_eng_effect.text = ""
 	elif r < 0.0:
-		_eng_text.text = "Only while the group is face to face with an enemy group (pauses in the fighting too). It isn't now."
+		_eng_text.text = "Only while the group fights one enemy group alone, face to face, with no other enemy touching it (pauses in the fighting too). It isn't now."
 		_eng_effect.text = ""
 	else:
 		if r > 1.0:
-			_eng_text.text = "You outnumber the enemy before you %s to 1: you can push, hold or give ground." % _ratio_text(r)
+			_eng_text.text = "Where your fronts meet you outnumber him %s to 1: you can push, hold or give ground." % _ratio_text(r)
 		elif r >= 1.0:
-			_eng_text.text = "Even numbers, 1 to 1: you can hold or give ground, not push."
+			_eng_text.text = "Where your fronts meet the numbers are even, 1 to 1: you can hold or give ground, not push."
 		else:
-			_eng_text.text = "The enemy outnumbers you %s to 1: you can only give ground." % _ratio_text(1.0 / maxf(r, 0.001))
+			_eng_text.text = "Where your fronts meet he outnumbers you %s to 1: you can only give ground." % _ratio_text(1.0 / maxf(r, 0.001))
 		match shown:
 			"push":
 				_eng_effect.text = "Pushing them back at %s while the fighting lasts." % pace.call(minf(Rules.PUSH_K * (r - 1.0), Rules.PUSH_MAX))

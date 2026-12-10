@@ -438,13 +438,15 @@ func _apply_order(u, o: Dictionary) -> void:
 			# Already fighting: only a move back out of the fight is a withdrawal. A move on
 			# towards the enemy (an order that was sent before they met) is already done: they
 			# are in contact, so they stay and fight.
-			if not u.engaged.is_empty() and (o["pos"] - u.pos).dot(u.facing()) >= 0.0:
-				return
+			# (3.4c rule 1: only into an enemy in the way; past one touching its side it carries on)
+			for e in u.engaged:
+				if e.state != "routing" and _in_way(u, e, o["pos"]):
+					return
 			u.attack_target = null
 			u.has_move = true
 			u.move_target = o["pos"]
 			u.fast = o["fast"]
-			u.withdrawing = not u.engaged.is_empty()
+			u.withdrawing = u.state == "fighting"   # (pulling out of a fight it is in; a group only brushed by an enemy at its side carries on, 3.4c rule 1)
 		"fire":
 			# shoot at that group, and only at it, till told otherwise (9.1)
 			var ft = unit_by_id(int(o["target"]))
@@ -889,17 +891,17 @@ const EDGES := ["front", "side", "rear"]
 ## turned about in a feigned retreat is struck on his back, which is the group's front.
 func _touch_list(u, foe, ea: String, eb: String, ha: Array, hb: Array) -> Array:
 	var by := {}
-	by[ea + "|" + eb] = {"foe": foe, "edge": ea, "foe_edge": eb, "foe_men": 0.0, "my_men": 0.0}
+	by[ea + "|" + eb] = {"foe": foe, "edge": ea, "foe_edge": eb, "foe_men": 0.0, "my_men": 0.0, "block": true}
 	for e in 3:
 		if ha[e] > 0.0:
 			var k := _group_edge(u, EDGES[e], ea) + "|" + _striker_edge(foe, eb)
 			if not by.has(k):
-				by[k] = {"foe": foe, "edge": k.get_slice("|", 0), "foe_edge": k.get_slice("|", 1), "foe_men": 0.0, "my_men": 0.0}
+				by[k] = {"foe": foe, "edge": k.get_slice("|", 0), "foe_edge": k.get_slice("|", 1), "foe_men": 0.0, "my_men": 0.0, "block": false}
 			by[k]["foe_men"] += ha[e]
 		if hb[e] > 0.0:
 			var k := _striker_edge(u, ea) + "|" + _group_edge(foe, EDGES[e], eb)
 			if not by.has(k):
-				by[k] = {"foe": foe, "edge": k.get_slice("|", 0), "foe_edge": k.get_slice("|", 1), "foe_men": 0.0, "my_men": 0.0}
+				by[k] = {"foe": foe, "edge": k.get_slice("|", 0), "foe_edge": k.get_slice("|", 1), "foe_men": 0.0, "my_men": 0.0, "block": false}
 			by[k]["my_men"] += hb[e]
 	return by.values()
 
@@ -1233,6 +1235,38 @@ func _clear(u, others: Array, was: Dictionary) -> bool:
 	return true
 
 
+
+## Does an order take u into this enemy: would going on towards its goal, as far as the reach at
+## which groups meet and a little more, walk it into him? Going along his side (its way passing
+## clear of him), or away, does not. (Found 10 Dec 2026: counting a step merely nearer as "into
+## him", a group marching past the end of an enemy line beside its way stopped to fight it.)
+func _in_way(u, e, goal: Vector2) -> bool:
+	var d: Vector2 = goal - u.pos
+	if d.length() < 0.05:
+		return false
+	var before: float = _depth(u, e)
+	var p: Vector2 = u.pos
+	u.pos = p + d.normalized() * minf(CONTACT_REACH + 0.5, d.length())
+	var after: float = _depth(u, e)
+	u.pos = p
+	return after > 0.0 and after > before + 0.05
+
+
+## Has u an order that takes it on past the enemies its men are touching (3.4c rule 1)? Not when it
+## has none, nor when one of them is the group it was sent at, or stands in its way.
+func _carries_on(u) -> bool:
+	var goal := Vector2.INF
+	if u.has_move:
+		goal = u.move_target
+	elif u.attack_target != null and u.attack_target.state != "gone":
+		goal = u.attack_target.pos
+	if goal == Vector2.INF:
+		return false
+	for e in u.engaged:
+		if e.state != "routing" and (e == u.attack_target or _in_way(u, e, goal)):
+			return false
+	return true
+
 ## Formations are solid: men can't walk through other men. A formation's move this step
 ## is only kept if it goes no deeper into any other formation, friend or foe, even one it is
 ## already touching. If it would, the
@@ -1480,7 +1514,12 @@ func _update_unit(u, dt: float) -> void:
 			if e.state != "routing":
 				only_runners = false
 				break
-	if not u.engaged.is_empty() and not u.withdrawing and not only_runners:
+	# a man touching an enemy fights him; the rest of his group carries on with its order (3.4c rule 1,
+	# decided 8 Dec 2026, built 10 Dec). The group stops and fights only when an enemy stands in
+	# the way of its order (or it has none: it holds where it stands, and fights there). Carrying
+	# on, the men touching him strike as they go, in their places in the ranks, and pulling away
+	# costs blood as falling back does (3.4a B; your choice, 10 Dec: "Strike as they go").
+	if not u.engaged.is_empty() and not u.withdrawing and not only_runners and not _carries_on(u):
 		u.state = "fighting"
 		u.has_move = false
 		u.fight_time += dt
@@ -1540,6 +1579,22 @@ func _update_unit(u, dt: float) -> void:
 
 
 
+
+## How far e is straight before u's front, along the way u faces (INF if no part of him is before
+## its front). Found 10 Dec 2026: measured as the blocks' smallest overlap, an enemy off past the end
+## of a group's line counted its distance along the line as a gap ahead, and the group closing
+## it slid sideways into him.
+func _gap_before(u, e) -> float:
+	var local: Vector2 = (e.pos - u.pos).rotated(-u.angle)
+	var rel: float = e.angle - u.angle
+	var c := absf(cos(rel))
+	var s := absf(sin(rel))
+	var bf: float = c * e.d * 0.5 + s * e.w * 0.5
+	var bl: float = s * e.d * 0.5 + c * e.w * 0.5
+	if local.x <= 0.0 or u.w * 0.5 + bl - absf(local.y) <= 0.0:
+		return INF
+	return local.x - u.d * 0.5 - bf
+
 ## The smallest gap between u's front and an enemy's front facing it, in metres (0 if any
 ## is touching or pausing; only enemies straight before it: none on its sides).
 func _front_gap(u) -> float:
@@ -1548,9 +1603,11 @@ func _front_gap(u) -> float:
 	for t in u.touches:
 		var e = t["foe"]
 		# (striking his side or back with our front, we keep on him too as he moves)
-		if t["edge"] != "front" or e.state == "routing" or _paused(u, e) or e.loose:
-			continue   # (a loose enemy's men are not where his ranks would be: his men step up, not the group)
-		var d: float = -_depth(u, e)
+		if t["edge"] != "front" or e.state == "routing" or _paused(u, e) or e.loose or e.bend > 0.0 or e.feign:
+			continue   # (a loose enemy's men are not where his ranks would be, nor are a U's or a line stepping back: his men step up, not the group. Found 9 Dec 2026: a group on Push followed a backstep U's centre as a block, and his men never spilled into the U)
+		var d: float = _gap_before(u, e)
+		if d == INF:
+			continue   # (not straight before its front: off past its end, he is no gap to close)
 		if not any or d < g:
 			g = d
 			any = true
@@ -1689,28 +1746,58 @@ func burst_left(u, foe) -> float:
 	return (Rules.PAUSE if p["pause"] else Rules.BURST) - p["t"]
 
 
-## Pushing (7.3). For each group, r = men of all enemy groups touching its front with their
-## own front ÷ its men. Above 1 the enemy pushes it back at v = 0.1 x (r - 1) m/s, at most
+## Pushing (7.3). r = his men in the front ÷ ours (front_ratio, below). Above 1 the enemy pushes it back at v = 0.1 x (r - 1) m/s, at most
 ## 0.3, and the pushers follow. A group on "hold" doesn't push; on "give" it steps back at
 ## 0.1 m/s. Nothing moves during a pause. (The slider itself comes with the pop-up, step 4.)
-## The engagement slider's ratio (7.3) for group u: for each enemy group it meets front to
-## front, the men of all our groups pressing that enemy's front ÷ that enemy's men. The
-## smallest of them: it can press on only if it outnumbers every enemy before it.
-## -1: not face to face with anyone (the slider is then not in use). Pauses count: the two
-## lines still face each other.
+## Pushing and the slider (7.3). Your words, 9 Dec 2026: "the slider should grey out when another
+## enemy touches you from behind because you have no way of pushing or doing anything. Should
+## only be available during one group facing another." So a group may push, hold or give ground
+## only while it touches one enemy group alone, block front to block front (the groups' own
+## edges, not where a few men have curled round a corner), and that enemy touches no one else of
+## ours either. r counts only the men where the two fronts meet (decided 8 Dec 2026, built 9 Dec):
+## the men in the files of each group that stand along the stretch its front touches the other's
+## (your words, 9 Dec: "build it"); men out at the ends of a line, facing nobody, add nothing.
+## r = ours there ÷ his there. Any other enemy touching it anywhere, and its slider is greyed: it
+## can't push, hold or give ground. The enemy before it keeps his own slider while it is the only
+## group he fights, so he can still push it (10 Dec 2026: greying both, a group struck in the rear
+## was no longer pushed by the enemy before it, and that was not the rule). Only one of the two can
+## have r above 1, so both never push at once.
+## -1: not one against one (the slider is then not in use). Pauses count: the two lines still
+## face each other.
 func front_ratio(u) -> float:
-	var r := -1.0
-	for t in u.touches:
-		var b = t["foe"]
-		if t["edge"] != "front" or t["foe_edge"] != "front" or b.state == "routing":
+	var a = _only_foe(u)
+	if a == null or not (a in _front_foes(u)):
+		return -1.0
+	return _men_at_front(u, a) / maxf(_men_at_front(a, u), 1.0)
+
+
+## The men of u in the files along the stretch of its front that a's block covers (every file
+## of a group holds the same men, so it is that share of the group).
+func _men_at_front(u, a) -> float:
+	return u.men * clampf(_overlap_len(u, a, "front") / maxf(u.w, 0.01), 0.0, 1.0)
+
+
+## The one enemy group u is in contact with, if only one (men running away don't count).
+func _only_foe(u):
+	if u.state == "gone" or u.state == "routing":
+		return null
+	var one = null
+	for e in u.engaged:
+		if e.state == "routing" or e == one:
 			continue
-		var ours := 0.0
-		for t2 in b.touches:
-			if t2["edge"] == "front" and t2["foe_edge"] == "front" and t2["foe"].state != "routing":
-				ours += t2["foe"].men
-		var rb: float = ours / maxf(b.men, 1.0)
-		r = rb if r < 0.0 else minf(r, rb)
-	return r
+		if one != null:
+			return null
+		one = e
+	return one
+
+
+## The enemy groups u stands block front to block front with (still standing, not running).
+func _front_foes(u) -> Array:
+	var out: Array = []
+	for t in u.touches:
+		if t.get("block", false) and t["edge"] == "front" and t["foe_edge"] == "front" and t["foe"].state != "routing" and not (t["foe"] in out):
+			out.append(t["foe"])
+	return out
 
 
 ## Where the slider may stand (7.3): Push above 1 to 1 (and it moves there by itself when the
@@ -1738,24 +1825,29 @@ func _update_push() -> void:
 	for b in units:
 		if b.state == "gone" or b.state == "routing":
 			continue
-		var front_men := 0.0
+		var facing := false
 		var pushers: Array = []
-		for t in b.touches:
-			var a = t["foe"]
-			if t["edge"] == "front" and t["foe_edge"] == "front" and a.state != "routing" and not _paused(a, b):
-				front_men += a.men
-				if a.engage == "push" and not a.shield and not a.feign:   # in shield wall it holds; stepping back into a U it pushes no one
-					pushers.append(a)
+		for a in _front_foes(b):
+			if _paused(a, b):
+				continue
+			facing = true
+			if a.engage == "push" and not a.shield and not a.feign:   # in shield wall it holds; stepping back into a U it pushes no one
+				pushers.append(a)
 		# giving ground of its own will (when outnumbered it is only pushed: below)
-		if b.engage == "give" and not b.shield and front_men > 0.0 and b.ratio >= 1.0:
+		if b.engage == "give" and not b.shield and facing and b.ratio >= 1.0:
 			b.push = minf(b.push, -Rules.GIVE_GROUND)
-		var r: float = front_men / maxf(b.men, 1.0)
-		if r <= 1.0 or pushers.is_empty():
+		# each pusher by his own count where the fronts meet (front_ratio), whether or not b's slider is
+		# greyed: the fastest sets the pace
+		var r := 0.0
+		for a in pushers:
+			r = maxf(r, a.ratio)
+		if r <= 1.0 or pushers.is_empty() or b.feign or b.bend > 0.0:   # (stepping back on purpose, or standing in a U, it is not shoved back as one block: a U's ends hold their ground and its centre gives way by stepping back; his men press in on their own (3.4b). Found 9 Dec 2026: counting the men where the fronts meet, the enemy before a thin U outnumbered its centre and shoved the whole U back, ends and all, so they never closed behind him)
 			continue
 		var v: float = minf(Rules.PUSH_K * (r - 1.0), Rules.PUSH_MAX)
 		b.push = minf(b.push, -v)
 		for a in pushers:
-			a.push = maxf(a.push, v)
+			if a.ratio > 1.0:
+				a.push = maxf(a.push, v)
 
 
 ## Men put out of the fight (8.2, 8.3). Each enemy man in contact puts out k of ours a minute,

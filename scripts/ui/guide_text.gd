@@ -140,6 +140,7 @@ static func pages() -> Array:
 	p.append({"head": "How Soldiers Fight", "blocks": [
 		["h1", "V", "How Soldiers Fight"],
 		["p", "Only soldiers who touch the enemy fight. Every enemy soldier touching your group takes some of your soldiers out of the fight each minute. How many depends on where the blow lands: front, side or back."],
+		["p", "A group stops to fight only when an enemy stands in its way, or when it has no order. Marching past an enemy that touches its side, it keeps marching: the soldiers touching him strike him as they go, and he strikes them."],
 		["sketch", "edges", "Soldiers taken out each minute by one enemy soldier, by where the blow lands.", 240],
 		["p", "The blows add up, and the soldier who is hit is the one who falls. A soldier with enemies on several sides falls fastest. A surrounded crowd is cut down from the outside in. When a soldier falls, the one behind steps forward into the gap."],
 	]})
@@ -154,7 +155,7 @@ static func pages() -> Array:
 		["h2", "Running soldiers"],
 		["p", "Soldiers facing away from the enemy don't fight back. Running soldiers are cut down at %s a minute by each rider and %s by each soldier on foot." % [_n(Rules.KILL_CHASE_RIDER), _n(Rules.KILL_CHASE_FOOT)]],
 		["h2", "Pushing"],
-		["p", "The side with more soldiers pushing on a front drives the other back, up to %s m a minute. The Engagement slider sets whether your soldiers give ground, hold, or push." % _n(Rules.PUSH_MAX * 60.0)],
+		["p", "When one of your groups fights one enemy group alone, face to face, the one with more soldiers where the two fronts meet (counting each file from front to back, not the men out at the ends who face nobody) drives the other back, up to %s m a minute. The Engagement slider sets whether your soldiers give ground, hold, or push. As soon as a second enemy group touches your group, its slider goes grey: it can only take what comes. The enemy group before it can still push it if he fights only your group, but with enemies behind it your group has nowhere to go back to." % _n(Rules.PUSH_MAX * 60.0)],
 	]})
 
 	# ---- VI. The danger bar

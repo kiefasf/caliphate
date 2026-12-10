@@ -191,7 +191,9 @@ func _run() -> void:
 		b.advance(1.0)
 	while not (a in e.engaged) and b.time - t3 < 200.0:
 		b.advance(0.5)   # (he follows a few metres behind the stepping line)
-	_check(a.bend > 39.0 and a in e.engaged, "he followed them into the U (touching; the ends %.0f m ahead)" % a.bend)
+	# (the ends hold their ground and the centre goes to the place: 40 m, less what he pushed it back
+	# while the order was on its way, outnumbering it where the fronts meet, 7.3)
+	_check(a.bend > 38.0 and a in e.engaged, "he followed them into the U (touching; the ends %.1f m ahead)" % a.bend)
 
 	# 4. the ends close round him in a column of files, at the walk
 	b.running_rules = false
@@ -264,7 +266,9 @@ func _run() -> void:
 	var bar0: float = e.bar
 	var lost0: float = e.men
 	b.advance(60.0)
-	_check(e.bar > bar0 and e.men < lost0, "trapped, the enemy's danger bar keeps rising (%.0f%% to %.0f%% in a minute, %.0f men lost)" % [100.0 * bar0, 100.0 * e.bar, lost0 - e.men])
+	# (his bar is losses so far plus those still to come at the rates touching him, so it wobbles
+	# as our men reaching his ragged back come and go; what the U does is keep killing him)
+	_check(e.trapped and lost0 - e.men > 3.0, "trapped, the enemy keeps losing men (%.1f in a minute; his bar %.0f%% to %.0f%%)" % [lost0 - e.men, 100.0 * bar0, 100.0 * e.bar])
 	var news := false
 	for ev in b.events:
 		news = news or "surrounded" in ev

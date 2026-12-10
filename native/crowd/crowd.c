@@ -168,7 +168,7 @@ typedef struct {
 	int crowded;               /* this step: how many groups of his side are within reach of seeing a bump coming (move) */
 	int nbr[8];                /* which (the first 8; more and every man looks) */
 	float most;                /* this step: the furthest any of its men means to go (own_step_path) */
-	int flow, loose, flowing;  /* engaged foot (3.4b): may press into open ground; loose: out of
+	int flow, loose, flowing, stepup;  /* engaged foot (3.4b): may press into open ground; loose: out of
 	                            * the ranks, every man where he is; men walking in, this step */
 	float bx0, by0, bx1, by1;  /* bounds of its bodies, last step */
 } Group;
@@ -677,8 +677,8 @@ static void targets_task(void *p, int t) {
 					/* the fight pausing, or the enemy stepped away: he presses on only into open
 					 * ground; in the ranks only toward an enemy well before his place (3.4b) */
 					if (G->flow) flow_man(c, G, g, i, loose ? G->x[i] : tx, loose ? G->y[i] : ty, loose ? gx : cosf(tf), loose ? gy : sinf(tf), loose ? 0.0f : FLOW_MIN, &tx, &ty, &tf);
-				} else if (G->press != 0.0f) {
-					/* In the fight. A man with an enemy within a few paces before him steps up to
+				} else if (G->press != 0.0f || G->stepup) {
+					/* In the fight, or (stepup) not, but with an enemy a few paces before him (3.4c wish 4). A man with an enemy within a few paces before him steps up to
 					 * him, body to body, and presses on him to his own rhythm; the rest lean in
 					 * behind them the way they face. */
 					float ph = (float)i * 2.3999632f, beat = 0.75f + 0.25f * sinf(c->time * 1.9f + ph);
@@ -726,7 +726,7 @@ static void targets_task(void *p, int t) {
 					/* (one of his own just before his place, up -1, or just before him: he stays behind him,
 					 * as before; play, 9 Dec: riders of the ranks behind, riding round, were struck on the
 					 * side by the enemy's other men and broke) */
-					if (G->kind == 2 && up == 0 && !friend_ahead(c, G->side, g, i, G->x[i], G->y[i], hx, hy, RIDE_BEHIND)) {
+					if (G->kind == 2 && G->press != 0.0f && up == 0 && !friend_ahead(c, G->side, g, i, G->x[i], G->y[i], hx, hy, RIDE_BEHIND)) {   /* (riding round for the enemy is the fight's, not the step-up's) */
 							/* riders (3.4a: "they surge round an enemy, each rider riding in until he
 							 * touches an enemy man; those who can't reach flow on round the sides"): one with
 							 * nobody just before his place goes for the nearest
@@ -791,7 +791,12 @@ static void targets_task(void *p, int t) {
 							float bx, by;
 							if (nearest_foe(c, G->side, -1, tx, ty, 1.6f, &bx, &by) && (bx - tx) * hx + (by - ty) * hy < 0.0f) held = 1;
 						}
-						if (!held) { float push = G->press * beat; tx += hx * push; ty += hy * push; }
+						if (!held && G->press != 0.0f) { float push = G->press * beat; tx += hx * push; ty += hy * push; }
+						else if (G->press == 0.0f && G->speed > 0.05f && G->mode != M_SURGE) {
+							/* not fighting, nobody to step up to: on the march he drifts round his place, as below */
+							tx += sinf(c->time * 0.9f + (float)(i % 37) * 1.7f) * 0.14f;
+							ty += cosf(c->time * 0.7f + (float)(i % 41) * 2.3f) * 0.14f;
+						}
 					}
 				} else if (G->speed > 0.05f && G->mode != M_SURGE) {
 					/* on the march each drifts a little round his place, at most 20 cm (3.4) */
@@ -1339,7 +1344,7 @@ static void diag_count(Crowd *c, int slot) {
 static void step(Crowd *c, float dt) {
 	int64_t pa = prof_now();
 	int seek = 0;
-	for (int g = 0; g < c->ng; g++) if (c->gs[g].used && (c->gs[g].mode == M_SURGE || c->gs[g].mode == M_FLEE || c->gs[g].press != 0.0f || c->gs[g].flow || c->gs[g].loose)) seek = 1;
+	for (int g = 0; g < c->ng; g++) if (c->gs[g].used && (c->gs[g].mode == M_SURGE || c->gs[g].mode == M_FLEE || c->gs[g].press != 0.0f || c->gs[g].stepup || c->gs[g].flow || c->gs[g].loose)) seek = 1;
 	/* how fast each man went last step, shoves and all (for seeing a bump coming) */
 	for (int g = 0; g < c->ng; g++) {
 		Group *G = &c->gs[g];
@@ -1481,7 +1486,7 @@ static void m_place(Crowd *c, Args *a, void *r) {
 	for (int i = 0; i < n; i++) { G->x[i] = a->a[i * 3]; G->y[i] = a->a[i * 3 + 1]; G->f[i] = a->a[i * 3 + 2]; G->fresh[i] = 0; G->ox[i] = G->x[i]; G->oy[i] = G->y[i]; G->vx[i] = G->vy[i] = 0.0f; }
 }
 /* anchors([g, x, y, angle, speed, mode, target, dir_x, dir_y, press, catchup, files] per group) */
-#define ANCHOR_N 14
+#define ANCHOR_N 15
 static void m_anchors(Crowd *c, Args *a, void *r) {
 	for (int64_t q = 0; q + ANCHOR_N <= a->an; q += ANCHOR_N) {
 		const float *v = a->a + q;
@@ -1489,7 +1494,7 @@ static void m_anchors(Crowd *c, Args *a, void *r) {
 		if (!G || !G->used) continue;
 		G->ax = v[1]; G->ay = v[2]; G->aa = v[3]; G->speed = v[4]; G->mode = (int)v[5]; G->tgt = (int)v[6];
 		G->dirx = v[7]; G->diry = v[8]; G->press = v[9]; G->catchup = v[10]; G->files = (int)v[11];
-		G->flow = v[12] != 0.0f; G->loose = v[13] != 0.0f;
+		G->flow = v[12] != 0.0f; G->loose = v[13] != 0.0f; G->stepup = v[14] != 0.0f;   /* (3.4c wish 4: his group not fighting, a man with an enemy a few paces before him steps up to him) */
 	}
 }
 static void m_step(Crowd *c, Args *a, void *r) { step(c, (float)a->f[0]); }

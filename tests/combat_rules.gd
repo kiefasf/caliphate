@@ -180,10 +180,11 @@ func _run() -> void:
 	_check(absf((m0 - a.men) - killing / 600.0) < 0.02, "it loses %.2f a minute (%.1f riders on average x %s)" % [m0 - a.men, struck / 600.0, str(Rules.KILL["side"])])
 	_done(fb)
 
-	# 4. Pushing: 1,500 against 1,000, r = 1.5, so 0.05 m/s = 3 m a minute.
+	# 4. Pushing: 1,500 against 1,000, r = 1.5, so 0.05 m/s = 3 m a minute. Only the men where the
+	#    fronts meet count (7.3), so the 1,500 stand 15 deep on the same 100 m front as the 1,000.
 	fb = await _battle()
 	b = fb[1]
-	a = _unit(b, 0, "infantry", 1500, 10, AT, UP)
+	a = _unit(b, 0, "infantry", 1500, 15, AT, UP)
 	e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
 	_facing(b, a, e)
 	var e0: Vector2 = e.pos

@@ -1,0 +1,150 @@
+extends SceneTree
+## Men, not groups (Game Design 3.4c), rule 1: a man touching an enemy fights him; the rest of his
+## group carries on with its order. The group stops and fights only when an enemy is in its way.
+## Wish 4: a man with an enemy a few paces before him steps up to him, whatever his group is doing.
+
+const BattlefieldScript = preload("res://scripts/battle/battlefield.gd")
+const BattleScript = preload("res://scripts/battle/battle.gd")
+const Unit = preload("res://scripts/battle/unit.gd")
+const UnitTypes = preload("res://scripts/battle/unit_types.gd")
+const Rules = preload("res://scripts/rules/rules.gd")
+
+const UP := -PI / 2.0
+const DOWN := PI / 2.0
+const AT := Vector2(4000, 2600)
+
+var fails := 0
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _check(ok: bool, text: String) -> void:
+	print("%s  %s" % ["PASS" if ok else "FAIL", text])
+	if not ok:
+		fails += 1
+
+
+func _battle() -> Array:
+	var field = BattlefieldScript.new()
+	root.add_child(field)
+	var b = BattleScript.new()
+	b.field = field
+	b.messengers = false
+	root.add_child(b)
+	await process_frame
+	b.set_process(false)
+	b.start(4242)
+	b.units.clear()
+	b.ais.clear()
+	b.pairs.clear()
+	b.victory_rules = false
+	return [field, b]
+
+
+func _done(fb: Array) -> void:
+	fb[1].free()
+	fb[0].free()
+
+
+func _unit(b, side: int, type: String, men: int, ranks: int, pos: Vector2, angle: float):
+	var u = Unit.new()
+	u.setup(b.units.size(), side, type, "%s %d" % [type, b.units.size()], UnitTypes.TYPES, float(men) / float(UnitTypes.TYPES[type]["men"]))
+	u.ranks = ranks
+	u.pos = pos
+	u.angle = angle
+	b.units.append(u)
+	return u
+
+
+func _facing(b, a, other) -> void:
+	other.pos = a.pos + Vector2.from_angle(a.angle) * (a.depth() / 2.0 + other.depth() / 2.0 + 0.05)
+	other.angle = a.angle + PI
+
+
+
+func _run_for(b, seconds: float) -> void:
+	var end: float = b.time + seconds
+	while b.time < end - 0.0001:
+		b._step()
+
+func _sum(u, foe) -> Vector2:
+	var v := Vector2.ZERO
+	for t in u.touches:
+		if t["foe"] == foe:
+			v += Vector2(float(t["foe_men"]), float(t["my_men"]))
+	return v
+
+func _order_move(b, u, to: Vector2) -> void:
+	b.command({"kind": "move", "unit": u.id, "pos": to, "angle": u.angle, "fast": false})
+	b._step()
+	while not u.pending.is_empty():
+		b._step()
+
+
+func _run() -> void:
+	# 1. On the march, it meets an enemy standing at the side of its way: it carries on; the men
+	#    touching him strike as they go, and ours with him a few paces before them step up to him
+	var fb = await _battle()
+	var b = fb[1]
+	var a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	var e = _unit(b, 1, "infantry", 400, 10, Vector2.ZERO, 0.0)
+	e.angle = a.angle - PI / 2.0   # on the right of our way, facing it
+	var right: Vector2 = Vector2.from_angle(a.angle + PI / 2.0)
+	e.w = e.width()
+	e.d = e.depth()
+	e.pos = a.pos + right * (a.width() * 0.5 + e.depth() * 0.5 + 0.05) + Vector2.from_angle(a.angle) * 45.0
+	b._step()
+	var p0: Vector2 = a.pos
+	var m0: float = a.men + e.men
+	_order_move(b, a, a.pos + Vector2.from_angle(a.angle) * 200.0)
+	var was_fighting := false
+	var met := false
+	var ours_struck := 0.0   # (man-seconds of our men striking him)
+	var t0: float = b.time
+	while b.time - t0 < 90.0:
+		b._step()
+		if a.state == "fighting":
+			was_fighting = true
+		if e in a.engaged:
+			met = true
+		ours_struck += _sum(a, e).y * Rules.STEP
+	var gone: float = (a.pos - p0).dot(Vector2.from_angle(a.angle))
+	_check(met and not was_fighting and gone > 90.0, "on the march past an enemy at its side, it carries on: %.0f m in 90 s, never stopping to fight (%s)" % [gone, a.state])
+	_check(m0 - a.men - e.men > 0.0, "the men touching him struck as they went (%.1f men out)" % (m0 - a.men - e.men))
+	_check(ours_struck > 0.0, "ours with him a few paces before them stepped up and struck him (%.0f man-seconds)" % ours_struck)
+	_done(fb)
+
+	# 2. Marching into an enemy that stands in its way: it stops at him and fights
+	fb = await _battle()
+	b = fb[1]
+	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	e = _unit(b, 1, "infantry", 1000, 10, AT + Vector2.from_angle(UP) * 60.0, DOWN)
+	b._step()
+	_order_move(b, a, AT + Vector2.from_angle(UP) * 200.0)
+	_run_for(b, 90.0)
+	_check(a.state == "fighting" and not a.has_move and e in a.engaged, "into an enemy in its way: it stops at him and fights (%s)" % a.state)
+	_done(fb)
+
+	# 3. Fighting one enemy before it, a second touches its side: with no order it stands and fights both
+	fb = await _battle()
+	b = fb[1]
+	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
+	_facing(b, a, e)
+	var g = _unit(b, 1, "infantry", 150, 10, Vector2.ZERO, a.angle - PI / 2.0)   # (15 m wide: as deep as our side, clear of the enemy before us)
+	g.w = g.width()
+	g.d = g.depth()
+	g.pos = a.pos + Vector2.from_angle(a.angle + PI / 2.0) * (a.width() * 0.5 + g.depth() * 0.5 + 0.05)
+	b._step()
+	p0 = a.pos
+	_run_for(b, 30.0)
+	_check(a.state == "fighting" and e in a.engaged and g in a.engaged and a.pos.distance_to(p0) < 1.0, "no order: it stands and fights both (%s, moved %.2f m)" % [a.state, a.pos.distance_to(p0)])
+	# ordered on into the one before it: refused, it stays in the fight
+	_order_move(b, a, a.pos + Vector2.from_angle(a.angle) * 100.0)
+	_run_for(b, 10.0)
+	_check(a.state == "fighting" and not a.has_move, "ordered on into the enemy before it: it stays and fights (%s)" % a.state)
+	_done(fb)
+	print("ALL PASS" if fails == 0 else "%d FAILED" % fails)
+	quit()
