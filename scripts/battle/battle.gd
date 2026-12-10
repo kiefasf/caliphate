@@ -393,6 +393,10 @@ func _apply_order(u, o: Dictionary) -> void:
 			if back < 1.0:
 				_add_event_for(u.side, "%s can only go back: the place for %s must be behind them." % [u.name, what])
 				return
+			for e in u.engaged:
+				if e.state != "routing" and _in_way(u, e, to):
+					_add_event_for(u.side, "%s: an enemy stands in the way back; %s can't go through him." % [u.name, what])
+					return
 			var lim: Vector3 = Rules.manoeuvre_speeds(u.type, o["kind"])
 			u.feign = true
 			u.feign_kind = o["kind"]
@@ -1268,6 +1272,8 @@ func _in_way(u, e, goal: Vector2) -> bool:
 ## Has u an order that takes it on past the enemies its men are touching (3.4c rule 1)? Not when it
 ## has none, nor when one of them is the group it was sent at, or stands in its way.
 func _order_goal(u) -> Vector2:
+	if u.feign and u.feign_kind != "wings" and not u.feign_there:
+		return u.feign_to   # the riders' feigned retreat, the foot's backstep U: the place clicked
 	if u.has_move:
 		return u.move_target
 	if u.attack_target != null and u.attack_target.state != "gone":
@@ -1282,13 +1288,35 @@ func _walks_into(u, e) -> bool:
 
 
 func _carries_on(u) -> bool:
+	return _order_goal(u) != Vector2.INF and not _blocked(u)
+
+
+## An enemy its men are touching stands in the way of u's order (or is the group it was sent at).
+func _blocked(u) -> bool:
 	var goal := _order_goal(u)
 	if goal == Vector2.INF:
 		return false
 	for e in u.engaged:
 		if e.state != "routing" and (e == u.attack_target or _in_way(u, e, goal)):
-			return false
-	return true
+			return true
+	return false
+
+
+## One rule for every order (your words, 11 Dec 2026: "The order can get cancelled and they just
+## fight the opponent there"): an enemy in the way ends a move, a withdrawal, a feigned retreat
+## or a backstep U where the group stands, and it fights him. Riders caught turned about stay
+## turned (their backs to whoever was behind them); a U half made stays as far as it got.
+## (A route column and a group riding to join stop at any enemy they meet, as before.)
+func _order_ends(u) -> void:
+	if u.feign and u.feign_kind != "wings" and not u.feign_there:
+		u.feign = false
+		u.feign_there = true
+		u.speed_now = 0.0
+		if u.feign_kind == "feign":
+			u.turn = 1.0 if u.turn > 0.5 else 0.0
+		_add_event_about(u, "%s: an enemy stands in their way back; they fight him there.")
+	u.has_move = false
+	u.withdrawing = false
 
 ## Formations are solid: men can't walk through other men. A formation's move this step
 ## is only kept if it goes no deeper into any other formation, friend or foe, even one it is
@@ -1483,6 +1511,10 @@ func _update_unit(u, dt: float) -> void:
 		u.speed_now = 0.0
 		u.pace = "still"
 		return
+
+	# one rule for every order: an enemy in the way ends it, and they fight him there
+	if not u.engaged.is_empty() and not u.col and _blocked(u):
+		_order_ends(u)
 
 	if u.col:
 		# riding a route as a column (6.5); meeting an enemy, it forms line (_update_unit_solid)
