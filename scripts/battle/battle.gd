@@ -853,6 +853,11 @@ func _find_contacts() -> void:
 		# (and a column met by an enemy: its riders form line and charge him, 6.5; in a column they
 		# don't step up man by man, so nobody would touch him first)
 		sent = sent or a.col or b.col
+		# (and a group whose order walks it straight into him: it met him on purpose, so it stops
+		# and fights there, 3.4c rule 1. Found 10 Dec 2026: archers marching on met riders galloping
+		# back, the blocks head on but no man touching, riders standing loose; neither counted as a
+		# fight, each stood in the other's way, and both stood still)
+		sent = sent or _walks_into(a, b) or _walks_into(b, a)
 		if not (blows or touching or sent or (p0 != null and (p0["pause"] or p0["closing"]))):
 			continue
 		a.engaged.append(b)
@@ -1152,7 +1157,7 @@ func _arrivals(u) -> void:
 		var fm: Vector3 = u.shift_from[map[i]]
 		var d := Vector2(fm.x, fm.y).distance_to(Vector2(to[i].x, to[i].y))
 		var hh := fposmod(id_r * 3.1 + i * 0.5698403, 1.0)
-		var t: float = time + d / (Ride.FORM_SPEED * (0.8 + 0.4 * hh))
+		var t: float = time + d / (form_speed(u) * (0.8 + 0.4 * hh))
 		last = maxf(last, t)
 		for e in Ride.edges_of(i, n, files):
 			at[e].append(t)
@@ -1246,12 +1251,22 @@ func _in_way(u, e, goal: Vector2) -> bool:
 
 ## Has u an order that takes it on past the enemies its men are touching (3.4c rule 1)? Not when it
 ## has none, nor when one of them is the group it was sent at, or stands in its way.
-func _carries_on(u) -> bool:
-	var goal := Vector2.INF
+func _order_goal(u) -> Vector2:
 	if u.has_move:
-		goal = u.move_target
-	elif u.attack_target != null and u.attack_target.state != "gone":
-		goal = u.attack_target.pos
+		return u.move_target
+	if u.attack_target != null and u.attack_target.state != "gone":
+		return u.attack_target.pos
+	return Vector2.INF
+
+
+## u's order takes it straight into e.
+func _walks_into(u, e) -> bool:
+	var goal := _order_goal(u)
+	return goal != Vector2.INF and e.state != "routing" and _in_way(u, e, goal)
+
+
+func _carries_on(u) -> bool:
+	var goal := _order_goal(u)
 	if goal == Vector2.INF:
 		return false
 	for e in u.engaged:
@@ -1553,6 +1568,8 @@ func _update_unit(u, dt: float) -> void:
 			var p := "quick" if u.fast else "walk"
 			if gap < float(Rules.KINDS[u.type]["charge_from"]):
 				p = "charge"
+			if u.form_at.is_empty() or time >= u.form_end:
+				_face_target(u, t)   # (he has moved off our front: turn to him again)
 			_move_to(u, t.pos, p, dt)
 			u.state = "moving"
 			return
@@ -2331,15 +2348,28 @@ func _form_line(u) -> bool:
 	return true
 
 
-## Riders sent at an enemy who is not before them turn their line to face him (4.5: "riders who
+## Men sent at an enemy who is not before them turn their line to face him, foot and riders alike
+## (your choice, 10 Dec 2026: "option (a)": each man turns toward the enemy he is sent at and walks
+## to him face first, so the line arrives facing him; before, foot kept their facing and crept
+## sideways at a fifth of the pace, over 30 s with their side open. A plain move still never turns
+## the line, 4.5). Checked again on the way, so a group re-faces an enemy who moved off its front.
+## Riders first (4.5: "riders who (4.5: "riders who
 ## ride round behind an enemy line arrive facing it"): each rides to his place in the line facing
 ## the new way, the men nearest the new front filling it, none crossing. Found in play (Playtest
 ## notes, 9 Dec): kept facing the old way, they reached a group's side or rear and stood off it,
 ## for a rider rides up only to an enemy before him (3.4a). Not while fighting, nor in a column.
 const FACE_TURN := deg_to_rad(45.0)
 
+## How fast men go to new places when their group changes shape: riders at a canter (6.5), foot at
+## the pace they were sent at.
+func form_speed(u) -> float:
+	if u.is_cav():
+		return Ride.FORM_SPEED
+	return Rules.pace_speed(u.type, "quick" if u.fast else "walk")
+
+
 func _face_target(u, t) -> void:
-	if not u.is_cav() or u.col or not u.engaged.is_empty() or u.state == "routing":
+	if u.col or not u.engaged.is_empty() or u.state == "routing":
 		return
 	var want: float = (t.pos - u.pos).angle()
 	if absf(angle_difference(u.angle, want)) <= FACE_TURN:

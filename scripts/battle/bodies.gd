@@ -157,7 +157,7 @@ func begin(dt: float, later: bool) -> void:
 						_col_wait[u.id] = [wait, 0]
 			_world_places(u)   # (after the pairing: a man waiting for his place in a column waits from the first step)
 			if not u.col:
-				speed = Ride.FORM_SPEED   # at a canter to their new places (6.5)
+				speed = battle.form_speed(u)   # riders at a canter to their new places (6.5), foot at their pace
 		else:
 			if ((u.state == "fighting" and not u.withdrawing and u.step_back <= 0.0) or (k == 2 and u.chasing)) and not battle._all_paused(u):   # (riders chasing ride in on the runners they reach, 10)
 				press = PRESS
@@ -261,7 +261,7 @@ func _shifting(u) -> bool:
 		return battle.time < u.form_end + 1.0   # till the last of them is due at his place (battle._arrivals)
 	var k: Dictionary = Rules.KINDS[u.type]
 	var far: float = maxf(Rules.size_of(u.type, u.count(), u.shape()).x, ceilf(float(u.count()) / Ride.COL_FILES) * float(k["rank_depth"])) * 1.6 + 60.0
-	return battle.time - u.shift_start < far / (Ride.FORM_SPEED * 0.8)
+	return battle.time - u.shift_start < far / (battle.form_speed(u) * 0.8)
 
 
 ## Riders on a route or riding to their places in a new shape: each man's place on the ground.

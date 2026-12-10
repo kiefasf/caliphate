@@ -126,6 +126,7 @@ static func pages() -> Array:
 			["Messenger", _n(Rules.MESSENGER_SPEED)],
 		]],
 		["p", "Attacking soldiers charge on their own for the last stretch: %s m on foot, %s m on horseback." % [_n(i_["charge_from"]), _n(m_["charge_from"])]],
+		["p", "Sent to attack an enemy who isn't in front of them, your soldiers turn to face him themselves: each walks to his place in the line facing the new way, and they go at him face first. If he moves off to one side on the way, they turn to him again. A plain move never turns the line."],
 	]})
 	p.append({"head": "Moving the Line", "blocks": [
 		["h2", "The ground"],

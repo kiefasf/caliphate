@@ -146,5 +146,31 @@ func _run() -> void:
 	_run_for(b, 10.0)
 	_check(a.state == "fighting" and not a.has_move, "ordered on into the enemy before it: it stays and fights (%s)" % a.state)
 	_done(fb)
+
+	# 4. Sent at an enemy off to its side (your choice, 10 Dec 2026, "option (a)"): the men turn to
+	#    face him and walk to him face first, arriving facing him; it doesn't creep sideways
+	fb = await _battle()
+	b = fb[1]
+	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	e = _unit(b, 1, "infantry", 1000, 10, AT + Vector2(-120.0, 0.0), 0.0)   # (120 m off its left, his front towards it)
+	b._step()
+	b.command({"kind": "attack", "unit": a.id, "target": e.id, "fast": false})
+	b._step()
+	while not a.pending.is_empty():
+		b._step()
+	var s0: float = b.time
+	var side_on := 0.0
+	while b.time - s0 < 240.0 and not (e in a.engaged):
+		b._step()
+		if absf(angle_difference(a.angle, (e.pos - a.pos).angle())) > deg_to_rad(60.0):
+			side_on += Rules.STEP
+	var front_on := false
+	for t in e.touches:
+		if t["foe"] == a and t["edge"] == "front":
+			front_on = true
+	_check(e in a.engaged and absf(angle_difference(a.angle, (e.pos - a.pos).angle())) < deg_to_rad(20.0), "sent at an enemy off its side, it turns to face him and meets him (%.0f s; facing off by %.0f deg)" % [b.time - s0, rad_to_deg(absf(angle_difference(a.angle, (e.pos - a.pos).angle())))])
+	_check(front_on, "it meets his front with its front, not its side")
+	_check(b.time - s0 < 150.0, "turning and walking 120 m takes less than creeping sideways would (%.0f s; sideways at a fifth of the pace: %.0f s)" % [b.time - s0, 120.0 / (Rules.pace_speed("infantry", "walk") * 0.2)])
+	_done(fb)
 	print("ALL PASS" if fails == 0 else "%d FAILED" % fails)
 	quit()
