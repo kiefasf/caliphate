@@ -58,6 +58,9 @@ func _make(ours: float, theirs: float, ranks_ours := 0, ranks_theirs := 0) -> Ar
 	e.angle = a.angle + PI
 	e.pos = a.pos + a.facing() * (a.depth() * 0.5 + e.depth() * 0.5 + 0.3)
 	b.advance(0.2)
+	var t_meet: float = b.time
+	while not (e in a.engaged) and b.time - t_meet < 10.0:
+		b.advance(0.1)   # (a fight starts where men touch: the front men step up to each other first, 3.4c)
 	return [field, b, a, e]
 
 

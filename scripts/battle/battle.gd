@@ -29,7 +29,6 @@ const MIN_CONTACT := 1.0   # metres of two edges facing each other before men ca
 const CONTACT_REACH := 2.0
 ## Met, standing still, and nobody striking for this long: their men can't reach each other (side
 ## by side, or only a few men touching side to side), so they are not in a fight and may move.
-const QUIET_CONTACT := 20.0
 ## An enemy this close to an edge closes that way out (8.6).
 const WAY_REACH := 8.0
 const SPEEDS := [1.0, 4.0, 10.0, 30.0]
@@ -68,7 +67,6 @@ var camp_back := [Vector2.DOWN, Vector2.UP]      # and the way back into it
 var bodies = null   # every man's body (bodies.gd, the native Crowd module)
 var _body_time := 0.0   # (the friend's copy: how far its men have walked)
 var pairs := {}   # "id_id" -> {a, b, t, pause}: two groups touching, with their fighting-burst clock
-var _quiet := {}  # "id_id" -> [since, a.pos, b.pos]: two groups met with nobody striking (QUIET_CONTACT)
 
 var _seq := 0
 var _carry := 0.0   # game time owed but not yet stepped (less than one step)
@@ -93,7 +91,6 @@ func start(seed_value: int) -> void:
 	paused = true
 	hovered = null
 	pairs.clear()
-	_quiet.clear()
 	bodies = Bodies.new(self)
 	# both armies drawn up on the same centre line, each group straight across from its
 	# opposite number
@@ -833,9 +830,6 @@ func _find_contacts() -> void:
 					met[_pair_key(a, b)] = [a, b]
 	var keys := met.keys()
 	keys.sort()
-	for k in _quiet.keys():
-		if not met.has(k):
-			_quiet.erase(k)   # (apart again: next time they meet, the men close afresh)
 	for key in keys:
 		var a = met[key][0]
 		var b = met[key][1]
@@ -846,23 +840,21 @@ func _find_contacts() -> void:
 		var touching: bool = ha[3] > 0.0 or hb[3] > 0.0
 		if not touching and _overlap_len(a, b, ea) < MIN_CONTACT and _overlap_len(b, a, eb) < MIN_CONTACT:
 			continue   # only corners near each other, and nobody touching
-		# met, but nobody striking (3.4a: only touching men fight): while they close, or in a
-		# lull, that is the fight; standing so for QUIET_CONTACT, their men can't reach each
-		# other, and it is no fight: they may move off
+		# a fight is where men touch (3.4c rule 1: a man touching an enemy fights him): met, with
+		# nobody touching, the groups are not fighting each other, unless their fight is pausing or
+		# closing again, or one was sent at the other and its men are still coming on. (Built 10 Dec
+		# 2026, with every man stepping up to an enemy a few paces before him; it replaces the 8 Dec
+		# stopgap that let groups stand 20 s met and untouched before they stopped counting.)
 		var blows: bool = ha[0] + ha[1] + ha[2] + hb[0] + hb[1] + hb[2] > 0.0
 		var p0 = pairs.get(key)
 		# (nor while one was sent at the other: its men are still coming on to him. Found in play,
 		# 9 Dec: riders sent at a group stood off it, the fight given up as quiet)
 		var sent: bool = a.attack_target == b or b.attack_target == a
-		if blows or sent or (p0 != null and (p0["pause"] or p0["closing"])):
-			_quiet.erase(key)
-		else:
-			var q: Array = _quiet.get(key, [])
-			if q.is_empty() or (a.state != "routing" and (q[1] as Vector2).distance_to(a.pos) > 3.0) or (b.state != "routing" and (q[2] as Vector2).distance_to(b.pos) > 3.0):
-				q = [time, a.pos, b.pos]   # (still coming on: the men are closing; men running away aren't)
-				_quiet[key] = q
-			if time - float(q[0]) >= QUIET_CONTACT:
-				continue
+		# (and a column met by an enemy: its riders form line and charge him, 6.5; in a column they
+		# don't step up man by man, so nobody would touch him first)
+		sent = sent or a.col or b.col
+		if not (blows or touching or sent or (p0 != null and (p0["pause"] or p0["closing"]))):
+			continue
 		a.engaged.append(b)
 		b.engaged.append(a)
 		a.touches.append_array(_touch_list(a, b, ea, eb, ha, hb))
