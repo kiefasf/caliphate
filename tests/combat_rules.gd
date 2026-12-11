@@ -154,7 +154,10 @@ func _run() -> void:
 	while a.state != "routing" and b.time < 30.0:
 		b._step()
 	_check(a.state == "routing" and not a.fleeing, "past the %d%% mark it falls back at once (it doesn't flee)" % roundi(100.0 * Rules.BAR_BACK))
-	_check(a.run_dir != Vector2.ZERO and absf(a.run_dir.dot(a.facing())) < 0.01, "the riders block the way back: it goes out through a side")
+	# (11 Dec 2026: each man runs for the nearest gap a man fits through: between the riders'
+	# bands (6.5) or round them; the map of the way out shuts every square a rider stands on)
+	var way_o: Vector2 = (a.run_out - a.run_from).normalized() if a.run_out != Vector2.INF else Vector2.ZERO
+	_check(way_o != Vector2.ZERO and a.run_to != Vector2.INF, "riders behind it: it falls back by the nearest gap a man fits through, between their bands or round them (the way out comes out %.0f degrees off its facing)" % rad_to_deg(absf(way_o.angle_to(a.facing()))))
 	_check(r.men == 250.0, "the riders lose nobody: the infantry face the other way")
 	_done(fb)
 
@@ -179,7 +182,7 @@ func _run() -> void:
 		struck += _sum(a, r).x
 		for x in a.touches:
 			if x["foe"] == r:
-				killing += float(x["foe_men"]) * Rules.KILL[x["edge"]]
+				killing += float(x["foe_men"]) * b._kill(a, b._edge_for(a, x["edge"]))   # (the rate with the pressure on its men, 3.4d)
 	_check(absf((m0 - a.men) - killing / 600.0) < 0.02, "it loses %.2f a minute (%.1f riders on average x %s)" % [m0 - a.men, struck / 600.0, str(Rules.KILL["side"])])
 	_done(fb)
 
@@ -209,33 +212,48 @@ func _run() -> void:
 	_check(e.pos.distance_to(e0) < 0.05, "equal numbers: nobody moves (%.3f m)" % e.pos.distance_to(e0))
 	_done(fb)
 
-	# 6. Surrounded: front, rear and both sides held. Past the mark it can't fall back, so it
-	#    stands; at the end of the bar it flees the field.
-	fb = await _battle()
-	b = fb[1]
-	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
-	e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
-	_facing(b, a, e)
-	r = _unit(b, 1, "mobile", 300, 3, Vector2.ZERO, UP)
-	r.pos = a.pos - Vector2.from_angle(a.angle) * (a.depth() / 2.0 + r.depth() / 2.0 + 1.0)
-	b.begin_fight(a, r)   # (riders who rode in on it: the fight under way, on purpose, 3.4c)
-	for s in [-1.0, 1.0]:
-		var f = _unit(b, 1, "infantry", 300, 10, Vector2.ZERO, PI if s > 0.0 else 0.0)
-		f.pos = a.pos + Vector2(s * (a.width() / 2.0 + f.depth() / 2.0 + 0.5), 0.0)
-		b.begin_fight(a, f)   # (riders who rode in on it: the fight under way, on purpose, 3.4c)
-		b.command({"kind": "attack", "unit": f.id, "target": a.id, "fast": false})   # they keep pressing in as its line shrinks
-	var stood_past := false
-	var peak := 0.0
-	while b.time < 60.0 * 60.0 and a.state != "routing":
-		b._step()
-		stood_past = stood_past or a.bar >= Rules.BAR_BACK
-		peak = maxf(peak, a.bar)
-	_check(stood_past, "surrounded, past the %d%% mark it stands" % roundi(100.0 * Rules.BAR_BACK))
-	var where := ""
-	for x in b.units.slice(1):
-		where += " [%d %s at %.1f,%.1f w%.1f d%.1f]" % [int(x.men), x.state, x.pos.x - a.run_from.x, x.pos.y - a.run_from.y, x.w, x.d]
-	_check(a.state == "routing" and a.fleeing and peak >= Rules.BAR_FLEE, "at %.1f%% it flees the field (%d of 1,000 left, %s in; a w%.1f d%.1f; fleeing %s; run_dir %s;%s)" % [100.0 * peak, int(a.men), Rules.time_text(b.time), a.w, a.d, a.fleeing, str(a.run_dir), where])
-	_done(fb)
+	# 6. Ringed (11 Dec 2026: each man runs for the nearest gap a man fits through; with none at
+	#    all, they stand). (a) The riders behind are narrower than the block: a gap at each rear
+	#    corner. Past the mark it falls back out through one, not ahead through the enemy.
+	#    (b) The riders as wide as the whole ring: shut. It stands past both marks.
+	for shut in [false, true]:
+		fb = await _battle()
+		b = fb[1]
+		a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+		e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
+		_facing(b, a, e)
+		r = _unit(b, 1, "infantry" if shut else "mobile", 1000 if shut else 300, 10 if shut else 3, Vector2.ZERO, UP)   # (shut: foot behind, in close ranks; riders stand in bands with gaps, 6.5)
+		if shut:
+			while r.width() < a.width() + 2.0 * 16.0 + 2.0:
+				r.wide = (r.wide if r.wide > 0 else 100) + 2
+		r.pos = a.pos - Vector2.from_angle(a.angle) * (a.depth() / 2.0 + r.depth() / 2.0 + 1.0)
+		b.begin_fight(a, r)   # (riders who rode in on it: the fight under way, on purpose, 3.4c)
+		for s in [-1.0, 1.0]:
+			var f = _unit(b, 1, "infantry", 300, 10, Vector2.ZERO, PI if s > 0.0 else 0.0)
+			f.pos = a.pos + Vector2(s * (a.width() / 2.0 + f.depth() / 2.0 + 0.5), 0.0)
+			if shut:
+				while f.width() < a.depth() + e.depth() + 2.0:
+					f.wide = (f.wide if f.wide > 0 else 30) + 1
+				f.pos = a.pos + Vector2(s * (a.width() / 2.0 + f.depth() / 2.0 + 0.5), -e.depth() / 2.0)
+			b.begin_fight(a, f)
+			if not shut:   # (shut: they stand where they shut it; on the attack they move and open a corner)
+				b.command({"kind": "attack", "unit": f.id, "target": a.id, "fast": false})   # they keep pressing in as its line shrinks
+		var peak := 0.0
+		var stood := 0.0   # (seconds past the mark, standing)
+		var limit: float = 20.0 * 60.0 if shut else 60.0
+		while b.time < limit and a.state != "routing" and (not shut or peak < Rules.BAR_FLEE):
+			b._step()
+			peak = maxf(peak, a.bar)
+			if a.bar >= Rules.BAR_BACK and a.state != "routing":
+				stood += Rules.STEP
+		if not shut:
+			var way6: Vector2 = (a.run_out - a.run_from).normalized() if a.run_out != Vector2.INF else Vector2.ZERO
+			_check(a.state == "routing" and not a.fleeing and way6.dot(a.facing()) < 0.0, "a gap at its rear corners: past the %d%% mark it falls back out through one, not ahead through the enemy (%s; the way out comes out %.0f degrees off its facing)" % [roundi(100.0 * Rules.BAR_BACK), a.state, rad_to_deg(absf(way6.angle_to(a.facing())))])
+		else:
+			# (it breaks only once the ring opens: as men fall the ring's men shift, and a gap a man
+			# fits through is a way out, 11 Dec 2026)
+			_check(stood >= 60.0 and (a.state != "routing" or a.run_out != Vector2.INF), "ringed with no gap: past the %d%% mark it stands while the ring is shut (%.0f s past it; %s at %.1f%%, %s in)" % [roundi(100.0 * Rules.BAR_BACK), stood, a.state, 100.0 * peak, Rules.time_text(b.time)])
+		_done(fb)
 
 	# 6b. A new fight counts afresh: re-formed after falling back, its count starts from the men
 	#     it has then.

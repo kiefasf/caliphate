@@ -284,7 +284,8 @@ func _run() -> void:
 	b._step()
 	on_a = _touch(a, e).get("foe_men", 0.0)
 	lost = m0 - a.men
-	wantl = on_a * Rules.ARCHER_FRONT * Rules.ARCHER_EMPTY * Rules.STEP / 60.0
+	wantl = on_a * b._kill(a, "front") * Rules.STEP / 60.0   # (ARCHER_FRONT x ARCHER_EMPTY, with the pressure on its men, 3.4d)
+	_check(absf(b._kill(a, "front", false) - Rules.ARCHER_FRONT * Rules.ARCHER_EMPTY) < 1e-9, "the plain rate with empty quivers: %s x %s" % [str(Rules.ARCHER_FRONT), str(Rules.ARCHER_EMPTY)])
 	_check(on_a > 0.0 and absf(lost - wantl) < 1e-6, "with empty quivers they fall %s times as fast: %.4f in a step (%.4f)" % [str(Rules.ARCHER_EMPTY), lost, wantl])
 	_check(b.expected_loss(a) > bar_full * 2.5, "and their danger bar sees it coming (%.1f men expected, %.1f with arrows)" % [b.expected_loss(a), bar_full])
 	_done(fb)

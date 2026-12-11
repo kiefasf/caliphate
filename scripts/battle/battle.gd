@@ -554,10 +554,17 @@ func _faces(u, edge: String) -> bool:
 ## The edge as it counts for u's losses and running: facing both ways, its rear is "turned" (4.4).
 ## The rate at which one enemy man on that edge (as _edge_for gives it) puts u's men out, a
 ## minute (8.1): archers fall at the side rate even to a blow on their front (9.1).
-func _kill(u, edge: String) -> float:
+## Pressed (3.4d, 11 Dec 2026): a man pressed half way to stopping is half way to struck from
+## behind, so the rate moves toward the rear's by how pressed the struck men on that edge are
+## (u.vuln, from the crowd: each man by the pressure on him). `pressed` false: the plain rate.
+func _kill(u, edge: String, pressed := true) -> float:
 	var k: float = Rules.KILL[edge]
 	if edge == "front" and u.type == "archers":
 		k = Rules.ARCHER_FRONT
+	if pressed:
+		var v: float = u.vuln[{"front": 0, "side": 1}.get(edge, 2)]
+		if v > 0.0:
+			k += (maxf(Rules.KILL["rear"], k) - k) * v
 	if u.refill > 0.0:
 		k *= Rules.ARCHER_EMPTY   # quivers empty: nothing to keep him off with (9.1)
 	return k
@@ -1547,7 +1554,9 @@ func _update_unit(u, dt: float) -> void:
 		# running away from their attackers at a jog (Game Design 8.6): out through the open
 		# side first if the way back was blocked, until clear of the enemy, then back
 		var way: Vector2 = _rout_dir(u)
-		if u.run_dir != Vector2.ZERO:
+		if u.run_to != Vector2.INF and u.pos.distance_to(u.run_to) > 1.0:
+			way = (u.run_to - u.pos).normalized()   # (their men find the way out themselves: the crowd, 8.6)
+		elif u.run_dir != Vector2.ZERO:
 			var clear := true
 			for e in units:
 				if e.side != u.side and e.is_active() and _dist_to_block(e.pos, u) - e.radius() < 20.0:
@@ -1557,7 +1566,7 @@ func _update_unit(u, dt: float) -> void:
 				u.run_dir = Vector2.ZERO
 			else:
 				way = u.run_dir
-		if u.fleeing:
+		if u.fleeing and u.run_to == Vector2.INF:
 			way = (camp_back[u.side] * 2.0 + way).normalized()
 		_move_to(u, u.pos + way * 200.0, "charge", dt, true, Rules.RUN_SPEED)
 		if not field.in_bounds(u.pos):
@@ -1975,6 +1984,9 @@ func _resolve_combat(dt: float) -> void:
 	for u in units:
 		if u.state == "gone":
 			continue
+		if u.crushed > 0.0:
+			_lose(u, u.crushed, 1.0)   # crushed to death, each man by the pressure on him (3.4d, 11 Dec 2026)
+			u.crushed = 0.0
 		for t in u.touches:
 			var foe = t["foe"]
 			if foe.state == "routing" or not _faces(foe, t["foe_edge"]) or _paused(u, foe):
@@ -2117,9 +2129,27 @@ func _update_running(dt: float) -> void:
 				u.fleeing = true
 				u.run_stop = false
 				u.run_dir = Vector2.ZERO
+				u.run_to = flee_place(u)
 				_add_event_about(u, "%s break and flee the field.")
 				continue
-			if not u.run_stop:
+			if not u.run_stop and u.run_to != Vector2.INF:
+				# to the place they gather at, re-checked as the enemy moves; there, once nearly all
+				# are in, they stop and re-form (11 Dec 2026)
+				u.run_check += dt
+				if u.run_check >= RUN_CHECK:
+					u.run_check = 0.0
+					var m_now: float = reach_margin(u, u.run_to)
+					if m_now < 0.0:
+						var other: Vector2 = safe_place(u, u.pos, (u.run_to - u.run_from).normalized())
+						if reach_margin(u, other) > m_now + RUN_BETTER:
+							u.run_to = other   # (a clearly better place: not one a few metres off)
+				var at_camp2: bool = (u.pos - camp_front[u.side]).dot(camp_back[u.side]) >= -u.depth() * 0.5
+				var inside: float = bodies.crowd.near(u.id, u.run_to.x, u.run_to.y, GATHER_R + sqrt(u.count() * 2.0))[0] if bodies != null else 0.0
+				if at_camp2 or inside >= GATHERED * u.count():
+					u.run_stop = true
+					u.run_clear = 0.0
+					_add_event_about(u, "%%s stop %d m back and re-form." % roundi(u.pos.distance_to(u.run_from)))
+			elif not u.run_stop:
 				var run: float = u.pos.distance_to(u.run_from)
 				var heels := false
 				for e in units:
@@ -2137,6 +2167,7 @@ func _update_running(dt: float) -> void:
 					u.run_clear = 0.0
 					u.run_stop = false
 					u.state = "idle"
+					u.run_check = 0.0
 					u.fight_n0 = 0.0   # (their next fight counts from the men they have then)
 					_add_event_about(u, "%s have re-formed and take orders again.")
 			continue
@@ -2146,15 +2177,33 @@ func _update_running(dt: float) -> void:
 		# surrounded, they stand
 		if not running_rules:
 			continue
+		# (11 Dec 2026, your words: "each man must run for the nearest gap and when they leave they
+		# must still leave as a group and position elsewhere far enough from where any group could
+		# reach them": a gap a man fits through is a way out; with none at all, they stand)
+		# (surrounded, the way out is looked for again once a second, not every step)
+		if u.bar >= Rules.BAR_BACK and u.run_check > 0.0:
+			u.run_check -= dt
+			continue
 		if u.bar >= Rules.BAR_FLEE:
-			_start_rout(u, "have lost heart (%d%% of their men put out or about to be)" % roundi(100.0 * u.bar))
-			u.fleeing = true
-			_add_event_about(u, "%s flee the field.")
+			var to := flee_place(u)
+			var out_f := way_out_from(u)
+			if out_f != Vector2.INF:
+				_start_rout(u, "have lost heart (%d%% of their men put out or about to be)" % roundi(100.0 * u.bar))
+				u.fleeing = true
+				u.run_to = to
+				u.run_out = out_f
+				_add_event_about(u, "%s flee the field.")
+			else:
+				u.run_check = 1.0
 		elif u.bar >= Rules.BAR_BACK:
-			var way := _way_out(u)
-			if way != Vector2.ZERO:
+			var out := way_out_from(u)
+			if out != Vector2.INF:
+				var to := safe_place(u, out, (out - u.pos).normalized())
 				_start_rout(u, "fall back (%d%% of their men put out or about to be)" % roundi(100.0 * u.bar))
-				u.run_dir = way if way.dot(u.facing()) > -0.5 else Vector2.ZERO
+				u.run_to = to
+				u.run_out = out
+			else:
+				u.run_check = 1.0
 
 
 ## The danger bar of every group (8.5), each step: its present fight's losses so far and those
@@ -2259,6 +2308,84 @@ static func fight_secs(pausing: bool, t: float) -> float:
 
 ## The way a group falling back can go: straight back if no enemy stands there, else out through
 ## the open side nearer to home; ZERO if every way is blocked (surrounded: they stand).
+## Where a group that breaks gathers (8.6; your words, 11 Dec 2026: "position elsewhere far enough
+## from where any group could reach them"): the nearest place, toward home on a tie, that the men
+## reach and re-form at before any enemy group could be on them there. An enemy is that far off
+## when he would need longer than they do, at his charge pace, after the time an order takes him
+## (none, if he is on the move already); one fighting another of ours can't come. With no such
+## place on the field, the one that leaves them the most room. Never past their own camp.
+const RUN_CHECK := 3.0      # s: how often the place is checked again as the enemy moves
+const GATHER_R := 15.0      # m: round the place, plus the room the men stand in, they count as there
+const GATHERED := 0.9       # the share of the men there when they stop and re-form
+const RUN_BETTER := 50.0    # m: a new place only if it leaves this much more room than the one they run to
+const SAFE_DIRS := 24
+const SAFE_STEPS := [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]   # bowshots out
+
+func safe_place(u, from: Vector2 = Vector2.INF, outward: Vector2 = Vector2.ZERO) -> Vector2:
+	# from: where they come out (the gap's far side); outward: on from there, never back across
+	var o: Vector2 = u.pos if from == Vector2.INF else from
+	var home: Vector2 = camp_back[u.side]
+	var best := Vector2.INF
+	var best_score := INF
+	var roomiest := Vector2.INF
+	var most := -INF
+	for k in SAFE_DIRS:
+		var d := Vector2.from_angle(TAU * k / SAFE_DIRS)
+		if outward != Vector2.ZERO and d.dot(outward) < 0.0:
+			continue
+		for s in SAFE_STEPS:
+			var dist: float = Rules.BOWSHOT * float(s)
+			var p: Vector2 = o + d * dist
+			if not field.in_bounds(p) or (p - camp_front[u.side]).dot(home) > 0.0:
+				continue
+			var m: float = reach_margin(u, p, o)
+			if m >= 0.0:
+				var score: float = dist * (1.0 - 0.25 * d.dot(home))
+				if score < best_score:
+					best_score = score
+					best = p
+			if m > most:
+				most = m
+				roomiest = p
+	if best != Vector2.INF:
+		return best
+	return roomiest if roomiest != Vector2.INF else o + home * Rules.RUN_BACK
+
+
+## Room to spare (m) at p before the nearest enemy group could reach them there: < 0, it can.
+## (via: the way they go, through the gap's far side)
+func reach_margin(u, p: Vector2, via: Vector2 = Vector2.INF) -> float:
+	var spd: float = Rules.RUN_SPEED * (4.0 if u.is_cav() else 1.0)
+	var run: float = u.pos.distance_to(p) if via == Vector2.INF else u.pos.distance_to(via) + via.distance_to(p)
+	var t: float = run / spd + Rules.REFORM_TIME
+	var react: float = 6.0 / WORDS_PER_SEC + Rules.ORDER_DELAY
+	var least := INF
+	for e in units:
+		if e.side == u.side or not e.is_active() or e.state == "routing":
+			continue
+		if not e.engaged.is_empty() and not (u in e.engaged):
+			continue   # fighting another of ours: not free to come
+		var on_move: bool = e.has_move or e.attack_target != null or e.feign or e.col or e.join_with != null or e.chasing or e in u.engaged
+		var reach: float = Rules.pace_speed(e.type, "charge") * maxf(t - (0.0 if on_move else react), 0.0)
+		least = minf(least, e.pos.distance_to(p) - e.radius() - u.radius() - CONTACT_REACH - reach)
+	return least
+
+
+## Fleeing the field: home, off the field's edge behind their camp.
+func flee_place(u) -> Vector2:
+	return u.pos + camp_back[u.side] * 10000.0
+
+
+## Where the way out for its men comes out, past the enemy, by the nearest gap a man fits
+## through; INF: none (surrounded, they stand).
+func way_out_from(u) -> Vector2:
+	if bodies == null:
+		var w := _way_out(u)
+		return Vector2.INF if w == Vector2.ZERO else u.pos + w * u.radius()
+	var r: PackedFloat32Array = bodies.crowd.way_out(u.id)
+	return Vector2(r[1], r[2]) if r[0] >= 0.5 else Vector2.INF
+
+
 func _way_out(u) -> Vector2:
 	var back: Vector2 = -u.facing()
 	var right := Vector2(-back.y, back.x)
@@ -2704,6 +2831,9 @@ func _start_rout(u, why: String) -> void:
 	u.run_clear = 0.0
 	u.run_from = u.pos
 	u.run_stop = false
+	u.run_to = Vector2.INF
+	u.run_check = 0.0
+	u.run_out = Vector2.INF
 	u.run_dir = Vector2.ZERO
 	_add_event_about(u, "%%s %s and are running!" % why.replace("%", "%%"))
 

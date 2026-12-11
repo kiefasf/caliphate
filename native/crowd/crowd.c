@@ -19,7 +19,7 @@
 #undef near
 #undef far
 /* (timing, for the frame-rate checks) */
-static double prof_t[8]; static double prof_n[8];   /* (prof_n: spare counters for a timing check) */
+static double prof_t[12]; static double prof_n[8];   /* (prof_n: spare counters for a timing check) */
 static int64_t prof_now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
 
 /* ------------------------------------------------------------------ the helpers (threads)
@@ -159,6 +159,10 @@ typedef struct {
 	uint8_t *hit;              /* last step, per man: enemy men whose front struck his front, side, rear */
 	float *sq;                 /* last step, per man: squeeze (3.4d): the shoves on him added up, minus how far they moved him (m) */
 	float *vx, *vy, *ox, *oy;  /* last step, per man: how fast he went (m/s, shoves and all), and where he stood at its start */
+	float *pfx, *pfy, *pr, *cd; /* last step, per man: the force he passes on (N, a vector), the pressure on him (N), and how far he is crushed (s of breath lost; P_BREATH: dead) (3.4d, 11 Dec 2026) */
+	float vul[3], pmost; int crushed, nover;   /* last step, the group: how much worse the blows on each edge fall for the pressure (0..1), men crushed to death, the most pressure, men over their crush mark */
+	float gx, gy; int goal;    /* running: the place it gathers at (8.6, 11 Dec 2026) */
+	float *fd; int fw, fh, fcap, fset; float fx0, fy0, fcs, fage;   /* the map of the way out over the ground where it broke (flee_map) */
 	float *lx, *ly, *lf; int nl, capl;   /* places in the group's own frame */
 	float *wx, *wy, *wf; int nw, capw;   /* places on the ground (M_WORLD) */
 	float ax, ay, aa, speed, dirx, diry, press, catchup;
@@ -188,6 +192,10 @@ typedef struct {
 	float *QA, *QX, *QY;       /* this step, per body: the shoves on him added up, and as one vector (squeeze) */
 	float *VX, *VY;            /* each body's speed last step (for seeing a bump coming) */
 	float *PX, *PY;            /* where each body means to step this step (before the bodies rule) */
+	int *CN; float *CNX, *CNY; uint8_t *CNN;   /* this step, per body: the bodies he touches (up to P_MAXC) and the way to each */
+	float *DX, *DY, *LX, *LY, *LX2, *LY2, *LS; /* this step, per body: his own push, the force he passes on (two copies), how much of it the men ahead take */
+	uint8_t *AH;               /* this step, per body: held by the enemy: he touches an enemy, or a man who is (3.4d: only the enemy makes pressure) */
+	int *HL; int nhl;           /* this step: the bodies the enemy holds, listed (the force passes only among them) */
 	int *cell_start, *cell_items; int hcap; float cell;
 	int *slot_g; int8_t *slot_e;   /* two contact slots per man: foe group, edge his front strikes (-1 none) */
 	int *CX, *CY;              /* each man's cell when the hash was built */
@@ -217,6 +225,7 @@ static Group *grp(Crowd *c, int g) {
 
 static void group_free(Group *G) {
 	free(G->x); free(G->y); free(G->f); free(G->tx); free(G->ty); free(G->tf); free(G->fresh); free(G->hit); free(G->sq); free(G->vx); free(G->vy); free(G->ox); free(G->oy);
+	free(G->pfx); free(G->pfy); free(G->pr); free(G->cd); free(G->fd);
 	free(G->lx); free(G->ly); free(G->lf); free(G->wx); free(G->wy); free(G->wf);
 	memset(G, 0, sizeof(Group));
 }
@@ -233,9 +242,10 @@ static void group_size(Group *G, int n) {
 		G->sq = realloc(G->sq, c * sizeof(float));
 		G->vx = realloc(G->vx, c * sizeof(float)); G->vy = realloc(G->vy, c * sizeof(float));
 		G->ox = realloc(G->ox, c * sizeof(float)); G->oy = realloc(G->oy, c * sizeof(float));
+		G->pfx = realloc(G->pfx, c * sizeof(float)); G->pfy = realloc(G->pfy, c * sizeof(float)); G->pr = realloc(G->pr, c * sizeof(float)); G->cd = realloc(G->cd, c * sizeof(float));
 		G->cap = c;
 	}
-	for (int i = G->n; i < n; i++) { G->x[i] = G->ax; G->y[i] = G->ay; G->f[i] = G->aa; G->fresh[i] = 1; G->hit[i * 3] = G->hit[i * 3 + 1] = G->hit[i * 3 + 2] = 0; G->sq[i] = 0.0f; G->vx[i] = G->vy[i] = 0.0f; G->ox[i] = G->ax; G->oy[i] = G->ay; }
+	for (int i = G->n; i < n; i++) { G->x[i] = G->ax; G->y[i] = G->ay; G->f[i] = G->aa; G->fresh[i] = 1; G->hit[i * 3] = G->hit[i * 3 + 1] = G->hit[i * 3 + 2] = 0; G->sq[i] = 0.0f; G->vx[i] = G->vy[i] = 0.0f; G->ox[i] = G->ax; G->oy[i] = G->ay; G->pfx[i] = G->pfy[i] = G->pr[i] = G->cd[i] = 0.0f; }
 	G->n = n;   /* a group that loses men loses its last ones: the ranks behind step up */
 }
 
@@ -544,6 +554,10 @@ static int nearest_free_foe(Crowd *c, const Group *G, float px, float py, float 
 
 /* is a man of his own side standing just before (px, py), the way (hx, hy) faces: along it
  * more than a few cm and less than ahead, and less than a man's width to either side? */
+#define P_MAXC 8   /* (bodies a man is counted touching, for pressure: 3.4d) */
+static int flee_way(Group *G, float px, float py, float *wx, float *wy);
+static float p_slow(int kind, float p);
+static float p_crush(int kind, float p);
 /* the least room friends keep between their bodies unless something presses them together (3.4d) */
 #define FRIEND_GAP 0.06f
 
@@ -674,10 +688,17 @@ static void targets_task(void *p, int t) {
 			if (G->mode == M_WORLD && i < G->nw) { tx = G->wx[i]; ty = G->wy[i]; tf = G->wf[i]; }
 			else if (G->mode == M_HOLD || (G->mode != M_WORLD && G->mode != M_FLEE && i >= G->nl)) { tx = G->x[i]; ty = G->y[i]; tf = G->f[i]; }
 			else if (G->mode == M_FLEE) {
-				/* away toward his own side, and clear of every enemy man near him */
+				/* away toward his own side, and clear of every enemy man near him; with a place to
+				 * gather at, by the way-out map: through the nearest gap for him, then straight there (8.6) */
 				float spread = (hash01(i, G->side) - 0.5f) * 1.0f;   /* up to 30 degrees off: they scatter */
-				float cs = cosf(spread), sn = sinf(spread);
-				float vx = G->dirx * cs - G->diry * sn, vy = G->dirx * sn + G->diry * cs, px = G->x[i], py = G->y[i];
+				float cs = cosf(spread), sn = sinf(spread), px = G->x[i], py = G->y[i], ux = G->dirx, uy = G->diry, keep = 2.5f;
+				if (G->goal && G->fd) {
+					float wx, wy;
+					int inside = px >= G->fx0 && py >= G->fy0 && px < G->fx0 + G->fw * G->fcs && py < G->fy0 + G->fh * G->fcs;
+					if (flee_way(G, px, py, &wx, &wy) && (wx != 0.0f || wy != 0.0f)) { ux = wx; uy = wy; }
+					if (inside) { cs = 1.0f; sn = 0.0f; keep = 0.8f; }   /* (in the press, no scattering: the gap is where it is) */
+				}
+				float vx = ux * cs - uy * sn, vy = ux * sn + uy * cs;
 				float inv = 1.0f / c->cell; int mask = c->hcap - 1;
 				int cx = (int)floorf(px * inv), cy = (int)floorf(py * inv);
 				float ax = 0, ay = 0;
@@ -690,7 +711,7 @@ static void targets_task(void *p, int t) {
 						if (d2 > 0.0001f && d2 < 36.0f) { ax += ddx / d2; ay += ddy / d2; }
 					}
 				}
-				vx += ax * 2.5f; vy += ay * 2.5f;
+				vx += ax * keep; vy += ay * keep;
 				float l = sqrtf(vx * vx + vy * vy);
 				if (l > 1e-5f) { vx /= l; vy /= l; }
 				float pace = G->speed * (0.85f + 0.3f * hash01(i * 3 + 1, G->side));
@@ -850,6 +871,131 @@ static void targets_task(void *p, int t) {
 			G->tx[i] = tx; G->ty[i] = ty; G->tf[i] = tf;
 		}
 	}
+}
+
+/* ------------------------------------------------------------------ the way out (8.6) */
+/* Your words, 11 Dec 2026: "each man must run for the nearest gap and when they leave they must
+ * still leave as a group and position elsewhere far enough from where any group could reach
+ * them." The group is given the place it gathers at (goal). Over the ground where it broke a map
+ * is drawn, F_CELL a square: squares where an enemy man stands (as wide as his body and ours: a
+ * square left open is one a man of ours fits through) are shut; every other square holds the
+ * length of the shortest way from it, through open squares, out of the map and on to the goal.
+ * Each man runs downhill on it: through whatever gap is nearest for him. Out of the map he runs
+ * straight for the goal. Drawn again every F_EVERY s, as the enemy moves. */
+#define F_CELL 0.5f
+#define F_MARGIN 25.0f
+#define F_MOST 200000
+#define F_EVERY 0.5f
+#define F_INF 1e30f
+
+static void flee_shut(Group *G, float px, float py, float r) {
+	float rr = r + G->fcs;
+	int x0 = (int)floorf((px - rr - G->fx0) / G->fcs), x1 = (int)floorf((px + rr - G->fx0) / G->fcs);
+	int y0 = (int)floorf((py - rr - G->fy0) / G->fcs), y1 = (int)floorf((py + rr - G->fy0) / G->fcs);
+	if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 >= G->fw) x1 = G->fw - 1; if (y1 >= G->fh) y1 = G->fh - 1;
+	for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
+		float cx = G->fx0 + (x + 0.5f) * G->fcs - px, cy = G->fy0 + (y + 0.5f) * G->fcs - py;
+		float rc = r + G->fcs * 0.70710678f;   /* (any part of the square within reach of his body: a gap narrower than a man is no way) */
+		if (cx * cx + cy * cy <= rc * rc) G->fd[y * G->fw + x] = -1.0f;
+	}
+}
+
+static void flee_map(Crowd *c, Group *G) {
+	if (G->n <= 0) return;
+	if (!G->fset) {   /* the ground where it broke: its men, and room round them */
+		float bx0 = 1e30f, by0 = 1e30f, bx1 = -1e30f, by1 = -1e30f;
+		for (int i = 0; i < G->n; i++) {
+			if (G->x[i] < bx0) bx0 = G->x[i]; if (G->x[i] > bx1) bx1 = G->x[i];
+			if (G->y[i] < by0) by0 = G->y[i]; if (G->y[i] > by1) by1 = G->y[i];
+		}
+		bx0 -= F_MARGIN; by0 -= F_MARGIN; bx1 += F_MARGIN; by1 += F_MARGIN;
+		float cs = F_CELL;
+		while (((bx1 - bx0) / cs + 1.0f) * ((by1 - by0) / cs + 1.0f) > (float)F_MOST) cs *= 1.25f;
+		G->fcs = cs; G->fx0 = bx0; G->fy0 = by0;
+		G->fw = (int)ceilf((bx1 - bx0) / cs); G->fh = (int)ceilf((by1 - by0) / cs);
+		if (G->fw < 1) G->fw = 1; if (G->fh < 1) G->fh = 1;
+		G->fset = 1;
+	}
+	int nc = G->fw * G->fh;
+	if (nc > G->fcap) { G->fd = realloc(G->fd, (size_t)nc * sizeof(float)); G->fcap = nc; }
+	for (int q = 0; q < nc; q++) G->fd[q] = F_INF;
+	float mx1 = G->fx0 + G->fw * G->fcs, my1 = G->fy0 + G->fh * G->fcs;
+	for (int h = 0; h < c->ng; h++) {   /* the enemy's men shut their squares */
+		Group *H = &c->gs[h];
+		if (!H->used || H->n == 0 || H->side == G->side) continue;
+		float reach = H->half + H->rad + G->rad + 2.0f;
+		if (H->bx1 + reach < G->fx0 || H->bx0 - reach > mx1 || H->by1 + reach < G->fy0 || H->by0 - reach > my1) continue;
+		float r = H->rad + G->rad;
+		for (int i = 0; i < H->n; i++) {
+			float px = H->x[i], py = H->y[i];
+			if (px < G->fx0 - reach || px > mx1 + reach || py < G->fy0 - reach || py > my1 + reach) continue;
+			if (H->half > 0.0f) {   /* a horse: along his length */
+				float hx = cosf(H->f[i]) * H->half, hy = sinf(H->f[i]) * H->half;
+				for (int s = -2; s <= 2; s++) flee_shut(G, px + hx * s * 0.5f, py + hy * s * 0.5f, r);
+			} else flee_shut(G, px, py, r);
+		}
+	}
+	/* the shortest way out: from the map's edge (and the goal, if on it) inward */
+	int *heap = (int *)malloc(sizeof(int) * (size_t)nc * 2); int hn = 0;
+	if (!heap) return;
+	#define F_KEY(q) G->fd[q]
+	#define F_PUSH(q) do { int _i = hn++; heap[_i] = (q); while (_i > 0) { int _p = (_i - 1) / 2; if (F_KEY(heap[_p]) <= F_KEY(heap[_i])) break; int _t = heap[_p]; heap[_p] = heap[_i]; heap[_i] = _t; _i = _p; } } while (0)
+	for (int y = 0; y < G->fh; y++) for (int x = 0; x < G->fw; x++) {
+		int q = y * G->fw + x;
+		if (G->fd[q] < 0.0f) continue;
+		int edge = x == 0 || y == 0 || x == G->fw - 1 || y == G->fh - 1;
+		float cx = G->fx0 + (x + 0.5f) * G->fcs, cy = G->fy0 + (y + 0.5f) * G->fcs;
+		float to = sqrtf((cx - G->gx) * (cx - G->gx) + (cy - G->gy) * (cy - G->gy));
+		if (!G->goal) to = 0.0f;   /* (no place yet: just out, by the nearest gap) */
+		if (edge || (G->goal && to < G->fcs)) { G->fd[q] = to; if (hn < nc * 2) F_PUSH(q); }
+	}
+	static const int ddx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, ddy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+	while (hn > 0) {
+		int q = heap[0]; heap[0] = heap[--hn];
+		{ int _i = 0; for (;;) { int l = 2 * _i + 1, r2 = l + 1, m = _i; if (l < hn && F_KEY(heap[l]) < F_KEY(heap[m])) m = l; if (r2 < hn && F_KEY(heap[r2]) < F_KEY(heap[m])) m = r2; if (m == _i) break; int _t = heap[m]; heap[m] = heap[_i]; heap[_i] = _t; _i = m; } }
+		float dq = G->fd[q]; int x = q % G->fw, y = q / G->fw;
+		for (int d = 0; d < 8; d++) {
+			int nx = x + ddx[d], ny = y + ddy[d];
+			if (nx < 0 || ny < 0 || nx >= G->fw || ny >= G->fh) continue;
+			int nq = ny * G->fw + nx;
+			if (G->fd[nq] < 0.0f) continue;
+			if (d >= 4 && (G->fd[y * G->fw + nx] < 0.0f || G->fd[ny * G->fw + x] < 0.0f)) continue;   /* (no slipping between two shut squares corner to corner) */
+			float nd = dq + G->fcs * (d < 4 ? 1.0f : 1.41421356f);
+			if (nd < G->fd[nq]) { G->fd[nq] = nd; if (hn < nc * 2) F_PUSH(nq); }
+		}
+	}
+	#undef F_PUSH
+	#undef F_KEY
+	free(heap);
+	G->fage = c->time;
+}
+
+/* the way the map sends a man at (px, py): (0, 0) if he stands on no way out at all */
+static int flee_way(Group *G, float px, float py, float *wx, float *wy) {
+	int x = (int)floorf((px - G->fx0) / G->fcs), y = (int)floorf((py - G->fy0) / G->fcs);
+	if (x < 0 || y < 0 || x >= G->fw || y >= G->fh) {   /* out of it: straight on */
+		float dx = G->gx - px, dy = G->gy - py, l = sqrtf(dx * dx + dy * dy);
+		if (l < 1e-4f) { *wx = *wy = 0.0f; return 1; }
+		*wx = dx / l; *wy = dy / l; return 1;
+	}
+	float here = G->fd[y * G->fw + x], best = here < 0.0f ? F_INF : here, sx = 0.0f, sy = 0.0f;
+	int bx = -2, by = -2;
+	for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+		if (!dx && !dy) continue;
+		int nx = x + dx, ny = y + dy;
+		float v;
+		if (nx < 0 || ny < 0 || nx >= G->fw || ny >= G->fh) continue;
+		v = G->fd[ny * G->fw + nx];
+		if (v < 0.0f || v >= F_INF) continue;
+		float dl = (dx && dy) ? 1.41421356f : 1.0f;
+		if (here >= 0.0f && here < F_INF && v < here) { sx += (here - v) / dl * dx / dl; sy += (here - v) / dl * dy / dl; }
+		if (v < best) { best = v; bx = dx; by = dy; }
+	}
+	float l = sqrtf(sx * sx + sy * sy);
+	if (l > 1e-5f) { *wx = sx / l; *wy = sy / l; return 1; }
+	if (bx > -2) { float bl = sqrtf((float)(bx * bx + by * by)); *wx = bx / bl; *wy = by / bl; return 1; }
+	*wx = *wy = 0.0f;
+	return 0;
 }
 
 /* each man's target this step: every man on his own, so the men are shared out among the helpers */
@@ -1090,9 +1236,11 @@ static void move_task(void *p, int t) {
 	int g = J->tg[t]; Group *G = &c->gs[g];
 	int i1 = J->ti[t] + TARGET_CHUNK; if (i1 > G->n) i1 = G->n;
 	int rider = G->kind == 2;
-	float cap = (G->speed + G->catchup) * dt;
-	float turn = (rider ? 1.6f : 4.0f) * dt;
+	float cap0 = (G->speed + G->catchup) * dt;
+	float turn0 = (rider ? 1.6f : 4.0f) * dt;
 	for (int i = J->ti[t], k = J->tk[t]; i < i1; i++, k++) {
+		/* pressed, he can't move as he would: his step and his turn shrink with the pressure on him (3.4d, 11 Dec 2026) */
+		float slow = G->pr[i] > 0.0f ? p_slow(G->kind, G->pr[i]) : 1.0f, cap = cap0 * slow, turn = turn0 * slow;
 		if (J->phase == 0) {
 			float dx = G->tx[i] - G->x[i], dy = G->ty[i] - G->y[i], d = sqrtf(dx * dx + dy * dy);
 			if (d > cap && d > 1e-6f) { dx *= cap / d; dy *= cap / d; }
@@ -1339,6 +1487,13 @@ static void list_men(Crowd *c, int only) {
 		c->QA = realloc(c->QA, cp * sizeof(float)); c->QX = realloc(c->QX, cp * sizeof(float)); c->QY = realloc(c->QY, cp * sizeof(float));
 		c->VX = realloc(c->VX, cp * sizeof(float)); c->VY = realloc(c->VY, cp * sizeof(float));
 		c->PX = realloc(c->PX, cp * sizeof(float)); c->PY = realloc(c->PY, cp * sizeof(float));
+		c->CN = realloc(c->CN, (size_t)cp * P_MAXC * sizeof(int)); c->CNN = realloc(c->CNN, cp);
+		c->CNX = realloc(c->CNX, (size_t)cp * P_MAXC * sizeof(float)); c->CNY = realloc(c->CNY, (size_t)cp * P_MAXC * sizeof(float));
+		c->DX = realloc(c->DX, cp * sizeof(float)); c->DY = realloc(c->DY, cp * sizeof(float));
+		c->LX = realloc(c->LX, cp * sizeof(float)); c->LY = realloc(c->LY, cp * sizeof(float));
+		c->AH = realloc(c->AH, cp);
+		c->HL = realloc(c->HL, cp * sizeof(int));
+		c->LX2 = realloc(c->LX2, cp * sizeof(float)); c->LY2 = realloc(c->LY2, cp * sizeof(float)); c->LS = realloc(c->LS, cp * sizeof(float));
 		c->cap = cp;
 	}
 	int k = 0;
@@ -1373,6 +1528,240 @@ static void diag_count(Crowd *c, int slot) {
 	prof_n[slot] += n;
 }
 
+/* ------------------------------------------------------------------ pressure (3.4d) */
+/* Pressure as real men feel it (your words, 11 Dec 2026: "Think like they are real men and apply
+ * pressure law through real math and physics"). A man pushes with his own legs only when he can't
+ * go where he means to: his mass times the speed he wants less the speed he has, over half a
+ * second (Helbing, Farkas & Vicsek, Nature 2000), never more than his feet can give (Fruin: about
+ * 690 N a man pushing in a panic). The force goes on through the bodies he touches, those most
+ * straight ahead of it taking the most, man to man, adding up as it goes (Fruin: three men
+ * pushing together 1,370 N, five 3,430 N); a man with nobody ahead of it gives way instead. The
+ * pressure on a man is the part of the forces on him that cancel: pushed from behind and held in
+ * front, or pressed from both sides. Shoved from one side with room to give way, he has none; his
+ * own push never counts against him (3.4d, 8 Dec). Same law for every man, both sides. */
+#define P_TAU 0.5f
+#define P_MU 0.7f
+#define P_PASSES 3
+#define P_MOST 60000.0f   /* (a bound on a man's force, against rounding running away) */
+static const float P_MASS[3] = { 100.0f, 90.0f, 600.0f };   /* kg: a man with arms and armour, an archer, horse and rider (estimates) */
+/* what a body bears, by its weight (decided 11 Dec 2026: "by weight"): half his speed at P_HALF a
+ * man of 100 kg (men pressed on a bar: 623 N), crushing from P_CRUSH (1,100 N); both scaled by weight */
+#define P_HALF 623.0f
+#define P_CRUSH 1100.0f
+#define P_BREATH 300.0f   /* (s of breath a man can lose: then he is dead) */
+#define P_DEAD 1e9f       /* (crushed to death: he falls when the blows are next dealt) */
+static float p_slow(int kind, float p) { float M = P_MASS[kind < 0 || kind > 2 ? 0 : kind]; return 1.0f / (1.0f + p / (P_HALF * M / 100.0f)); }
+static float p_crush(int kind, float p) {
+	/* how fast a man loses his breath under pressure p (seconds lost a second): over his crush mark
+	 * (P_CRUSH, by weight) he can't breathe, the harder pressed the faster: at the mark he lasts
+	 * P_BREATH (5 minutes), at twice it 1 1/2 minutes, at three times 45 s */
+	float mark = P_CRUSH * P_MASS[kind < 0 || kind > 2 ? 0 : kind] / 100.0f;
+	return p > mark ? powf(p / mark, 1.73f) : 0.0f;
+}
+#define P_CHUNK 1024
+typedef struct { Crowd *c; float dt; int pass; } PJob;
+
+/* who each man touches, his own push, and his force from last step to start from */
+static void p_begin(void *p, int t) {
+	PJob *J = (PJob *)p; Crowd *c = J->c; float dt = J->dt;
+	int mask = c->hcap - 1;
+	int k1 = (t + 1) * P_CHUNK; if (k1 > c->total) k1 = c->total;
+	float *X = c->X, *Y = c->Y, *HX = c->HX, *HY = c->HY, *RA = c->RA;
+	for (int k = t * P_CHUNK; k < k1; k++) {
+		int n = 0, held = 0;
+		for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+			uint32_t h = cell_hash(c->CX[k] + dx, c->CY[k] + dy, mask);
+			for (int q = c->cell_start[h]; q < c->cell_start[h + 1]; q++) {
+				int m = c->cell_items[q];
+				if (m == k || n >= P_MAXC) continue;
+				float rr = RA[k] + RA[m] + (c->S[k] == c->S[m] ? FRIEND_GAP : 0.0f);
+				float ex = X[m] - X[k], ey = Y[m] - Y[k];
+				float hk = fabsf(HX[k]) + fabsf(HY[k]) + fabsf(HX[m]) + fabsf(HY[m]);
+				float lim = rr + hk + 0.1f;
+				if (ex * ex + ey * ey > lim * lim) continue;
+				float nx = ex, ny = ey;
+				if (hk != 0.0f) {
+					float p1x, p1y, p2x, p2y;
+					seg_closest(X[k] - HX[k], Y[k] - HY[k], X[k] + HX[k], Y[k] + HY[k],
+						X[m] - HX[m], Y[m] - HY[m], X[m] + HX[m], Y[m] + HY[m], &p1x, &p1y, &p2x, &p2y);
+					nx = p2x - p1x; ny = p2y - p1y;
+				}
+				float d = sqrtf(nx * nx + ny * ny);
+				if (d >= rr + 0.02f) continue;
+				if (d < 1e-5f) { nx = ex; ny = ey; d = sqrtf(nx * nx + ny * ny); if (d < 1e-5f) continue; }
+				if (c->S[k] != c->S[m]) held = 1;
+				c->CN[k * P_MAXC + n] = m; c->CNX[k * P_MAXC + n] = nx / d; c->CNY[k * P_MAXC + n] = ny / d; n++;
+			}
+		}
+		c->CNN[k] = (uint8_t)n;
+		c->AH[k] = (uint8_t)held;
+		Group *G = &c->gs[c->mg[k]]; int i = c->mi[k];
+		float dxp = 0.0f, dyp = 0.0f;
+		if (n > 0) {
+			float vx = (X[k] - G->ox[i]) / dt, vy = (Y[k] - G->oy[i]) / dt;
+			float wx = G->tx[i] - G->ox[i], wy = G->ty[i] - G->oy[i], wl = sqrtf(wx * wx + wy * wy);
+			float want = wl / dt, cap = G->speed + G->catchup;
+			if (want > cap) want = cap;
+			float ux = 0.0f, uy = 0.0f;
+			if (wl > 1e-6f) { ux = wx / wl * want; uy = wy / wl * want; }
+			float M = P_MASS[G->kind < 0 || G->kind > 2 ? 0 : G->kind];
+			dxp = M * (ux - vx) / P_TAU; dyp = M * (uy - vy) / P_TAU;
+			float dl = sqrtf(dxp * dxp + dyp * dyp), most = P_MU * M * 9.81f;
+			if (dl > most) { dxp *= most / dl; dyp *= most / dl; }
+		}
+		c->DX[k] = dxp; c->DY[k] = dyp;
+		c->LX[k] = n > 0 ? G->pfx[i] : 0.0f; c->LY[k] = n > 0 ? G->pfy[i] : 0.0f;
+	}
+}
+
+/* who is held by the enemy (your rule, 11 Dec 2026: pressure happens "when enemies act on each
+ * other. Not on allies"): a man touching an enemy, and every man touching one who is, on through
+ * the crowd. Friends with no enemy at the end of them only jostle: no pressure. (Sweeps back and
+ * forth over the men, each taking what his neighbours have so far, till nothing changes.) */
+static void p_hold(Crowd *c) {
+	for (int sweep = 0; sweep < 64; sweep++) {
+		int changed = 0, fwd = (sweep & 1) == 0;
+		for (int q = 0; q < c->total; q++) {
+			int k = fwd ? q : c->total - 1 - q;
+			if (c->AH[k]) continue;
+			for (int j = 0; j < c->CNN[k]; j++) if (c->AH[c->CN[k * P_MAXC + j]]) { c->AH[k] = 1; changed = 1; break; }
+		}
+		if (!changed) break;
+	}
+}
+
+/* how much of each man's force the men ahead of it take between them */
+static void p_share(void *p, int t) {
+	PJob *J = (PJob *)p; Crowd *c = J->c;
+	int q1 = (t + 1) * P_CHUNK; if (q1 > c->nhl) q1 = c->nhl;   /* (only the men the enemy holds: no one else carries force) */
+	for (int q = t * P_CHUNK; q < q1; q++) { int k = c->HL[q];
+		float lx = c->LX[k], ly = c->LY[k], l = sqrtf(lx * lx + ly * ly), s = 0.0f;
+		if (l > 1e-3f) for (int j = 0; j < c->CNN[k]; j++) {
+			if (!c->AH[c->CN[k * P_MAXC + j]]) continue;   /* (nobody the enemy holds: he gives way) */
+			float a = (c->CNX[k * P_MAXC + j] * lx + c->CNY[k * P_MAXC + j] * ly) / l;
+			if (a > 0.0f) s += a;
+		}
+		c->LS[k] = s;
+	}
+}
+
+/* what comes to man k from the men he touches: each passes on his force, shared among the men
+ * ahead of it by how straight ahead they are */
+static float p_from(Crowd *c, int k, int j, float *tx, float *ty) {
+	int m = c->CN[k * P_MAXC + j];
+	float nx = -c->CNX[k * P_MAXC + j], ny = -c->CNY[k * P_MAXC + j];   /* from m to k */
+	float lx = c->LX[m], ly = c->LY[m], l = sqrtf(lx * lx + ly * ly);
+	*tx = *ty = 0.0f;
+	if (l < 1e-3f || c->LS[m] < 1e-6f) return 0.0f;
+	if (!c->AH[k]) return 0.0f;   /* (the enemy holds nobody behind him: nothing comes to him) */
+	float a = (nx * lx + ny * ly) / l;
+	if (a <= 0.0f) return 0.0f;
+	float f = l * a / c->LS[m];
+	*tx = nx * f; *ty = ny * f;
+	return f;
+}
+static void p_pass(void *p, int t) {
+	PJob *J = (PJob *)p; Crowd *c = J->c;
+	int q1 = (t + 1) * P_CHUNK; if (q1 > c->nhl) q1 = c->nhl;   /* (only the men the enemy holds: no one else carries force) */
+	for (int q = t * P_CHUNK; q < q1; q++) { int k = c->HL[q];
+		float x = c->DX[k], y = c->DY[k], tx, ty;
+		for (int j = 0; j < c->CNN[k]; j++) { p_from(c, k, j, &tx, &ty); x += tx; y += ty; }
+		float l = sqrtf(x * x + y * y);
+		if (l > P_MOST) { x *= P_MOST / l; y *= P_MOST / l; }
+		c->LX2[k] = x; c->LY2[k] = y;
+	}
+}
+
+/* the pressure on each man: the forces on him that cancel (what comes to him, and the men he
+ * pushes pushing back), half of all of them added up less what they come to together */
+static void p_end(void *p, int t) {
+	PJob *J = (PJob *)p; Crowd *c = J->c;
+	int q1 = (t + 1) * P_CHUNK; if (q1 > c->nhl) q1 = c->nhl;   /* (only the men the enemy holds: no one else carries force) */
+	for (int q = t * P_CHUNK; q < q1; q++) { int k = c->HL[q];
+		Group *G = &c->gs[c->mg[k]]; int i = c->mi[k];
+		float sum = 0.0f, vx = 0.0f, vy = 0.0f, tx, ty;
+		float lx = c->LX[k], ly = c->LY[k], l = sqrtf(lx * lx + ly * ly);
+		for (int j = 0; j < c->CNN[k]; j++) {
+			sum += p_from(c, k, j, &tx, &ty); vx += tx; vy += ty;   /* the man he touches pushing him */
+			if (l > 1e-3f && c->LS[k] > 1e-6f && c->AH[c->CN[k * P_MAXC + j]]) {   /* he pushing that man: who pushes back as hard */
+				float a = (c->CNX[k * P_MAXC + j] * lx + c->CNY[k * P_MAXC + j] * ly) / l;
+				if (a > 0.0f) {
+					float f = l * a / c->LS[k];
+					sum += f; vx -= c->CNX[k * P_MAXC + j] * f; vy -= c->CNY[k * P_MAXC + j] * f;
+				}
+			}
+		}
+		float pr = 0.5f * (sum - sqrtf(vx * vx + vy * vy));
+		G->pr[i] = pr > 0.0f ? pr : 0.0f;
+		G->pfx[i] = lx; G->pfy[i] = ly;
+	}
+}
+
+/* each man's own count (your words, 11 Dec 2026: "it must track the pressure each man is feeling.
+ * If a man's pressure reaches a certain extent. HE dies."): over his crush mark he loses breath,
+ * faster the harder he is pressed; free of it he gets it back, a second a second; when he has
+ * lost P_BREATH he is dead. And the group's part: for each edge, how much worse the blows on its
+ * struck men fall (a man pressed half way to stopping is half way to struck from behind) */
+static void p_sum(Crowd *c, float dt) {
+	for (int g = 0; g < c->ng; g++) {
+		Group *G = &c->gs[g];
+		if (!G->used) continue;
+		float hv[3] = { 0, 0, 0 }, hn[3] = { 0, 0, 0 }, most = 0.0f; int over = 0, dead = 0;
+		for (int i = 0; i < G->n; i++) {
+			float p = G->pr[i];
+			for (int e = 0; e < 3; e++) hn[e] += G->hit[i * 3 + e];
+			if (G->cd[i] < P_DEAD) {
+				float h = p_crush(G->kind, p);
+				if (h > 0.0f) { G->cd[i] += h * dt; over++; }
+				else if (G->cd[i] > 0.0f) G->cd[i] = G->cd[i] > dt ? G->cd[i] - dt : 0.0f;
+				if (G->cd[i] >= P_BREATH) { G->cd[i] = P_DEAD; dead++; }
+			}
+			if (p <= 0.0f) continue;
+			float v = 1.0f - p_slow(G->kind, p);
+			for (int e = 0; e < 3; e++) hv[e] += G->hit[i * 3 + e] * v;
+			if (p > most) most = p;
+		}
+		for (int e = 0; e < 3; e++) G->vul[e] = hn[e] > 0.0f ? hv[e] / hn[e] : 0.0f;
+		G->crushed += dead; G->pmost = most; G->nover = over;
+	}
+}
+
+static void pressure(Crowd *c, float dt) {
+	for (int g = 0; g < c->ng; g++) {
+		Group *G = &c->gs[g];
+		if (G->used && !G->active && G->n > 0) { memset(G->pr, 0, (size_t)G->n * sizeof(float)); memset(G->pfx, 0, (size_t)G->n * sizeof(float)); memset(G->pfy, 0, (size_t)G->n * sizeof(float)); }
+	}
+	if (c->total <= 0 || dt <= 0.0f) { p_sum(c, dt); return; }
+	PJob J = { c, dt, 0 };
+	int nt = (c->total + P_CHUNK - 1) / P_CHUNK;
+	int64_t z0 = prof_now();
+	par_for(nt, p_begin, &J);
+	int64_t z1 = prof_now();
+	p_hold(c);
+	c->nhl = 0;
+	for (int k = 0; k < c->total; k++) {
+		if (c->AH[k]) c->HL[c->nhl++] = k;
+		else {   /* held by no enemy: no pressure; what he passes on is his own push alone, which no one takes */
+			Group *G = &c->gs[c->mg[k]]; int i = c->mi[k];
+			G->pr[i] = 0.0f; G->pfx[i] = c->DX[k]; G->pfy[i] = c->DY[k];
+		}
+	}
+	int nh = (c->nhl + P_CHUNK - 1) / P_CHUNK;
+	int64_t z2 = prof_now();
+	prof_t[8] += (double)(z1 - z0); prof_t[9] += (double)(z2 - z1);
+	for (int pass = 0; pass < P_PASSES; pass++) {
+		par_for(nh, p_share, &J);
+		par_for(nh, p_pass, &J);
+		float *t1 = c->LX; c->LX = c->LX2; c->LX2 = t1;
+		float *t2 = c->LY; c->LY = c->LY2; c->LY2 = t2;
+	}
+	par_for(nh, p_share, &J);
+	par_for(nh, p_end, &J);
+	int64_t z3 = prof_now();
+	p_sum(c, dt);
+	prof_t[10] += (double)(z3 - z2); prof_t[11] += (double)(prof_now() - z3);
+}
+
 static void step(Crowd *c, float dt) {
 	int64_t pa = prof_now();
 	int seek = 0;
@@ -1393,6 +1782,12 @@ static void step(Crowd *c, float dt) {
 	int64_t p0 = prof_now();
 	mark_taken(c);
 	prof_t[3] += (double)(p0 - pa);
+	int64_t fm0 = prof_now();
+	for (int g = 0; g < c->ng; g++) {   /* the maps of the way out, drawn again as the enemy moves (8.6) */
+		Group *G = &c->gs[g];
+		if (G->used && G->mode == M_FLEE && G->goal && (!G->fd || c->time - G->fage >= F_EVERY)) flee_map(c, G);
+	}
+	prof_t[7] += (double)(prof_now() - fm0);
 	targets(c, dt);
 	int64_t p1 = prof_now();
 	move(c, dt);
@@ -1433,7 +1828,8 @@ static void step(Crowd *c, float dt) {
 		int64_t p3 = prof_now();
 		scatter(c);
 		bounds(c);
-	}
+		{ int64_t q0 = prof_now(); pressure(c, dt); prof_t[6] += (double)(prof_now() - q0); }
+	} else pressure(c, dt);   /* (nobody touching anybody: every pressure is 0) */
 	/* the touches, per group and enemy group */
 	for (int m = 0; m < c->total; m++) {
 		for (int s = 0; s < 2; s++) {
@@ -1580,15 +1976,16 @@ static void m_permute(Crowd *c, Args *a, void *r) {
 	Group *G = &c->gs[g];
 	int n = G->n;
 	if (a->an < n) return;
-	float *tmp = (float *)malloc(sizeof(float) * (size_t)n * 3);
+	float *tmp = (float *)malloc(sizeof(float) * (size_t)n * 7);
 	uint8_t *fr = (uint8_t *)malloc((size_t)n);
 	if (!tmp || !fr) { free(tmp); free(fr); return; }
 	for (int i = 0; i < n; i++) {
 		int k = (int)a->a[i];
 		if (k < 0 || k >= n) k = i;
-		tmp[i * 3] = G->x[k]; tmp[i * 3 + 1] = G->y[k]; tmp[i * 3 + 2] = G->f[k]; fr[i] = G->fresh[k];
+		tmp[i * 7] = G->x[k]; tmp[i * 7 + 1] = G->y[k]; tmp[i * 7 + 2] = G->f[k]; fr[i] = G->fresh[k];
+		tmp[i * 7 + 3] = G->pfx[k]; tmp[i * 7 + 4] = G->pfy[k]; tmp[i * 7 + 5] = G->pr[k]; tmp[i * 7 + 6] = G->cd[k];
 	}
-	for (int i = 0; i < n; i++) { G->x[i] = tmp[i * 3]; G->y[i] = tmp[i * 3 + 1]; G->f[i] = tmp[i * 3 + 2]; G->fresh[i] = fr[i]; }
+	for (int i = 0; i < n; i++) { G->x[i] = tmp[i * 7]; G->y[i] = tmp[i * 7 + 1]; G->f[i] = tmp[i * 7 + 2]; G->fresh[i] = fr[i]; G->pfx[i] = tmp[i * 7 + 3]; G->pfy[i] = tmp[i * 7 + 4]; G->pr[i] = tmp[i * 7 + 5]; G->cd[i] = tmp[i * 7 + 6]; }
 	free(tmp); free(fr);
 }
 /* kill(g, k, files, front, side, rear): k men of the group fall (Game Design 8.1). Who falls is
@@ -1610,16 +2007,20 @@ static void m_kill(Crowd *c, Args *a, void *r) {
 	if (!w || !order || !pos) { free(w); free(order); free(pos); return; }
 	float tot = 0.0f;
 	for (int i = 0; i < n; i++) {
-		w[i] = rate[0] * G->hit[i * 3] + rate[1] * G->hit[i * 3 + 1] + rate[2] * G->hit[i * 3 + 2];
+		/* pressed, a man is that much nearer struck from behind, and may be crushed (3.4d, 11 Dec 2026) */
+		float v = G->pr[i] > 0.0f ? 1.0f - p_slow(G->kind, G->pr[i]) : 0.0f;
+		w[i] = (rate[0] + (rate[2] - rate[0]) * v) * G->hit[i * 3] + (rate[1] + (rate[2] - rate[1]) * v) * G->hit[i * 3 + 1] + rate[2] * G->hit[i * 3 + 2];
+		if (G->cd[i] >= P_DEAD) w[i] = 0.0f;   /* (crushed to death: he falls first, below) */
 		tot += w[i]; order[i] = i; pos[i] = i;
 	}
-	int m = n;
+	int m = n, crushed_at = 0;
 	uint32_t seed = (uint32_t)(c->time * 1000.0f) * 2654435761u ^ (uint32_t)(g + 1) * 40503u;
 	for (int q = 0; q < k; q++) {
 		seed = seed * 1664525u + 1013904223u;
 		float u01 = (float)(seed >> 8) / 16777216.0f;
 		int v = -1;
-		if (tot > 1e-9f) {
+		for (; crushed_at < n; crushed_at++) if (G->cd[crushed_at] >= P_DEAD) { v = crushed_at++; break; }   /* the crushed fall first */
+		if (v < 0 && tot > 1e-9f) {
 			float t = u01 * tot;
 			for (int i = 0; i < n; i++) { if (w[i] <= 0.0f) continue; t -= w[i]; if (t <= 0.0f) { v = i; break; } }
 			if (v < 0) for (int i = n - 1; i >= 0; i--) if (w[i] > 0.0f) { v = i; break; }
@@ -1649,18 +2050,20 @@ static void m_kill(Crowd *c, Args *a, void *r) {
 		if (tot <= 1e-9f) tot = 0.0f;   /* (a fallen man is never picked again: his share is 0, and he is out of the order) */
 	}
 	/* the survivors, in their new order */
-	float *nx = (float *)malloc(sizeof(float) * (size_t)m * 6);
+	float *nx = (float *)malloc(sizeof(float) * (size_t)m * 10);
 	uint8_t *nf = (uint8_t *)malloc((size_t)m * 4);
 	if (nx && nf) {
 		for (int j = 0; j < m; j++) {
 			int o = order[j];
-			nx[j * 6] = G->x[o]; nx[j * 6 + 1] = G->y[o]; nx[j * 6 + 2] = G->f[o];
-			nx[j * 6 + 3] = G->tx[o]; nx[j * 6 + 4] = G->ty[o]; nx[j * 6 + 5] = G->tf[o];
+			nx[j * 10] = G->x[o]; nx[j * 10 + 1] = G->y[o]; nx[j * 10 + 2] = G->f[o];
+			nx[j * 10 + 3] = G->tx[o]; nx[j * 10 + 4] = G->ty[o]; nx[j * 10 + 5] = G->tf[o];
+			nx[j * 10 + 6] = G->pfx[o]; nx[j * 10 + 7] = G->pfy[o]; nx[j * 10 + 8] = G->pr[o]; nx[j * 10 + 9] = G->cd[o];
 			nf[j * 4] = G->fresh[o]; nf[j * 4 + 1] = G->hit[o * 3]; nf[j * 4 + 2] = G->hit[o * 3 + 1]; nf[j * 4 + 3] = G->hit[o * 3 + 2];
 		}
 		for (int j = 0; j < m; j++) {
-			G->x[j] = nx[j * 6]; G->y[j] = nx[j * 6 + 1]; G->f[j] = nx[j * 6 + 2];
-			G->tx[j] = nx[j * 6 + 3]; G->ty[j] = nx[j * 6 + 4]; G->tf[j] = nx[j * 6 + 5];
+			G->x[j] = nx[j * 10]; G->y[j] = nx[j * 10 + 1]; G->f[j] = nx[j * 10 + 2];
+			G->tx[j] = nx[j * 10 + 3]; G->ty[j] = nx[j * 10 + 4]; G->tf[j] = nx[j * 10 + 5];
+			G->pfx[j] = nx[j * 10 + 6]; G->pfy[j] = nx[j * 10 + 7]; G->pr[j] = nx[j * 10 + 8]; G->cd[j] = nx[j * 10 + 9];
 			G->fresh[j] = nf[j * 4]; G->hit[j * 3] = nf[j * 4 + 1]; G->hit[j * 3 + 1] = nf[j * 4 + 2]; G->hit[j * 3 + 2] = nf[j * 4 + 3];
 		}
 		G->n = m;
@@ -1686,6 +2089,84 @@ static void m_squeeze(Crowd *c, Args *a, void *r) {
 	int n = G ? G->n : 0;
 	float *o = pfa_out(r, (int64_t)n);
 	for (int i = 0; i < n; i++) o[i] = G->sq[i];
+}
+/* pressure(g) -> per man, last step: the pressure on him (N; 3.4d, 11 Dec 2026) */
+static void m_pressure(Crowd *c, Args *a, void *r) {
+	int g = (int)a->i[0];
+	Group *G = g >= 0 && g < c->ng && c->gs[g].used ? &c->gs[g] : NULL;
+	int n = G ? G->n : 0;
+	float *o = pfa_out(r, (int64_t)n);
+	for (int i = 0; i < n; i++) o[i] = G->pr[i];
+}
+/* flee_to(g, x, y): running, it gathers at (x, y) (8.6); x NaN: no such place */
+static void m_flee_to(Crowd *c, Args *a, void *r) {
+	Group *G = grp(c, (int)a->i[0]);
+	if (!G || !G->used) return;
+	float x = (float)a->f[1], y = (float)a->f[2];
+	if (x != x || y != y) { G->goal = 0; G->fset = 0; return; }
+	if (!G->goal || fabsf(x - G->gx) + fabsf(y - G->gy) > 1.0f) G->fage = -1e9f;   /* a new place: the map again at once */
+	G->gx = x; G->gy = y; G->goal = 1;
+}
+/* way_out(g) -> [the share of its men (0..1) with a way out past the enemy, and where the way
+ * out from the middle of them comes out (x, y)]: by the nearest gap, no place to gather at yet (8.6) */
+static void m_way_out(Crowd *c, Args *a, void *r) {
+	float *o = pfa_out(r, 3);
+	o[0] = 0.0f; o[1] = o[2] = NAN;
+	Group *G = grp(c, (int)a->i[0]);
+	if (!G || !G->used || G->n == 0) return;
+	float gx = G->gx, gy = G->gy; int goal = G->goal;
+	G->goal = 0; G->fset = 0;
+	flee_map(c, G);
+	int ok = 0, mid = 0; float mx = 0.0f, my = 0.0f, best = F_INF;
+	for (int i = 0; i < G->n; i++) { mx += G->x[i]; my += G->y[i]; }
+	mx /= G->n; my /= G->n;
+	for (int i = 0; i < G->n; i++) {
+		int x = (int)floorf((G->x[i] - G->fx0) / G->fcs), y = (int)floorf((G->y[i] - G->fy0) / G->fcs);
+		float wx, wy, v = (x < 0 || y < 0 || x >= G->fw || y >= G->fh) ? 0.0f : G->fd[y * G->fw + x];
+		int has = (v >= 0.0f && v < F_INF) || (flee_way(G, G->x[i], G->y[i], &wx, &wy) && (wx != 0.0f || wy != 0.0f));
+		if (has) {
+			ok++;
+			float d = (G->x[i] - mx) * (G->x[i] - mx) + (G->y[i] - my) * (G->y[i] - my);
+			if (d < best) { best = d; mid = i; }
+		}
+	}
+	o[0] = (float)ok / (float)G->n;
+	if (ok > 0) {   /* follow the way from the man nearest the middle until it leaves the map */
+		float px = G->x[mid], py = G->y[mid];
+		for (int s = 0; s < 4000; s++) {
+			int x = (int)floorf((px - G->fx0) / G->fcs), y = (int)floorf((py - G->fy0) / G->fcs);
+			if (x <= 0 || y <= 0 || x >= G->fw - 1 || y >= G->fh - 1) break;
+			float wx, wy;
+			if (!flee_way(G, px, py, &wx, &wy) || (wx == 0.0f && wy == 0.0f)) break;
+			px += wx * G->fcs * 0.5f; py += wy * G->fcs * 0.5f;
+		}
+		o[1] = px; o[2] = py;
+	}
+	G->goal = goal; G->gx = gx; G->gy = gy;
+	G->fset = 0; G->fage = -1e9f;   /* (the real map is drawn when it runs) */
+}
+/* near(g, x, y, r) -> how many of its men stand within r of (x, y) */
+static void m_near(Crowd *c, Args *a, void *r) {
+	float *o = pfa_out(r, 1);
+	o[0] = 0.0f;
+	int g = (int)a->i[0];
+	Group *G = g >= 0 && g < c->ng && c->gs[g].used ? &c->gs[g] : NULL;
+	if (!G) return;
+	float x = (float)a->f[1], y = (float)a->f[2], rr = (float)a->f[3] * (float)a->f[3];
+	int k = 0;
+	for (int i = 0; i < G->n; i++) { float dx = G->x[i] - x, dy = G->y[i] - y; if (dx * dx + dy * dy <= rr) k++; }
+	o[0] = (float)k;
+}
+/* pressed(g) -> [how much worse the blows on its front, side, rear fall (0..1), men crushed a
+ * to death since last asked, the most pressure on any man (N), men over their crush mark] (3.4d, 11 Dec 2026) */
+static void m_pressed(Crowd *c, Args *a, void *r) {
+	int g = (int)a->i[0];
+	Group *G = g >= 0 && g < c->ng && c->gs[g].used ? &c->gs[g] : NULL;
+	float *o = pfa_out(r, 6);
+	memset(o, 0, 6 * sizeof(float));
+	if (!G) return;
+	o[0] = G->vul[0]; o[1] = G->vul[1]; o[2] = G->vul[2]; o[3] = (float)G->crushed; o[4] = G->pmost; o[5] = (float)G->nover;
+	G->crushed = 0;   /* (told once) */
 }
 /* contacts() -> [g, foe, his men striking g's front, side, rear, g's men touching him] */
 static void m_contacts(Crowd *c, Args *a, void *r) {
@@ -1747,7 +2228,9 @@ static void m_clear(Crowd *c, Args *a, void *r) {
 }
 static void m_prof(Crowd *c, Args *a, void *r) {
 	LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-	float *o = pfa_out(r, 14);
+	float *o = pfa_out(r, 20);
+	for (int k = 8; k < 12; k++) { o[16 + k - 8] = (float)(prof_t[k] * 1000.0 / (double)fq.QuadPart); prof_t[k] = 0; }   /* (16-19: pressure: contacts, held, passes, sums) */
+	o[14] = (float)(prof_t[6] * 1000.0 / (double)fq.QuadPart); o[15] = (float)(prof_t[7] * 1000.0 / (double)fq.QuadPart); prof_t[6] = prof_t[7] = 0;   /* (14: pressure, 15: the maps of the way out) */
 	for (int k = 0; k < 6; k++) { o[k] = (float)(prof_t[k] * 1000.0 / (double)fq.QuadPart); prof_t[k] = 0; }
 	for (int k = 0; k < 3; k++) { o[6 + k] = (float)(prof_n[k] * 1000.0 / (double)fq.QuadPart); prof_n[k] = 0; }   /* (6-8: the three parts of move) */
 	for (int k = 3; k < 8; k++) { o[6 + k] = (float)prof_n[k]; prof_n[k] = 0; }   /* (9-13: CROWD_DIAG counts) */
@@ -1875,6 +2358,11 @@ static Meth METHODS[] = {
 	{ "bodies", "i", 1, m_bodies, { "g" } },
 	{ "contacts", "", 1, m_contacts, { 0 } },
 	{ "squeeze", "i", 1, m_squeeze, { "g" } },
+	{ "pressure", "i", 1, m_pressure, { "g" } },
+	{ "pressed", "i", 1, m_pressed, { "g" } },
+	{ "flee_to", "iff", 0, m_flee_to, { "g", "x", "y" } },
+	{ "way_out", "i", 1, m_way_out, { "g" } },
+	{ "near", "ifff", 1, m_near, { "g", "x", "y", "r" } },
 	{ "report", "i", 1, m_report, { "g" } },
 	{ "clear", "", 0, m_clear, { 0 } },
 	{ "draw", "iiiifff", 1, m_draw, { "g", "from", "to", "reverse", "side", "fade", "id_r" } },

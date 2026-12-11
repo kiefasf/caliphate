@@ -31,6 +31,7 @@ const STEP_UP_NEAR := 8.0   # (m: an enemy group this near, beyond the few paces
 var battle
 var crowd: RefCounted
 var _sizes := {}       # unit id -> [men, kind] last sent
+var _goals := {}   # groups running with a place to gather at, told to the crowd (8.6)
 var _layout := {}      # unit id -> the key its places were last laid out for
 var _hits := {}        # unit id -> {foe id: [front, side, rear, my men touching]}
 var _was := {}         # unit id -> where the group stood last step
@@ -100,6 +101,7 @@ func begin(dt: float, later: bool) -> void:
 			if _sizes.has(u.id):
 				crowd.remove(u.id)
 				_sizes.erase(u.id)
+				_goals.erase(u.id)
 				_layout.erase(u.id)
 			continue
 		var n: int = u.count()
@@ -109,7 +111,7 @@ func begin(dt: float, later: bool) -> void:
 			# men put out: the men struck fall, each as likely as the blows on him; the man behind
 			# steps into a fallen man's place (8.1, 4.2)
 			var files: int = 0 if (u.col or u.loose or u.state == "routing" or _shifting(u)) else Rules.files_of(sz[0], u.shape())
-			crowd.kill(u.id, mini(u.fallen, sz[0] - n), files, battle._kill(u, "front"), battle._kill(u, "side"), battle._kill(u, "rear"))
+			crowd.kill(u.id, mini(u.fallen, sz[0] - n), files, battle._kill(u, "front", false), battle._kill(u, "side", false), battle._kill(u, "rear", false))   # (plain rates: the crowd weighs each man by the pressure on him)
 		u.fallen = 0
 		if sz == null or sz[0] != n or sz[1] != k:
 			var b: Vector2 = RIDER_BODY if k == 2 else (ARCHER_BODY if k == 1 else FOOT_BODY)
@@ -124,10 +126,19 @@ func begin(dt: float, later: bool) -> void:
 		var press := 0.0
 		if u.state == "routing" or not (u.col or _shifting(u)):
 			_send_layout(u, n)   # (where a new man stands, and where they re-form)
+		if _goals.has(u.id) and not (u.state == "routing" and not u.run_stop and u.run_to != Vector2.INF):
+			crowd.flee_to(u.id, NAN, NAN)
+			_goals.erase(u.id)
 		if u.state == "routing" and not u.run_stop:
 			mode = M_FLEE
 			dir = _run_dir(u)
 			speed = Rules.RUN_SPEED * (4.0 if u.is_cav() else 1.0)   # riders gallop away (D)
+			if u.run_to != Vector2.INF:
+				# each man by the way-out map: the nearest gap for him, then to where they gather (8.6)
+				if u.pos.distance_to(u.run_to) > 1.0:
+					dir = (u.run_to - u.pos).normalized()
+				crowd.flee_to(u.id, u.run_to.x, u.run_to.y)
+				_goals[u.id] = true
 		elif u.state != "routing" and (u.col or _shifting(u)):
 			mode = M_WORLD
 			if _shift.get(u.id, -1.0) != u.shift_start:
@@ -225,6 +236,13 @@ func _step_up_foes(u) -> Array:
 ## The second half: the touches come back, and the groups that follow their men move with them.
 func finish() -> void:
 	_read_hits()
+	for u in battle.units:   # the pressure on its men (3.4d, 11 Dec 2026)
+		if _sizes.has(u.id) and u.state != "gone":
+			var q: PackedFloat32Array = crowd.pressed(u.id)
+			u.vuln[0] = q[0]; u.vuln[1] = q[1]; u.vuln[2] = q[2]
+			u.crushed += q[3]; u.pressure = q[4]; u.crushing = int(q[5])
+		else:
+			u.pressure = 0.0; u.crushing = 0
 	# a running crowd is where its men are: the group follows them; so is a loose group (3.4b)
 	for u in battle.units:
 		if not _sizes.has(u.id) or u.state == "gone":
