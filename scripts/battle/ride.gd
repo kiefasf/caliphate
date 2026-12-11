@@ -298,6 +298,26 @@ static func reform_starts(type: String, n: int, from_ranks: int, to_ranks: int) 
 	return start
 
 
+## Who takes which place when a block laid out `cur_ranks` deep re-forms `to_ranks` deep: the
+## men keep their order left to right (as reform_starts), so each new place starts where its man
+## stands. For crowd.permute: man i becomes the man who was order[i].
+static func reform_order(type: String, n: int, cur_ranks: int, to_ranks: int) -> PackedFloat32Array:
+	var cur := Rules.slots_of(type, n, cur_ranks)
+	var news := Rules.slots_of(type, n, to_ranks)
+	var by_x := func(pts: PackedVector2Array) -> Array:
+		var idx := range(pts.size())
+		idx.sort_custom(func(a: int, b: int) -> bool:
+			return pts[a].x < pts[b].x - 0.01 or (absf(pts[a].x - pts[b].x) <= 0.01 and pts[a].y < pts[b].y))
+		return idx
+	var ci: Array = by_x.call(cur)
+	var ni: Array = by_x.call(news)
+	var order := PackedFloat32Array()
+	order.resize(n)
+	for k in n:
+		order[ni[k]] = ci[k]
+	return order
+
+
 ## Which edges of a block in line the man in slot i stands on (front rank, rear rank, the end
 ## man of each rank on the sides).
 static func edges_of(i: int, n: int, files: int) -> Array:

@@ -39,6 +39,7 @@ var _shift := {}       # unit id -> the shift_start its men were last paired for
 ## A group's spot jumping further than this in one step was put there (the deployment, a test):
 ## its men are put there with it.
 const JUMP := 30.0
+var _ranks_seen := {}   # each group's ranks last step (a re-form begun: Ride.reform_order)
 
 
 func _init(p_battle) -> void:
@@ -103,6 +104,7 @@ func begin(dt: float, later: bool) -> void:
 				_sizes.erase(u.id)
 				_goals.erase(u.id)
 				_layout.erase(u.id)
+				_ranks_seen.erase(u.id)
 			continue
 		var n: int = u.count()
 		var k := kind_of(u)
@@ -124,6 +126,14 @@ func begin(dt: float, later: bool) -> void:
 		var speed: float = u.speed_now
 		var dir := Vector2.ZERO
 		var press := 0.0
+		# a re-form begun (or turned back): each man is paired with the new place that starts where
+		# he stands, the men keeping their order left to right (Ride.reform_starts), so nobody
+		# crosses the block (found 11 Dec 2026, 3.4e: without it a man's place began up to 34 m off,
+		# across the block, and the men walking across met head-on)
+		var seen = _ranks_seen.get(u.id)
+		if seen != null and seen != u.ranks and u.reform_t < 1.0 and u.reform_from > 0 and u.state != "routing" and not (u.col or _shifting(u)):
+			crowd.permute(u.id, Ride.reform_order(u.type, n, seen, u.ranks))
+		_ranks_seen[u.id] = u.ranks
 		if u.state == "routing" or not (u.col or _shifting(u)):
 			_send_layout(u, n)   # (where a new man stands, and where they re-form)
 		if _goals.has(u.id) and not (u.state == "routing" and not u.run_stop and u.run_to != Vector2.INF):
