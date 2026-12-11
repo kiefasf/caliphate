@@ -1894,7 +1894,11 @@ func front_ratio(u) -> float:
 	var a = _only_foe(u)
 	if a == null or not (a in _front_foes(u)):
 		return -1.0
-	return _men_at_front(u, a) / maxf(_men_at_front(a, u), 1.0)
+	# (to a ten-thousandth: two groups of the same men and width are even, 1 to 1. Found 11 Dec 2026,
+	# 3.4e step b: the two blocks' corners, turned to their facings, gave 0.9999999 one way and
+	# 1.0000001 the other, so at even numbers one slider jumped to Push by itself and the other was
+	# forced to Give ground, and giving ground of one's own will was refused)
+	return snappedf(_men_at_front(u, a) / maxf(_men_at_front(a, u), 1.0), 0.0001)
 
 
 ## The men of u in the files along the stretch of its front that a's block covers (every file

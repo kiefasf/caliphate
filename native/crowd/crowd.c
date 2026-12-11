@@ -800,6 +800,13 @@ static void targets_task(void *p, int t) {
 							else {
 								tx = sx; ty = sy;   /* (3.4e: where he wants to be; his legs take him there) */
 								up = 1; wk = W_PLACE; vpx = vpy = 0.0f;
+								/* the point where he touches him goes with the enemy man: as that man goes away from
+								 * him he follows at his speed, as a place moves on with what it is tied to (3.4e step a).
+								 * Only away: two men stepping up to each other mustn't carry each other along, or a pair
+								 * could drift over the field together (3.4e step b, found 11 Dec 2026: pushers trailed
+								 * the men they pushed back by 0.3-0.4 m and touched them only now and then) */
+								float ux = dx / d, uy = dy / d, away = c->VX[kk] * ux + c->VY[kk] * uy;
+								if (away > 0.0f) { if (away > vtop) away = vtop; vpx = away * ux; vpy = away * uy; }
 							}
 						}
 					}
