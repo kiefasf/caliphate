@@ -362,7 +362,10 @@ const BAR_SIDE_RIGHT := {"rider": 0.50, "foot": 0.22}
 const BAR_SIDE_LEFT := {"rider": 0.35, "foot": 0.16}
 const BAR_REAR := {"rider": 0.65, "foot": 0.28}   # (also men running, struck in the back)
 const KILL_CHASE_RIDER := 60.0 / 1.5   # men running away, struck in the back by a horseman: as behind
-const ARCHER_FRONT := 0.05     # archers touched head-on fall at the side rate: light armour, short blades (9.1, estimate)
+## Archers struck head-on fall at the right side's rate, the blow and the forecast alike: no shield,
+## no spear, no close ranks (13 Dec 2026, your words: "Archers struck head-on should fall at the new
+## side rate ... Use the Unshielded Side (Right Side) rates from your table for archers hit head-on,
+## since archers carry no left-arm shield"): KILL_SIDE_RIGHT and BAR_SIDE_RIGHT, by who strikes.
 const ARROW_REFILL := 180.0    # quivers empty: this long before fresh arrows come up from the baggage (9.1, estimate)
 const ARCHER_EMPTY := 3.0      # with empty quivers archers fall three times as fast on every edge (9.1, estimate)
 const COVER_QUIET := 10.0      # a group stopped by arrows lowers its shields this long after the last one (9.1, estimate)

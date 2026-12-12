@@ -204,7 +204,7 @@ func _run() -> void:
 	_check(a1.arrows < q0 and a1.shoot_target == a2 and a2.shoot_target == a1, "and keep shooting under them (%.1f arrows a man left of %.0f)" % [a1.arrows, q0])
 	_done(fb)
 
-	# 5. archers touched head-on fall at the side rate
+	# 5. archers touched head-on fall at the right side's rate (13 Dec 2026: no shield)
 	fb = await _battle()
 	b = fb[1]
 	a = _unit(b, 0, "archers", 600, 4, AT, UP)
@@ -216,8 +216,8 @@ func _run() -> void:
 	b._step()
 	var on_a: float = _touch(a, e).get("foe_men", 0.0)
 	var lost: float = m0 - a.men
-	var wantl: float = on_a * Rules.ARCHER_FRONT * Rules.STEP / 60.0
-	_check(on_a > 0.0 and absf(lost - wantl) < 1e-6, "archers touched head-on: %.0f men strike them, %.4f put out in a step (x %s, the side rate, not %s)" % [on_a, lost, str(Rules.ARCHER_FRONT), str(Rules.KILL["front"])])
+	var wantl: float = minf(on_a * Rules.KILL_SIDE_RIGHT["foot"] * Rules.STEP / 60.0, m0)
+	_check(on_a > 0.0 and absf(lost - wantl) < 1e-6 * maxf(1.0, wantl), "archers touched head-on: %.0f men strike them, %.4f put out in a step (x %.1f, a foot soldier on the unshielded right side, not %s)" % [on_a, lost, Rules.KILL_SIDE_RIGHT["foot"], str(Rules.KILL["front"])])
 	var e_lost: float = 0.0
 	var me0: float = e.men
 	b._step()
@@ -284,8 +284,8 @@ func _run() -> void:
 	b._step()
 	on_a = _touch(a, e).get("foe_men", 0.0)
 	lost = m0 - a.men
-	wantl = on_a * b._kill(a, "front") * Rules.STEP / 60.0   # (ARCHER_FRONT x ARCHER_EMPTY, with the pressure on its men, 3.4d)
-	_check(absf(b._kill(a, "front", false) - Rules.ARCHER_FRONT * Rules.ARCHER_EMPTY) < 1e-9, "the plain rate with empty quivers: %s x %s" % [str(Rules.ARCHER_FRONT), str(Rules.ARCHER_EMPTY)])
+	wantl = on_a * b._kill(a, "front") * Rules.STEP / 60.0   # (the head-on rate x ARCHER_EMPTY, with the pressure on its men, 3.4d)
+	_check(absf(b._kill(a, "front", false) - Rules.KILL_SIDE_RIGHT["foot"] * Rules.ARCHER_EMPTY) < 1e-9, "the plain rate with empty quivers: %s x %s" % [str(Rules.KILL_SIDE_RIGHT["foot"]), str(Rules.ARCHER_EMPTY)])
 	_check(on_a > 0.0 and absf(lost - wantl) < 1e-6, "with empty quivers they fall %s times as fast: %.4f in a step (%.4f)" % [str(Rules.ARCHER_EMPTY), lost, wantl])
 	_check(b.expected_loss(a) > bar_full * 2.5, "and their danger bar sees it coming (%.1f men expected, %.1f with arrows)" % [b.expected_loss(a), bar_full])
 	_done(fb)

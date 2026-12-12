@@ -608,7 +608,8 @@ func _kill(u, edge: String, pressed := true, foe = null, forecast := false, ride
 		else:
 			k = (Rules.BAR_REAR if forecast else Rules.KILL_REAR)[who] * (0.8 if edge == "turned" else 1.0)
 	if edge == "front" and u.type == "archers":
-		k = Rules.ARCHER_FRONT
+		# no shield, no spear: head-on they fall as men struck on the right side (13 Dec 2026)
+		k = (Rules.BAR_SIDE_RIGHT if forecast else Rules.KILL_SIDE_RIGHT)["rider" if by_rider else "foot"]
 	if pressed:
 		var v: float = u.vuln[{"front": 0, "side": 1}.get(edge, 2)]
 		if v > 0.0:
