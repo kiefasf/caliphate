@@ -11,6 +11,7 @@ const Rules = preload("res://scripts/rules/rules.gd")
 const Settings = preload("res://scripts/settings.gd")
 const Hud = preload("res://scripts/battle/battle_hud.gd")   # (the bubble letters and papers)
 const Guidebook = preload("res://scripts/ui/guidebook.gd")
+const Updater = preload("res://scripts/updater.gd")
 const BATTLE_SCENE := "res://scenes/battle.tscn"
 ## the film, frame by frame (Godot's own video player broke it into coloured blocks)
 const FRAMES := 108
@@ -95,6 +96,11 @@ func _ready() -> void:
 		_go("main", true)
 
 	_wire_sounds(self)
+	# a newer version on GitHub: the menu asks you (your words, 12 Dec 2026)
+	var up := Updater.new()
+	add_child(up)
+	up.found.connect(_offer_update.bind(up))
+	up.check()
 	var net = _net()
 	if net != null:
 		net.changed.connect(func(t: String) -> void:
@@ -182,6 +188,35 @@ func _build_pages() -> void:
 	hint.offset_left = 120
 	hint.offset_top = -56
 	add_child(hint)
+
+
+## A newer version is out: a page asks whether to update now. On yes the game downloads its setup,
+## which puts the new version in and opens the game again.
+func _offer_update(v: String, url: String, up) -> void:
+	if _page_key != "main" or url == "" or _pages.has("update"):
+		return
+	var p := _page()
+	_heading(p, "A new version", "Version %s is out. You have %s." % [v, Updater.current()])
+	var line := _text("Update now? The game downloads it, closes, puts it in and opens again. Your settings are kept.", 20, 0.8)
+	p.add_child(line)
+	p.add_child(_gap(16))
+	var going := [false]
+	p.add_child(_menu_item("Update now", 30, func() -> void:
+		if going[0]:
+			return
+		going[0] = true
+		line.text = "Starting the download..."
+		up.download(url)))
+	p.add_child(_menu_item("Later", 26, func() -> void: _go("main")))
+	up.progress.connect(func(t: String) -> void: line.text = t)
+	up.failed.connect(func(t: String) -> void:
+		line.text = t
+		going[0] = false)
+	_pages["main"].get_parent().add_child(p)
+	p.visible = false
+	_pages["update"] = p
+	_wire_sounds(p)
+	_go("update")
 
 
 func _page() -> VBoxContainer:

@@ -11,6 +11,7 @@ config_version=5
 [application]
 
 config/name="Caliphate"
+config/version="0.4"
 config/description="Rule a city: give rulings, build, and defend."
 run/main_scene="res://scenes/start.tscn"
 config/features=PackedStringArray("4.7")
