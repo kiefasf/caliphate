@@ -93,8 +93,8 @@ const SETTLE := 3.0
 
 
 func _run() -> void:
-	# 1. Two equal groups of 1,000 (100 wide) face to face: about 25 men each in 30 minutes,
-	#    because they fight 15 minutes, pause 5, fight 10.
+	# 1. Two equal groups of 1,000 (100 wide) face to face: 30 men each in 30 minutes, 100 front men
+	#    at 0.01 a minute, without a break (the rests struck 13 Dec 2026, 8.4).
 	var fb: Array = await _battle()
 	var b = fb[1]
 	var a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
@@ -107,20 +107,12 @@ func _run() -> void:
 	_run_for(b, 15.0 * 60.0 - b.time - 1.0)
 	var at15: float = 1000.0 - a.men
 	_check(absf(at15 - 15.0) < 0.15, "after 15 minutes each has lost 15 (%.2f)" % at15)
-	_run_for(b, 60.0)
-	var gap: float = a.pos.distance_to(e.pos) - (a.depth() + e.depth()) / 2.0
-	_check(b._paused(a, e), "at 15 minutes they pause")
-	_check(absf(gap - (0.05 + 2.0 * Rules.PAUSE_STEP)) < 0.2, "in the pause they stand %.1f m apart (each stepped back %d m)" % [gap, int(Rules.PAUSE_STEP)])
-	var in_pause: float = 1000.0 - a.men
-	_run_for(b, 3.0 * 60.0)
-	_check(absf((1000.0 - a.men) - in_pause) < 0.0001, "nobody falls during the pause")
-	_run_for(b, 26.0 * 60.0 + 59.0 - (b.time))   # to 30 minutes
 	_run_for(b, 30.0 * 60.0 - b.time)
 	var lost: float = 1000.0 - a.men
-	_check(absf(lost - 25.0) < 0.6 and absf((1000.0 - e.men) - lost) < 0.5, "after 30 minutes each has lost about 25, within half a man of each other (%.3f and %.3f)" % [lost, 1000.0 - e.men])
+	_check(absf(lost - 30.0) < 0.6 and absf((1000.0 - e.men) - lost) < 0.5, "after 30 minutes each has lost 30, fighting without a break, within half a man of each other (%.3f and %.3f)" % [lost, 1000.0 - e.men])
 	_check(absf(a.dead - lost / 3.0) < 0.01, "a third of them dead in a frontal fight (%.2f dead, %.2f wounded)" % [a.dead, a.wounded])
-	gap = a.pos.distance_to(e.pos) - (a.depth() + e.depth()) / 2.0
-	_check(not b._paused(a, e) and gap < 1.2, "they closed again after the pause (%.2f m apart)" % gap)
+	var gap: float = a.pos.distance_to(e.pos) - (a.depth() + e.depth()) / 2.0
+	_check(gap < 1.2, "they never step apart: still front to front at 30 minutes (%.2f m apart)" % gap)
 	_done(fb)
 
 	# 2. The example in 8.5: Infantry 1 (1,000) fights 1,000 face to face; 250 riders hit its
@@ -148,9 +140,9 @@ func _run() -> void:
 	# (13 Dec 2026: riders on a back now kill in seconds, so it falls back as the first of them strike,
 	# before the rest have ridden up into the gaps)
 	_check(rear_n <= 100.0, "%.0f riders strike its 100 m rear: no more than one a pace" % rear_n)
-	_check(a.trapped and not b._paused(a, e), "a group hit in the rear gets no pause")
+	_check(a.trapped, "a group hit in the rear is trapped")
 	# its bar: each enemy man touching it at the bar's forecast rate for his edge (13 Dec 2026: front 0.01,
-	# a horseman behind 0.65, on a side 0.35 or 0.50 by which side), for a whole burst
+	# a horseman behind 0.65, on a side 0.35 or 0.50 by which side), over the bar.s 15 minutes
 	var front_n: float = float(_touch(a, e).get("foe_men", 0))
 	var coming := 0.0
 	for x in a.touches:

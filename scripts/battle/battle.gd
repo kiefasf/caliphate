@@ -446,8 +446,6 @@ func _apply_order(u, o: Dictionary) -> void:
 			u.attack_target = null
 			u.fast = false
 			u.withdrawing = not u.engaged.is_empty()
-			u.step_back = 0.0
-			u.step_fwd = 0.0
 			if o["kind"] == "feign":
 				_add_event_for(u.side, "%s wheel about and gallop back as if beaten." % u.name)
 			else:
@@ -843,7 +841,6 @@ func _step_first() -> void:
 		u.w = u.width()
 		u.d = u.depth()
 	_find_contacts()
-	_update_bursts(dt)
 	_update_push()
 	for u in units:
 		_update_unit_solid(u, dt)
@@ -877,7 +874,7 @@ func begin_fight(a, b) -> void:
 		b = t
 	var key := _pair_key(a, b)
 	if not pairs.has(key):
-		pairs[key] = {"a": a, "b": b, "t": 0.0, "pause": false, "closing": false, "stepped": []}
+		pairs[key] = {"a": a, "b": b}
 
 
 func _find_contacts() -> void:
@@ -896,8 +893,6 @@ func _find_contacts() -> void:
 				continue
 			var key := _pair_key(a, b)
 			var margin := CONTACT_REACH
-			if pairs.has(key) and (pairs[key]["pause"] or pairs[key]["closing"]):
-				margin += 2.0 * Rules.PAUSE_STEP + 2.0
 			if _overlap(a, b, margin) and _overlap(b, a, margin):
 				met[key] = [a, b]
 	# men touching across groups whose ground doesn't (running men scattered, riders streaming)
@@ -947,7 +942,7 @@ func _find_contacts() -> void:
 		a.touches.append_array(_touch_list(a, b, ea, eb, ha, hb))
 		b.touches.append_array(_touch_list(b, a, eb, ea, hb, ha))
 		if not pairs.has(key):
-			pairs[key] = {"a": a, "b": b, "t": 0.0, "pause": false, "closing": false, "stepped": []}
+			pairs[key] = {"a": a, "b": b}
 		still[key] = true
 	_arm_contacts()
 	for key in pairs.keys():
@@ -1702,25 +1697,17 @@ func _update_unit(u, dt: float) -> void:
 		u.has_move = false
 		u.fight_time += dt
 		u.pace = "fight"
-		# along its own facing: stepping back for a pause, closing again after it, or pushing
-		var move := 0.0
-		if u.step_back > 0.0:
-			move = -minf(Rules.BACKWARDS * dt, u.step_back)
-			u.step_back += move
-		elif u.step_fwd > 0.0:
-			move = minf(Rules.walk_speed(u.type) * dt, u.step_fwd)
-			u.step_fwd -= move
-		else:
-			move = u.push * dt
-			# (giving ground is yielding when pushed: a group not pushed back closes a gap the enemy opens, as
-			# a whole block, so it follows a U's centre in. Found 12 Dec 2026: it followed only by its men
-			# walking off their places, loose, which the grid forbids, 3.4f)
-			if not u.shield and not u.halted and (u.engage != "give" or u.push > -0.01) and u.bend <= 0.0:
-				# met at a few metres: the front ranks close until they stand shield to shield
-				# (each side half the gap, on top of any pushing), unless the fight is pausing
-				var gap := _front_gap(u)
-				if gap > 0.05:
-					move += minf(Rules.walk_speed(u.type) * dt, (gap - 0.05) * 0.5)
+		# along its own facing: pushing (no rests in a fight: 8.4, struck 13 Dec 2026)
+		var move: float = u.push * dt
+		# (giving ground is yielding when pushed: a group not pushed back closes a gap the enemy opens, as
+		# a whole block, so it follows a U's centre in. Found 12 Dec 2026: it followed only by its men
+		# walking off their places, loose, which the grid forbids, 3.4f)
+		if not u.shield and not u.halted and (u.engage != "give" or u.push > -0.01) and u.bend <= 0.0:
+			# met at a few metres: the front ranks close until they stand shield to shield
+			# (each side half the gap, on top of any pushing)
+			var gap := _front_gap(u)
+			if gap > 0.05:
+				move += minf(Rules.walk_speed(u.type) * dt, (gap - 0.05) * 0.5)
 		u.pos += u.facing() * move
 		u.speed_now = absf(move) / dt
 		return
@@ -1786,7 +1773,7 @@ func _front_gap(u) -> float:
 	for t in u.touches:
 		var e = t["foe"]
 		# (striking his side or back with our front, we keep on him too as he moves)
-		if t["edge"] != "front" or e.state == "routing" or _paused(u, e) or e.loose or e.feign:
+		if t["edge"] != "front" or e.state == "routing" or e.loose or e.feign:
 			continue   # (a loose enemy's men are not where his ranks would be. A U's centre stepping back IS followed, as a block: your drawing, 12 Dec 2026, the enemy's grid whole inside the U; men never spill out of their grid, 3.4f. Struck: the 9 Dec 2026 exception, men spilling in loose)
 		var d: float = _gap_before(u, e)
 		if d == INF:
@@ -1851,82 +1838,14 @@ func _rout_dir(u) -> Vector2:
 
 # ---------------------------------------------------------------- combat (Game Design, section 8)
 
-## Fighting bursts (8.4): two groups touching front to front only fight for Rules.BURST, then
-## both step back and pause for Rules.PAUSE, then close again, by themselves. A group touched
-## on a side or the rear (trapped) gets no pause, and its fights' clocks stand still.
-## While they close again after a pause nobody fights yet.
-func _update_bursts(dt: float) -> void:
-	for key in pairs:
-		var p: Dictionary = pairs[key]
-		var a = p["a"]
-		var b = p["b"]
-		if p["closing"]:
-			if a.step_fwd <= 0.0 and b.step_fwd <= 0.0:
-				p["closing"] = false
-				a.step_fwd = 0.0
-				b.step_fwd = 0.0
-			continue
-		var face_to_face := false
-		for t in a.touches:
-			if t["foe"] == b:
-				face_to_face = face_to_face or (t["edge"] == "front" and t["foe_edge"] == "front")
-		if not face_to_face or a.trapped or b.trapped or a.state == "routing" or b.state == "routing":
-			if p["pause"]:
-				_end_pause(p)
-			continue
-		p["t"] += dt
-		if not p["pause"] and p["t"] >= Rules.BURST:
-			p["pause"] = true
-			p["t"] = 0.0
-			p["stepped"] = []
-			for u in [a, b]:
-				if _all_paused(u):
-					u.step_back = Rules.PAUSE_STEP
-					u.step_fwd = 0.0
-					p["stepped"].append(u)
-		elif p["pause"] and p["t"] >= Rules.PAUSE:
-			_end_pause(p)
-
-
-func _end_pause(p: Dictionary) -> void:
-	p["pause"] = false
-	p["t"] = 0.0
-	p["closing"] = false
-	for u in p.get("stepped", []):
-		# close again by as much as it stepped back
-		u.step_fwd = Rules.PAUSE_STEP - u.step_back
-		u.step_back = 0.0
-		if u.step_fwd > 0.0 and u.state != "routing":
-			p["closing"] = true
-	p["stepped"] = []
-
-
-## Is the fight between a and b pausing (or closing again after a pause)?
-func _paused(a, b) -> bool:
-	var p = pairs.get(_pair_key(a, b))
-	return p != null and (p["pause"] or p["closing"])
+## (Fighting bursts and rests, 8.4: struck 13 Dec 2026, your words: "Can you remove the rest groups
+## take between fighting?" Two groups face to face fight on without a break.)
 
 
 ## Does this touching enemy group threaten us? Only men facing us fight (8.2), so only a
 ## group touching us with its front counts towards the ratio that makes us run (8.5).
 func _threatens(t: Dictionary) -> bool:
 	return t["foe"].state != "routing" and _faces(t["foe"], t["foe_edge"])
-
-
-## Every fight this group is in is pausing.
-func _all_paused(u) -> bool:
-	for t in u.touches:
-		if not _paused(u, t["foe"]):
-			return false
-	return not u.touches.is_empty()
-
-
-## Seconds until the fight between u and foe pauses (or, if pausing, resumes); -1 if it doesn't.
-func burst_left(u, foe) -> float:
-	var p = pairs.get(_pair_key(u, foe))
-	if p == null or u.trapped or foe.trapped:
-		return -1.0
-	return (Rules.PAUSE if p["pause"] else Rules.BURST) - p["t"]
 
 
 ## Pushing (7.3). r = his men in the front ÷ ours (front_ratio, below). Above 1 the enemy pushes it back at v = 0.1 x (r - 1) m/s, at most
@@ -2015,8 +1934,6 @@ func _update_push() -> void:
 		var facing := false
 		var pushers: Array = []
 		for a in _front_foes(b):
-			if _paused(a, b):
-				continue
 			facing = true
 			if a.engage == "push" and not a.shield and not a.feign:   # in shield wall it holds; stepping back into a U it pushes no one
 				pushers.append(a)
@@ -2050,7 +1967,7 @@ func _resolve_combat(dt: float) -> void:
 			u.crushed = 0.0
 		for t in u.touches:
 			var foe = t["foe"]
-			if foe.state == "routing" or not _faces(foe, t["foe_edge"]) or _paused(u, foe):
+			if foe.state == "routing" or not _faces(foe, t["foe_edge"]):
 				continue
 			var k: float
 			var dead: float
@@ -2279,7 +2196,7 @@ func _update_bars(dt: float) -> void:
 				u.fight_n0 = u.men   # a new fight begins: its count starts from the men it has now
 		else:
 			u.clear_for += dt
-			if u.clear_for >= Rules.PAUSE and u.state != "routing":
+			if u.clear_for >= Rules.FIGHT_OVER and u.state != "routing":
 				u.fight_n0 = 0.0     # clear of the enemy for a pause's length: that fight is over
 		if u.fight_n0 <= 0.0:
 			u.bar = 0.0
@@ -2312,9 +2229,6 @@ func expected_loss(u) -> float:
 		else:
 			k = _kill(u, _edge_for(u, t["edge"]), true, foe, true)
 		var secs: float = run_secs
-		var p = pairs.get(_pair_key(u, foe))
-		if p != null and not u.trapped and not foe.trapped and u.state != "routing":
-			secs = fight_secs(p["pause"] or p["closing"], p["t"])
 		if u.feign and u.turn > 0.5 and u.state != "routing":
 			# a feigned retreat (6.4): their backs are to him only until they reach the place and
 			# turn about again; after that the same blows land on their front
@@ -2338,9 +2252,6 @@ func bar_if_struck(t, kind: String, men: float, ranks: int, edge: String) -> flo
 		if foe.state == "routing" or not _faces(foe, x["foe_edge"]):
 			continue
 		var secs: float = Rules.BAR_HORIZON
-		var p = pairs.get(_pair_key(t, foe))
-		if p != null and not trapped and not foe.trapped:
-			secs = fight_secs(p["pause"] or p["closing"], p["t"])
 		e += float(x["foe_men"]) * _kill(t, _edge_for(t, x["edge"]), true, foe, true) * secs / 60.0
 	var m := maxi(int(men), 1)
 	var w: float = Rules.size_of(kind, m, ranks).x
@@ -2348,23 +2259,6 @@ func bar_if_struck(t, kind: String, men: float, ranks: int, edge: String) -> flo
 	var striking: float = float(Rules.files_of(m, ranks)) * minf(w, edge_len) / maxf(w, 0.01)
 	e += striking * _kill(t, _edge_for(t, edge), true, null, true, Rules.KINDS[kind]["cav"]) * Rules.BAR_HORIZON / 60.0
 	return (n0 - t.men + minf(e, t.men)) / n0
-
-
-## Seconds of fighting in the next BAR_HORIZON for two groups front to front, from where they
-## stand on the burst-and-pause clock (8.4).
-static func fight_secs(pausing: bool, t: float) -> float:
-	var left: float = Rules.BAR_HORIZON
-	var fight := 0.0
-	var in_pause := pausing
-	var seg: float = maxf((Rules.PAUSE if pausing else Rules.BURST) - t, 0.0)
-	while left > 0.0:
-		var s := minf(seg, left)
-		if not in_pause:
-			fight += s
-		left -= s
-		in_pause = not in_pause
-		seg = Rules.PAUSE if in_pause else Rules.BURST
-	return fight
 
 
 ## The way a group falling back can go: straight back if no enemy stands there, else out through
@@ -2916,8 +2810,6 @@ func _start_rout(u, why: String) -> void:
 	u.has_move = false
 	u.attack_target = null
 	u.withdrawing = false
-	u.step_back = 0.0
-	u.step_fwd = 0.0
 	u.run_clear = 0.0
 	u.run_from = u.pos
 	u.run_stop = false
@@ -3132,12 +3024,6 @@ func _fight_text(u) -> String:
 		return "Fighting, ATTACKED FROM THE REAR"
 	if worst == "side":
 		return "Fighting, ATTACKED IN THE SIDE"
-	for t in u.touches:
-		var left := burst_left(u, t["foe"])
-		if left >= 0.0:
-			if _paused(u, t["foe"]):
-				return "Pausing, fighting again in %s" % Rules.time_text(left)
-			return "Fighting, pause in %s" % Rules.time_text(left)
 	return "Fighting"
 
 
@@ -5615,9 +5501,8 @@ func _drum_back(u, i: int, s: float) -> float:
 func _shake(u, px: float) -> Vector2:
 	var fighting := false
 	for t in u.touches:
-		if not _paused(u, t["foe"]):
-			fighting = true
-			break
+		fighting = true
+		break
 	if not fighting:
 		return Vector2.ZERO
 	var ph: float = float(u.id) * 1.7

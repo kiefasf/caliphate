@@ -23,5 +23,5 @@ func _run() -> void:
 	for u in battle.units:
 		print("side %d %-16s %-8s men %4d pos (%d,%d) w %.0f d %.0f withdrawing %s has_move %s target %s" % [u.side, u.name, u.state, int(u.men), int(u.pos.x), int(u.pos.y), u.w, u.d, u.withdrawing, u.has_move, u.move_target])
 		for t in u.touches:
-			print("    touches %d %s on my %s, its %s, foe men %.1f my men %.1f paused %s" % [t["foe"].side, t["foe"].name, t["edge"], t["foe_edge"], t["foe_men"], t["my_men"], battle._paused(u, t["foe"])])
+			print("    touches %d %s on my %s, its %s, foe men %.1f my men %.1f paused %s" % [t["foe"].side, t["foe"].name, t["edge"], t["foe_edge"], t["foe_men"], t["my_men"], false])
 	quit()

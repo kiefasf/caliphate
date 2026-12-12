@@ -149,8 +149,8 @@ static func pages() -> Array:
 		["plate", "front", "Two lines fighting face to face. The danger bars above them are still low.", 230],
 		["h2", "Pressing into gaps"],
 		["p", "Soldiers in a fight push into any open ground in front of them, walking straight ahead. If the enemy steps back or leaves a gap, they follow into it on their own, and their ranks break up. Press [i]Halt[/i] to stop them and put them back in ranks where they stand."],
-		["h2", "Fighting and resting"],
-		["p", "Two groups fighting face to face fight for [r]%d minutes[/r], step back, rest for %d, then fight again. A group hit on its side or back gets no rest." % [roundi(Rules.BURST / 60.0), roundi(Rules.PAUSE / 60.0)]],
+		["h2", "No rest"],
+		["p", "Two groups fighting face to face fight on without a break until one of them falls back or runs."],
 	]})
 	p.append({"head": "How Soldiers Fight", "blocks": [
 		["h2", "Running soldiers"],

@@ -373,11 +373,11 @@ const KILL_CHASE_FOOT := 60.0 / 3.5   # men running away, struck in the back by 
 ## Of the men put out, the share who die (the rest are wounded). Estimates.
 const DEAD_FRONT := 1.0 / 3.0  # a frontal fight, and arrows
 const DEAD_OTHER := 2.0 / 3.0   # side, rear, running
-## Two groups touching front to front only fight in bursts (decided: 15 min), then both step
-## back and pause (estimates: 5 min, 5 m each). A group touched on a side or the rear gets no pause.
-const BURST := 900.0
-const PAUSE := 300.0
-const PAUSE_STEP := 5.0
+## (Fighting in bursts with rests between, struck 13 Dec 2026: "Can you remove the rest groups take
+## between fighting?" Two groups face to face fight on without a break.)
+## A fight is over when nobody has touched or shot at the group for this long (estimate: the old
+## rest's length); its next fight's danger bar counts afresh.
+const FIGHT_OVER := 300.0
 ## Walking backwards, still facing the enemy (6.3). Gait studies of young adults on a pressure
 ## mat: forward 1.38 m/s, backward 0.83 m/s at their own comfortable pace, so backwards is
 ## 0.6 of forwards (Baylor, 20 young adults; older adults 0.73 of 1.36, 0.54). At full
@@ -398,7 +398,7 @@ const GIVE_GROUND := 0.1
 ##          the strikes on it now) / men it had when this fight began
 ## A fight begins when the group is touched or shot at after re-forming, or after a pause's length
 ## with nobody touching or shooting it. Each group is defeated on its own bar alone.
-const BAR_HORIZON := BURST     # one fighting burst: the game's own clock for a spell of fighting
+const BAR_HORIZON := 900.0     # the danger bar looks 15 minutes ahead (8.5)
 const BAR_BACK := 0.2          # it falls back a bowshot and re-forms (estimate: half of BAR_FLEE)
 const BAR_FLEE := 0.4          # it flees the field (Helmbold: losing sides mostly broke before 40%)
 ## Running men jog back at 2.6 m/s (estimate). A beaten group runs back a bowshot (Strategikon

@@ -68,11 +68,11 @@ func flows(u) -> bool:
 		u.fought_at = battle.time
 	elif not u.loose and battle.time - u.fought_at > Rules.PRESS_AFTER:
 		return false
-	if u.shield or u.cover or u.withdrawing or u.step_back > 0.0 or u.col or u.push < 0.0:   # (giving ground: being pushed back, or stepping back of its own will)
+	if u.shield or u.cover or u.withdrawing or u.col or u.push < 0.0:   # (giving ground: being pushed back, or stepping back of its own will)
 		return false
 	if u.feign or (u.bend > 0.0 and u.wrap < 1.0) or u.regroup or (u.reform_t < 1.0 and u.reform_from > 0):   # (a closed U: its men press in on him too, the ring tightening)
 		return false
-	return not battle._all_paused(u)
+	return true
 
 
 ## The touches of the last step: {foe id: [his men striking our front, side, rear, our men touching him]}.
@@ -191,7 +191,7 @@ func begin(dt: float, later: bool) -> void:
 			if not u.col:
 				speed = battle.form_speed(u)   # riders at a canter to their new places (6.5), foot at their pace
 		else:
-			if ((u.state == "fighting" and not u.withdrawing and u.step_back <= 0.0 and u.push >= 0.0) or (k == 2 and u.chasing)) and not battle._all_paused(u):   # (riders chasing ride in on the runners they reach, 10. Giving ground, pushed or of its own will, the men step back with their places: 3.4e rule 10, "the slider decides who gives ground; the men's wants follow it")
+			if ((u.state == "fighting" and not u.withdrawing and u.push >= 0.0) or (k == 2 and u.chasing)):   # (riders chasing ride in on the runners they reach, 10. Giving ground, pushed or of its own will, the men step back with their places: 3.4e rule 10, "the slider decides who gives ground; the men's wants follow it")
 				press = PRESS
 		if (u.wrap > 0.0 and u.wrap < 1.0) or (u.reform_t < 1.0 and u.reform_from > 0):
 			speed = maxf(speed, Rules.walk_speed(u.type))   # walking to their new places: the ends closing round, or re-forming
@@ -231,7 +231,7 @@ func begin(dt: float, later: bool) -> void:
 func _steps_up(u) -> bool:
 	if u.state == "routing" or u.state == "gone" or u.col or u.type == "archers" or u.shield or u.cover:
 		return false
-	if u.feign or u.withdrawing or u.step_back > 0.0 or u.push < 0.0 or battle._all_paused(u):   # (giving ground: 3.4e step b, found 11 Dec 2026: its front rank stayed stepped up to the enemy while the rest of the block went back)
+	if u.feign or u.withdrawing or u.push < 0.0:   # (giving ground: 3.4e step b, found 11 Dec 2026: its front rank stayed stepped up to the enemy while the rest of the block went back)
 		return false
 	if u.bend > 0.0 or u.straighten:
 		return false   # (a U: its ends walk their own paths round him in files, 6.4; found 10 Dec 2026, men stepping up off those paths slowed the closing)

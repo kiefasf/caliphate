@@ -297,7 +297,7 @@ func _run_a() -> void:
 	var bar0: float = e.bar
 	var lost0: float = e.men
 	b.advance(60.0)
-	_check(e.trapped and lost0 - e.men > 1.0, "his back open; struck on his flanks he can't pause (trapped), and keeps losing men on his front and flanks (%.1f in a minute; his bar %.0f%% to %.0f%%)" % [lost0 - e.men, 100.0 * bar0, 100.0 * e.bar])
+	_check(e.trapped and lost0 - e.men > 1.0, "his back open; struck on his flanks (trapped), he keeps losing men on his front and flanks (%.1f in a minute; his bar %.0f%% to %.0f%%)" % [lost0 - e.men, 100.0 * bar0, 100.0 * e.bar])
 	var news := false
 	for ev in b.events:
 		news = news or "flanks" in ev
