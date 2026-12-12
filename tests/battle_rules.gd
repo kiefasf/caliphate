@@ -35,10 +35,21 @@ func _fingerprint(battle) -> String:
 	return str(hash("|".join(parts))) + " t=%.1f" % battle.time
 
 
+## The suite in parts, so they can run side by side: "-- --part=x1" or "--part=x30" (only check 1's battle at
+## that speed, its print to be compared by whoever runs both), "--part=rest" (checks 2 on). Without it, all.
+static func _part() -> String:
+	for x in OS.get_cmdline_user_args():
+		if x.begins_with("--part="):
+			return x.substr(7)
+	return ""
+
+
 func _run() -> void:
+	var part := _part()
 	# 1. x1 against x30: 20 minutes of game time, fed in as 60 frames a second would be
 	var prints := []
-	for speed in [1.0, 30.0]:
+	var speeds := [1.0, 30.0] if part == "" else ([1.0] if part == "x1" else ([30.0] if part == "x30" else []))
+	for speed in speeds:
 		var fb: Array = await _make(4242)
 		var battle = fb[1]
 		battle.add_ai(0)
@@ -48,9 +59,14 @@ func _run() -> void:
 		prints.append(_fingerprint(battle))
 		battle.free()
 		fb[0].free()
-	print("x1  : ", prints[0])
-	print("x30 : ", prints[1])
-	print("%s  same battle at x1 and x30" % ("PASS" if prints[0] == prints[1] else "FAIL"))
+	if part == "x1" or part == "x30":
+		print("%s : " % part, prints[0])
+		quit()
+		return
+	if part == "":
+		print("x1  : ", prints[0])
+		print("x30 : ", prints[1])
+		print("%s  same battle at x1 and x30" % ("PASS" if prints[0] == prints[1] else "FAIL"))
 
 	# 2-4 on open ground: one formation alone
 	var fb2: Array = await _make(4242)

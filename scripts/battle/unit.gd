@@ -115,6 +115,7 @@ var msg_queue: Array = []            # orders waiting for a messenger to come ba
 
 # riding a route, splitting and joining (Game Design 6.5, 6.6; scripts/battle/ride.gd)
 var col := false          # riding a route as a column: its block is the column's head
+var col_stopped := false  # a column stopped where it stood (Cancel or Halt): it stays as it is till moved or arranged
 var route: Array = []     # the points of the route still ahead of the head
 var trail := PackedVector2Array()   # where the head has ridden, oldest first: the column follows it
 var shift_from := PackedVector3Array()   # every man's place when the group last changed shape

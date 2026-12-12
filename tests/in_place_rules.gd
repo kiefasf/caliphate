@@ -17,6 +17,7 @@ func _check(ok: bool, what: String) -> void:
 
 
 func _run() -> void:
+	seed(4242)   # (the same field every run: the game scene picks one at random; found 12 Dec 2026, the riders met different ground each run)
 	change_scene_to_file("res://scenes/battle.tscn")
 	for i in 30:
 		await process_frame

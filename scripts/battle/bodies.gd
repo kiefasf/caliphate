@@ -176,7 +176,18 @@ func begin(dt: float, later: bool) -> void:
 							wait[i * 3 + 1] = p.y
 							wait[i * 3 + 2] = p.z
 						_col_wait[u.id] = [wait, 0]
-			_world_places(u)   # (after the pairing: a man waiting for his place in a column waits from the first step)
+			if u.col and u.col_stopped:
+				# a column stopped (Cancel, Halt): each man's place is where he stood when the order came,
+				# none rides on to his column place (your words, 12 Dec 2026: "Whatever position they are
+				# in, let them stay in that position")
+				var at = _stop_at.get(u.id)
+				if at == null or (at as PackedFloat32Array).size() != n * 3:
+					at = crowd.bodies(u.id)
+					_stop_at[u.id] = at
+				crowd.world(u.id, at)
+			else:
+				_stop_at.erase(u.id)
+				_world_places(u)   # (after the pairing: a man waiting for his place in a column waits from the first step)
 			if not u.col:
 				speed = battle.form_speed(u)   # riders at a canter to their new places (6.5), foot at their pace
 		else:
@@ -329,6 +340,7 @@ func _world_places(u) -> void:
 ## (Play, 9 Dec: "they circles around each other for a while before going down that path":
 ## every rider rode out to a place far beyond the line and turned back.)
 var _col_wait := {}   # group id -> [where each man stood, [x, y, face] flat; rows let go]
+var _stop_at := {}    # group id -> where each man of a stopped column stood when it stopped, [x, y, face] flat
 func _col_waiting(u, a: PackedFloat32Array) -> void:
 	if not _col_wait.has(u.id):
 		return

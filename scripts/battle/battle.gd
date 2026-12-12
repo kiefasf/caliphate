@@ -304,7 +304,23 @@ func _apply_order(u, o: Dictionary) -> void:
 		# archers don't close with the enemy: they shoot (6.2, 9.1)
 		_add_event_for(u.side, "%s are archers: their orders are move, fire and stop firing." % u.name)
 		return
-	if u.col and o["kind"] in ["move", "attack", "arrange", "halt", "route", "split", "join"]:
+	if u.col and o["kind"] == "halt":
+		# Halt stops a column as it stands, in whatever shape (your words, 12 Dec 2026: "Just stop them
+		# moving... Whatever position they are in, let them stay in that position. Unless you use the
+		# arrangement tab or the move tab, let them stay that way.")
+		_stop_column(u)
+		return
+	if u.col and o["kind"] == "move" and u.engaged.is_empty():
+		# moved, a column rides there head first, still a column (12 Dec 2026)
+		u.route = [o["pos"]]
+		u.col_stopped = false
+		u.fast = o["fast"]
+		u.has_move = false
+		u.attack_target = null
+		u.last_order = "route"
+		_add_event_for(u.side, "%s ride on as a column." % u.name)
+		return
+	if u.col and o["kind"] in ["move", "attack", "arrange", "route", "split", "join"]:
 		# another order ends the ride: they form line facing the way they rode (6.5); sent at an enemy,
 		# they go straight in as a column (12 Dec 2026)
 		_form_line(u, o["kind"] == "attack")
@@ -1394,6 +1410,9 @@ func feign_cut_off_by(u, to: Vector2, speed: float):
 func _update_unit_solid(u, dt: float) -> void:
 	if u.state == "gone":
 		return
+	if u.col and u.col_stopped and u.engaged.is_empty():
+		u.speed_now = 0.0   # (a column stopped where it stood: it waits as it is)
+		return
 	if u.col and u.is_active() and (u.route.is_empty() or not u.engaged.is_empty()):
 		# the end of the route, or an enemy met: straight in as a column, no forming line (your words,
 		# 12 Dec 2026: "Why can't they just bloody attack an enemy rather than arranging themselves into
@@ -2476,7 +2495,8 @@ func _cancel(u) -> void:
 	u.fast = false
 	u.join_with = null
 	if u.col:
-		_form_line(u)
+		_stop_column(u)   # (they stop as they stand: no forming line, 12 Dec 2026)
+		return
 	if u.feign and u.feign_kind == "feign":
 		# riders feigning flight: they pull up where they are and turn to face him again
 		u.feign_to = u.pos
@@ -2550,6 +2570,7 @@ func _start_route(u, path: Array) -> void:
 		dir = path[1] - path[0]
 	dir = dir.normalized()
 	u.col = true
+	u.col_stopped = false
 	u.route = path.duplicate()
 	u.trail = PackedVector2Array([start - dir, start])
 	u.angle = dir.angle()
@@ -2583,15 +2604,18 @@ func _form_line(u, deep := false) -> bool:
 	var old_pos: Vector2 = u.pos
 	var old_ranks: int = u.ranks
 	var old_wide: int = u.wide
+	var old_stopped: bool = u.col_stopped
 	if deep:
 		u.ranks = ceili(float(u.count()) / mini(Ride.COL_FILES, u.count()))
 		u.wide = 0
 	u.col = false
+	u.col_stopped = false
 	u.pos = head - u.facing() * u.depth() * 0.5
 	if not _clear(u, others, was):
 		u.col = true
 		u.pos = old_pos
 		u.ranks = old_ranks
+		u.col_stopped = old_stopped
 		u.wide = old_wide
 		return false
 	u.route.clear()
@@ -2673,7 +2697,22 @@ func _enemy_near(side: int, p: Vector2, r: float) -> bool:
 
 
 ## The column rides on along its route: the head follows the path, the rest the head.
+## A column stops where it stands, as it stands: Cancel or Halt (your words, 12 Dec 2026: "Just stop
+## them moving, since you cancelled. Whatever position they are in, let them stay in that position.").
+func _stop_column(u) -> void:
+	u.route.clear()
+	u.col_stopped = true
+	u.speed_now = 0.0
+	u.fast = false
+	u.state = "idle"
+	_add_event_for(u.side, "%s stop where they are." % u.name)
+
+
 func _ride_route(u, dt: float) -> void:
+	if u.col_stopped:
+		u.speed_now = 0.0
+		u.pace = "still"
+		return
 	u.state = "moving"
 	if u.route.is_empty():
 		u.speed_now = 0.0
@@ -2837,6 +2876,7 @@ func _start_rout(u, why: String) -> void:
 		# a column put to flight: its block is its whole body again, where its head was
 		u.pos += u.facing() * u.d * 0.5
 		u.col = false
+		u.col_stopped = false
 		u.route.clear()
 		u.pos -= u.facing() * u.depth() * 0.5
 	u.join_with = null

@@ -196,9 +196,36 @@ func _run() -> void:
 	_check(b.cancellable(m) == "route", "riding: Cancel offers the route")
 	b.command({"kind": "cancel", "unit": m.id})
 	b.advance((Rules.ORDER_DELAY + _said(b)) + 0.5)
+	# (your words, 12 Dec 2026: "Just stop them moving, since you cancelled. Whatever position they are
+	# in, let them stay in that position. Unless you use the arrangement tab or the move tab")
+	var men_at := func() -> PackedFloat32Array: return b.bodies.crowd.bodies(m.id)
+	var bm0: PackedFloat32Array = men_at.call()
 	var cp: Vector2 = m.pos
 	b.advance(10.0)
-	_check(not m.col and m.pos.distance_to(cp) < 0.5, "cancelled: they form line where they are")
+	var bm1: PackedFloat32Array = men_at.call()
+	var most := 0.0
+	for i in range(0, mini(bm0.size(), bm1.size()), 3):
+		most = maxf(most, Vector2(bm0[i], bm0[i + 1]).distance_to(Vector2(bm1[i], bm1[i + 1])))
+	_check(m.col and m.pos.distance_to(cp) < 0.5 and most < 3.0, "cancelled: they stop where they are, still a column (the man who moved most: %.2f m in 10 s, a horse pulling up from the trot)" % most)
+	# Move: the column rides there head first, and stays a column
+	var to: Vector2 = m.pos + m.facing() * (m.d * 0.5 + 150.0)
+	b.command({"kind": "move", "unit": m.id, "pos": to, "fast": false})
+	b.advance((Rules.ORDER_DELAY + _said(b)) + 60.0)
+	var head: Vector2 = m.pos + m.facing() * m.depth() * 0.5
+	_check(not m.col_stopped and head.distance_to(to) < 3.0 and m.ranks == ceili(float(m.count()) / mini(10, m.count())), "moved: they ride there as a column, its head at the place (%.1f m off), %d abreast" % [head.distance_to(to), mini(10, m.count())])
+	_free(s)
+
+	# 9b. Halt stops a riding column as it stands, as Cancel does
+	s = await _make()
+	b = s[1]
+	m = s[2]
+	b.command({"kind": "route", "unit": m.id, "path": [c0, c0 + right * 800.0]})
+	b.advance((Rules.ORDER_DELAY + _said(b)) + 30.0)
+	b.command({"kind": "halt", "unit": m.id})
+	b.advance((Rules.ORDER_DELAY + _said(b)) + 0.5)
+	var hp: Vector2 = m.pos
+	b.advance(10.0)
+	_check(m.col and m.col_stopped and m.pos.distance_to(hp) < 0.5, "halted: they stop where they are, still a column")
 	_free(s)
 
 	# 10. the friend's copy

@@ -108,6 +108,26 @@ func _free(s: Array) -> void:
 
 
 func _run() -> void:
+	var part := _part()
+	if part == "" or part == "a":
+		await _run_a()
+	if part == "" or part == "b":
+		await _run_b()
+	if part == "" or part == "c":
+		await _run_c()
+	quit()
+
+
+## The suite in three parts, so they can run side by side (tests 1-4, 5-8, 9-12): "-- --part=a" (or b, c).
+## Without it, all of them one after another.
+static func _part() -> String:
+	for x in OS.get_cmdline_user_args():
+		if x.begins_with("--part="):
+			return x.substr(7)
+	return ""
+
+
+func _run_a() -> void:
 	var s: Array = await _make(1200.0, 900.0)
 	var b = s[1]
 	var a = s[2]
@@ -299,6 +319,15 @@ func _run() -> void:
 	_check(in_hollow and a.hollow.y - a.hollow.x > e.width(), "the middle of the U opens round him (%.1f to %.1f m)" % [a.hollow.x, a.hollow.y])
 	_free(s)
 
+
+
+func _run_b() -> void:
+	var s: Array
+	var b
+	var a
+	var e
+	var p0: Vector2
+	var back: float
 	# 5. straighten
 	s = await _make(1200.0, 900.0)
 	b = s[1]
@@ -374,12 +403,21 @@ func _run() -> void:
 	_check(b._edge_for(a, "front") == "rear" and not b._faces(a, "front"), "turned about: an enemy at their front strikes their backs, and they don't fight back")
 	_free(s)
 
+
+
+func _run_c() -> void:
+	var s: Array
+	var b
+	var a
+	var e
+	var rk0: int
 	# 9. the same enemy, but a U too short to close: the backstep U keeps its depth, so its
 	#    ends are short and only take his flanks (the thinner the line, the larger the U)
 	s = await _make(1200.0, 900.0)
 	b = s[1]
 	a = s[2]
 	e = s[3]
+	rk0 = a.ranks   # (the depth it was made with)
 	_meet(b, a, e)
 	b.advance(2.0)
 	b.command({"kind": "backstep", "unit": a.id, "pos": a.pos - a.facing() * 20.0, "speed": 0.96})
@@ -472,7 +510,6 @@ func _run() -> void:
 	var ap: Vector2 = a.pos
 	_check(not a.chasing and a.attack_target != e and ap.distance_to(a0) < 3.0, "they let him go and stand: %.1f m in 20 s" % ap.distance_to(a0))
 	_free(s)
-	quit()
 
 
 ## The time the last order took to be shouted (it reaches the ranks only once it is said).

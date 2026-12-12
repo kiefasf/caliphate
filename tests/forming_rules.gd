@@ -12,6 +12,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	seed(4242)   # (the same field every run: the game scene picks one at random, 12 Dec 2026)
 	change_scene_to_file("res://scenes/battle.tscn")
 	for i in 30:
 		await process_frame
