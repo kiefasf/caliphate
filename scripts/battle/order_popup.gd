@@ -8,6 +8,7 @@ extends PanelContainer
 const Parchment = preload("res://scripts/ui/parchment.gd")
 const Rules = preload("res://scripts/rules/rules.gd")
 const DangerBar = preload("res://scripts/ui/danger_bar.gd")
+const FootSplit = preload("res://scripts/battle/foot_split.gd")
 const INK := Color("3b2611")
 
 signal chosen(kind: String, unit)
@@ -33,9 +34,9 @@ const ORDERS := {
 
 ## The tabs of each kind of group (6.2).
 const TABS := {
-	"infantry": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["backstep", "wings"]], ["Arrangement", ["rect", "shield", "both"]], ["Engagement", ["slider"]]],
+	"infantry": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["backstep", "wings", "split"]], ["Arrangement", ["rect", "shield", "both"]], ["Engagement", ["slider"]]],
 	"mobile": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["route", "feign", "split", "join"]], ["Arrangement", ["rect"]], ["Engagement", ["slider"]]],
-	"archers": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["fire", "stop_fire"]]],
+	"archers": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["fire", "stop_fire", "split"]]],
 }
 
 var battle
@@ -718,8 +719,62 @@ func _head(t: String, what: String) -> VBoxContainer:
 	return box
 
 
+## Split foot by hand (6.6b): "into how many groups?" (empty: as many as you like), then the
+## cursor chooses the parts on the group itself (battle.begin_split).
+func _foot_split_box() -> Control:
+	var n: int = unit.count()
+	var box := _head("Split", "Drag across the men to choose each part, whole rows or whole columns. Each part becomes a group of its own, with its own general, standing where it is.")
+	var why: String = FootSplit.why_not(unit)
+	if why == "" and battle.order_on_way(unit, "split") != null:
+		why = "a split order is on its way to them"   # (your checklist: "grey out its Split tab until the order executes")
+	if why != "":
+		var l := _label("Not now: %s." % why)
+		l.add_theme_font_size_override("font_size", 14)
+		l.add_theme_color_override("font_color", Color(0.55, 0.16, 0.08, 0.9))
+		box.add_child(l)
+		return box
+	var most: int = n / FootSplit.MIN_MEN
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	row.add_child(_label("Into how many groups?", true))
+	var num := LineEdit.new()
+	num.custom_minimum_size = Vector2(64, 0)
+	num.max_length = 3
+	num.placeholder_text = "any"
+	num.tooltip_text = "Leave it empty to choose as many parts as you like, then Confirm split. With a number, the men left over once you have chosen all but one form the last group."
+	row.add_child(num)
+	box.add_child(row)
+	var err := _label("")
+	err.add_theme_font_size_override("font_size", 14)
+	err.add_theme_color_override("font_color", Color(0.55, 0.16, 0.08, 0.9))
+	err.visible = false
+	box.add_child(err)
+	var go := Button.new()
+	go.text = "Choose the parts"
+	go.custom_minimum_size = Vector2(0, 38)
+	go.focus_mode = Control.FOCUS_NONE
+	var start := func() -> void:
+		var t := num.text.strip_edges()
+		var want := 0
+		if t != "":
+			if not t.is_valid_int() or int(t) < 2:
+				err.text = "Type 2 or more, or leave it empty."
+				err.visible = true
+				return
+			want = mini(int(t), most)   # (your checklist: "clamp N to floor(TotalMen / 50)")
+		var u = unit
+		close()
+		battle.begin_split(u, want)
+	go.pressed.connect(start)
+	num.text_submitted.connect(func(_t: String) -> void: start.call())
+	box.add_child(go)
+	return box
+
+
 ## Split (6.6): type how many riders form the new part; the rest stay.
 func _split_box() -> Control:
+	if not unit.is_cav():
+		return _foot_split_box()
 	var n: int = unit.count()
 	var box := _head("Split", "Divide the riders across their front: the new part on the left, with its own general and name. Each part at least %d riders." % MIN_SPLIT)
 	if n < MIN_SPLIT * 2 or unit.col or not unit.engaged.is_empty():

@@ -65,6 +65,8 @@ static func words(u, o: Dictionary, battle) -> String:
 		"route":
 			return "Into column! Follow the way I show you!"
 		"split":
+			if o.has("parts"):
+				return "Split into %d groups, where you stand!" % (o["parts"] as Array).size()
 			return "%d of you ride apart as a new troop!" % int(o.get("men", 0))
 		"join":
 			var other = battle.unit_by_id(int(o.get("with", -1)))

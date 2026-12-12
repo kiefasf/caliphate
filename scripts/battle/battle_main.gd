@@ -134,3 +134,7 @@ func _ready() -> void:
 	hud.add_child(popup)
 	battle.popup = popup
 	popup.chosen.connect(battle.begin_order)
+	var split_bar := preload("res://scripts/battle/split_bar.gd").new()   # (choosing the parts of a foot split, 6.6b)
+	split_bar.battle = battle
+	hud.add_child(split_bar)
+	battle.split_bar = split_bar

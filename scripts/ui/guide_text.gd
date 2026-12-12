@@ -136,6 +136,11 @@ static func pages() -> Array:
 		["h2", "Arrangement"],
 		["p", "The Arrangement tab sets how deep the group stands. Fewer ranks make a wider line: more soldiers touch the enemy, but fewer stand behind them. [i]Shield wall[/i] stops most arrows. [i]Face both ways[/i] turns the back ranks around; it helps only a little."],
 	]})
+	p.append({"head": "Moving the Line", "blocks": [
+		["h2", "Splitting foot"],
+		["p", "Infantry and archers split under [i]Manoeuvres[/i]. Type into how many groups, or leave it empty, then drag across the men: whole rows or whole columns, always from an edge. Let go, then [i]Finalize selection[/i] or [i]Re-select[/i]. Each part chosen takes its own colour."],
+		["p", "With a number typed, the men left over become the last group by themselves. With none, choose as many parts as you like, then [i]Confirm split[/i]. Every man stays where he stands; each part is a group of its own with its own general. Not while falling back or fleeing."],
+	]})
 
 	# ---- V. How men fight
 	p.append({"head": "How Soldiers Fight", "blocks": [

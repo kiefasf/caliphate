@@ -108,17 +108,7 @@ func begin(dt: float, later: bool) -> void:
 			continue
 		var n: int = u.count()
 		var k := kind_of(u)
-		var sz = _sizes.get(u.id)
-		if sz != null and sz[1] == k and n < sz[0] and u.fallen > 0:
-			# men put out: the men struck fall, each as likely as the blows on him; the man behind
-			# steps into a fallen man's place (8.1, 4.2)
-			var files: int = 0 if (u.col or u.loose or u.state == "routing" or _shifting(u)) else Rules.files_of(sz[0], u.shape())
-			crowd.kill(u.id, mini(u.fallen, sz[0] - n), files, battle._kill(u, "front", false), battle._kill(u, "side", false), battle._kill(u, "rear", false))   # (plain rates: the crowd weighs each man by the pressure on him)
-		u.fallen = 0
-		if sz == null or sz[0] != n or sz[1] != k:
-			var b: Vector2 = RIDER_BODY if k == 2 else (ARCHER_BODY if k == 1 else FOOT_BODY)
-			crowd.group(u.id, u.side, k, n, b.x, b.y, RIDER_MASS if k == 2 else 1.0)
-			_sizes[u.id] = [n, k]
+		_take_fallen(u)
 		if _was.has(u.id) and (_was[u.id] as Vector2).distance_to(u.pos) > JUMP:
 			crowd.reset(u.id)
 		_was[u.id] = u.pos
@@ -309,6 +299,73 @@ func _run_dir(u) -> Vector2:
 	if u.fleeing:
 		way = (battle.camp_back[u.side] * 2.0 + way).normalized()
 	return way.normalized()
+
+
+## The men put out since the last step fall (the struck ones), and the group has as many bodies
+## as men.
+func _take_fallen(u) -> void:
+	var n: int = u.count()
+	var k := kind_of(u)
+	var sz = _sizes.get(u.id)
+	if sz != null and sz[1] == k and n < sz[0] and u.fallen > 0:
+		# men put out: the men struck fall, each as likely as the blows on him; the man behind
+		# steps into a fallen man's place (8.1, 4.2)
+		var files: int = 0 if (u.col or u.loose or u.state == "routing" or _shifting(u)) else Rules.files_of(sz[0], u.shape())
+		crowd.kill(u.id, mini(u.fallen, sz[0] - n), files, battle._kill(u, "front", false), battle._kill(u, "side", false), battle._kill(u, "rear", false))   # (plain rates: the crowd weighs each man by the pressure on him)
+	u.fallen = 0
+	if sz == null or sz[0] != n or sz[1] != k:
+		var b: Vector2 = RIDER_BODY if k == 2 else (ARCHER_BODY if k == 1 else FOOT_BODY)
+		crowd.group(u.id, u.side, k, n, b.x, b.y, RIDER_MASS if k == 2 else 1.0)
+		_sizes[u.id] = [n, k]
+
+
+## Foot split by hand (6.6b), before: the men's bodies as they stand, in the group's order (the
+## fallen taken away first, so man i is the man in place i of its grid).
+func men_now(u) -> PackedFloat32Array:
+	_take_fallen(u)
+	return crowd.bodies(u.id)
+
+
+## ... and after: every man of each part goes to that part's own group exactly where he stands,
+## facing as he faces; nobody walks anywhere. `parts`: [group, the numbers in the old group of its
+## men, in the part's order]; the old group keeps the men in `own`, in that order.
+func split_men(old, at: PackedFloat32Array, own: PackedInt32Array, parts: Array) -> void:
+	var k := kind_of(old)
+	var b: Vector2 = RIDER_BODY if k == 2 else (ARCHER_BODY if k == 1 else FOOT_BODY)
+	for e in parts:
+		var p = e[0]
+		var idx: PackedInt32Array = e[1]
+		crowd.group(p.id, p.side, k, idx.size(), b.x, b.y, 1.0)
+		var pl := PackedFloat32Array()
+		pl.resize(idx.size() * 3)
+		for j in idx.size():
+			pl[j * 3] = at[idx[j] * 3]
+			pl[j * 3 + 1] = at[idx[j] * 3 + 1]
+			pl[j * 3 + 2] = at[idx[j] * 3 + 2]
+		crowd.place(p.id, pl)
+		_sizes[p.id] = [idx.size(), k]
+		_was[p.id] = p.pos
+		_ranks_seen[p.id] = p.ranks
+	# the old group: its own men first, in their new order (each keeps his body, his pace and his
+	# ties), the rest (now in the other groups) dropped from the end
+	var n: int = at.size() / 3
+	var order := PackedFloat32Array()
+	order.resize(n)
+	var used := {}
+	for j in own.size():
+		order[j] = own[j]
+		used[own[j]] = true
+	var t: int = own.size()
+	for i in n:
+		if not used.has(i):
+			order[t] = i
+			t += 1
+	crowd.permute(old.id, order)
+	crowd.group(old.id, old.side, k, own.size(), b.x, b.y, 1.0)
+	_sizes[old.id] = [own.size(), k]
+	_was[old.id] = old.pos
+	_ranks_seen[old.id] = old.ranks
+	_layout.erase(old.id)
 
 
 ## Still riding to their places in a new shape (a column formed or broken, a split, a join)?
