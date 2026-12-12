@@ -13,6 +13,7 @@ const DEFAULTS := {
 		"names": false,            # group names on the map
 		"enemy_bars": false,       # the enemy's danger bars (alone against the AI only)
 		"messengers": true,        # orders carried by riders
+		"news": true,              # the battle news at the bottom right (your words, 12 Dec 2026: "in settings there should be an option to hide it")
 		"commander_names": false,  # plaques on the generals' banners
 		"banners": true,
 		"worn": true,              # map symbols in worn paint (false: the plain colours)

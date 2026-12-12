@@ -461,6 +461,8 @@ const SECTIONS := [
 			"Your orders ride to each general and take time to arrive; a rider can be caught on the way. Off: orders arrive at once."],
 		["enemy_bars", "The enemy's danger bars", ["Hidden", "Shown"],
 			"How near each enemy group is to falling back or fleeing. Hidden by default: a general can only guess. Never shown against a friend."],
+		["news", "Battle news", ["Hidden", "Shown"],
+			"The list of what has happened, at the bottom right of the battle screen."],
 	]],
 	["The map", [
 		["names", "Group names", ["Hidden", "Shown"], "Each group's name over its symbol. The symbols are enough once you know them. (N in battle)"],

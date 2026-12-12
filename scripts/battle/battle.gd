@@ -3873,7 +3873,7 @@ func _sym_layer_check() -> void:
 	var sig := view.duplicate()
 	sig.append(floorf(_shake_t * 30.0))
 	for u in units:
-		sig.append_array([u.pos.x, u.pos.y, u.angle, u.men, 1.0 if u.spotted else 0.0, float(u.state.hash()), 1.0 if u.col else 0.0, u.tint, 1.0 if u.identified else 0.0, u.move_target.x, u.move_target.y, u.touches.size(), u.trail.size()])
+		sig.append_array([u.pos.x, u.pos.y, u.angle, u.men, 1.0 if u.spotted else 0.0, float(u.state.hash()), 1.0 if u.col else 0.0, u.ranks, u.tint, 1.0 if u.identified else 0.0, u.move_target.x, u.move_target.y, u.touches.size(), u.trail.size()])
 	if sig != _sym_sig:
 		_sym_sig = sig
 		_sym_view = view
@@ -4021,7 +4021,7 @@ func _settle_symbols(z: float) -> void:
 	# costs nothing here)
 	var sig := PackedFloat64Array([z, _tilt(), units.size()])
 	for u in units:
-		sig.append_array([u.pos.x, u.pos.y, u.angle, u.men, 1.0 if u.spotted else 0.0, float(u.state.hash()), 1.0 if u.col else 0.0])
+		sig.append_array([u.pos.x, u.pos.y, u.angle, u.men, 1.0 if u.spotted else 0.0, float(u.state.hash()), 1.0 if u.col else 0.0, u.ranks])
 	if sig == _settled_sig:
 		return
 	_settled_sig = sig
@@ -4032,7 +4032,7 @@ func _settle_symbols(z: float) -> void:
 	var tilt := _tilt()
 	var list: Array = []   # [group, shape, its box round it]
 	for u in units:
-		if u.state != "gone" and u.spotted and not u.col:   # (running groups too: an enemy is never drawn inside one)
+		if u.state != "gone" and u.spotted and not u.col and not _standing_column(u):   # (running groups too: an enemy is never drawn inside one. A column is drawn at its true size: nothing to nudge)
 			var lift := 0.0
 			if tilt < 0.999:
 				lift = float(_boxes(u, z)["s"]) * 0.45 / tilt
@@ -4126,6 +4126,14 @@ func _draw_symbol(u, z: float, shadow: bool) -> void:
 		col = col.lerp(Color(0.85, 0.83, 0.78), 0.5)
 	if u.col and not routing:
 		_draw_column_symbol(u, shadow, s, col, a, px)
+		return
+	if _standing_column(u) and not routing:
+		# riders standing as a column (the end of a route, Cancel, Halt): the same stream of rider
+		# marks as when they ride, along their true length, straight back from the head (found
+		# 12 Dec 2026: drawn by their depth, a column 100 m long became one drum 100 m across)
+		var head: Vector2 = at + u.facing() * u.depth() * 0.5
+		var sm: float = maxf(MAP_PX / minf(z, 1.2), Ride.HEAD_ROWS * float(Rules.KINDS[u.type]["rank_depth"]))
+		_draw_column_symbol(u, shadow, sm, col, a, px, PackedVector2Array([head - u.facing(), head]))
 		return
 	# Seen through the tilted camera each box is a block standing on the ground: its top is
 	# lifted by its height on the screen and the side facing the camera shows below it.
@@ -4615,13 +4623,18 @@ func _draw_sign(type: String, r: Rect2, a: float, px: float) -> void:
 ## larger than life, as the boxes are).
 const MEN_PER_DOT := 25
 
-func _draw_column_symbol(u, shadow: bool, s: float, col: Color, a: float, px: float) -> void:
+## Riders standing as a column, not riding: narrower than deep (a line of riders is never so).
+func _standing_column(u) -> bool:
+	return not u.col and not u.loose and Rules.KINDS[u.type]["cav"] and u.depth() > u.width() * 2.0
+
+
+func _draw_column_symbol(u, shadow: bool, s: float, col: Color, a: float, px: float, trail := PackedVector2Array()) -> void:
 	var rd := float(Rules.KINDS[u.type]["rank_depth"])
 	var length: float = ceilf(float(u.count()) / mini(Ride.COL_FILES, u.count())) * rd
 	var count := maxi(ceili(u.men / MEN_PER_DOT), 1)
 	var dot := s * 0.5
 	var step := maxf(dot * 0.32, length / count)   # three abreast, a little out of step
-	var pts := Ride.samples(u.trail, dot * 0.5, step, count)
+	var pts := Ride.samples(u.trail if trail.is_empty() else trail, dot * 0.5, step, count)
 	var seed: float = u.id * 1.618
 	for i in count:
 		var p: Vector2 = pts[i * 2]

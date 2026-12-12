@@ -147,7 +147,7 @@ func _process(_delta: float) -> void:
 			hp.y = hp.y - 36.0 - _hover_panel.size.y
 		_hover_panel.position = hp
 
-	_log_panel.visible = not battle.events.is_empty()
+	_log_panel.visible = not battle.events.is_empty() and bool(Rules.Settings.get_v("battle", "news"))   # (hidden from Settings: your words, 12 Dec 2026)
 	_log.text = "\n".join(PackedStringArray(battle.events))
 	_log_panel.reset_size()
 	_log_panel.position = Vector2(vp.x - _log_panel.size.x - 12, vp.y - _log_panel.size.y - 12)
@@ -241,6 +241,7 @@ func _make_settings() -> void:
 			["banners", "Banners   (B)"],
 			["messengers", "Messengers carry orders   (M)"],
 			["enemy_bars", "The enemy's danger bars"],
+			["news", "Battle news (bottom right)"],
 			["tilted", "Tilted camera   (V)"],
 			["worn", "Groups in worn paint"],
 			["see_through", "See-through symbols (men beneath)"],
@@ -334,6 +335,8 @@ func _apply_setting(what: String, on: bool) -> void:
 			battle.see_through = on
 		"rounded":
 			battle.rounded = on
+		"news":
+			Rules.Settings.put("battle", "news", on)
 
 
 ## What each switch shows right now (keys change them too).
@@ -357,6 +360,8 @@ func _now(what: String) -> bool:
 			return battle.see_through
 		"rounded":
 			return battle.rounded
+		"news":
+			return bool(Rules.Settings.get_v("battle", "news"))
 	return false
 
 
