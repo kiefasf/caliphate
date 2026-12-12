@@ -1224,7 +1224,14 @@ static float friend_gap_at(Crowd *c, Group *G, int self, float px, float py, flo
  * can push him toward another: found 11 Dec, a rider between two friends crept into one). If no
  * speed found keeps clear of them all, he stands: standing never closes on anyone. */
 #define LC_MOST 16
-static void legs_clear(Crowd *c, Group *G, int self, float px, float py, float f, float dt, float *vx, float *vy) {
+/* no way forward keeps clear of them all: he brakes as hard as his feet give, from the speed he had (a
+ * galloping horse doesn't stop dead in a tenth of a second: found 12 Dec 2026, he used to) */
+static void legs_brake(float v0x, float v0y, float dt, float *vx, float *vy) {
+	float s = sqrtf(v0x * v0x + v0y * v0y), cut = LEG_AMAX * dt;
+	if (s <= cut) { *vx = *vy = 0.0f; return; }
+	*vx = v0x * (1.0f - cut / s); *vy = v0y * (1.0f - cut / s);
+}
+static void legs_clear(Crowd *c, Group *G, int self, float px, float py, float f, float dt, float v0x, float v0y, float *vx, float *vy) {
 	float inv = 1.0f / c->cell; int mask = c->hcap - 1;
 	float hx = cosf(f) * G->half, hy = sinf(f) * G->half;
 	float sp = sqrtf(*vx * *vx + *vy * *vy);
@@ -1245,12 +1252,18 @@ static void legs_clear(Crowd *c, Group *G, int self, float px, float py, float f
 			if (du < 1e-5f) continue;   /* (on top of each other: the bodies part them) */
 			ux /= du; uy /= du;
 			float gap = du - G->rad - n->ra - FRIEND_GAP;
-			/* only his own half of the room between them, whatever the friend does: the other half is the
-			 * friend's, so the two never close it, even if one stops or turns this step (found 11 Dec 2026:
-			 * counting on a friend going on away, two re-forming men met when he didn't) */
+			/* only his own half of the room between them: the other half is the friend's, so the two never
+			 * close it, even if one stops or turns this step (found 11 Dec 2026: counting on a friend going on
+			 * away, two re-forming men met when he didn't). And the room the friend opens as he goes away,
+			 * less the most his legs can slow him in a step and the most the end of his body can swing
+			 * round at me as he turns: that much he will open whatever he does
+			 * (found 12 Dec 2026: without it, riders galloping in a line fell behind the rider before them,
+			 * 458 of 500 off their places, the line 45 m deep) */
 			float allow = gap > 0.0f ? 0.5f * gap / dt : 0.0f;
+			float away = n->vx * ux + n->vy * uy - LEG_AMAX * dt - (c->gs[c->mg[n->k]].kind == 2 ? 1.6f : 4.0f) * sqrtf(n->hx * n->hx + n->hy * n->hy);
+			if (away > 0.0f) allow += away;
 			if (nc < LC_MOST) { cnx[nc] = ux; cny[nc] = uy; cal[nc] = allow; nc++; }
-			else { *vx = *vy = 0.0f; return; }   /* (more friends at hand than he can weigh: he stands) */
+			else { legs_brake(v0x, v0y, dt, vx, vy); return; }   /* (more friends at hand than he can weigh: he brakes) */
 		}
 	}
 	for (int it = 0; it < 8; it++) {
@@ -1261,7 +1274,10 @@ static void legs_clear(Crowd *c, Group *G, int self, float px, float py, float f
 		}
 		if (!bad) return;
 	}
-	for (int j = 0; j < nc; j++) if (*vx * cnx[j] + *vy * cny[j] > cal[j] + 1e-4f) { *vx = *vy = 0.0f; return; }
+	for (int j = 0; j < nc; j++) if (*vx * cnx[j] + *vy * cny[j] > cal[j] + 1e-4f) { legs_brake(v0x, v0y, dt, vx, vy); return; }
+	/* (his feet give no more than they can: kept clear, he still changes speed by at most LEG_AMAX a second) */
+	float ax = (*vx - v0x) / dt, ay = (*vy - v0y) / dt, al = sqrtf(ax * ax + ay * ay);
+	if (al > LEG_AMAX) { *vx = v0x + ax * (LEG_AMAX / al) * dt; *vy = v0y + ay * (LEG_AMAX / al) * dt; }
 }
 
 #define ASTRAY 0.5f        /* a man this far from his place may walk into a friend */
@@ -1318,7 +1334,7 @@ static void move_task(void *p, int t) {
 				float g1 = friend_gap_at(c, G, k, G->x[i], G->y[i], nf);
 				if (g1 < FRIEND_GAP && g1 < friend_gap_at(c, G, k, G->x[i], G->y[i], G->f[i])) { nf = G->f[i]; da = 0.0f; }
 			}
-			legs_clear(c, G, k, G->x[i], G->y[i], nf, dt, &vx, &vy);
+			legs_clear(c, G, k, G->x[i], G->y[i], nf, dt, G->vx[i], G->vy[i], &vx, &vy);
 		}
 		if (J->phase == 1) { c->QX[k] = G->x[i] + vx * dt; c->QY[k] = G->y[i] + vy * dt; continue; }
 		/* off his place, or a horse swinging round: he may meet a friend, so his group is checked */
