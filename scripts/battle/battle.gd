@@ -4641,12 +4641,62 @@ func _draw_column_symbol(u, shadow: bool, s: float, col: Color, a: float, px: fl
 		var dir: Vector2 = pts[i * 2 + 1]
 		var h := fposmod(i * 0.7548777 + seed, 1.0) - 0.5
 		var lane := float(i % 3 - 1) * 0.95 + h * 0.35
-		var c: Vector2 = p + dir.orthogonal() * lane * dot - dir * h * dot * 0.25
+		var c: Vector2 = _clear_of_symbols(p + dir.orthogonal() * lane * dot - dir * h * dot * 0.25, dot * 0.46)
 		if shadow:
 			_cv.draw_circle(c + Vector2(3.0, 4.0) * px * _flip(), dot * 0.46, Color(0, 0, 0, 0.3 * a))
 			continue
 		_cv.draw_circle(c, dot * 0.46, Color(col, a))
 		_cv.draw_arc(c, dot * 0.46, 0.0, TAU, 14, Color(INK, a), 1.5 * px)
+
+
+## A rider mark of a column kept off every other group's symbol: where it would lie on one, it is
+## put just outside its nearest edge, touching it (your words, 12 Dec 2026: "they seem to be fusing
+## with the group over the group"; as for the boxes: "touching each other but not fusing or getting
+## on top of each other"). The symbols are drawn larger than life in map view, so without this a
+## column riding past a group a few metres off was drawn across it.
+func _clear_of_symbols(c: Vector2, rad: float) -> Vector2:
+	var hit: Array = []
+	for e in map_shapes:
+		if (e[1] as Rect2).grow(rad).has_point(c) and _on_shape(c, rad, e[0]):
+			hit.append(e)
+	if hit.is_empty():
+		return c
+	# the nearest place clear of every symbol: just outside one of the edges it lies on
+	var best := c
+	var best_d := INF
+	for e in hit:
+		var poly: PackedVector2Array = e[0]
+		var mid: Vector2 = (e[1] as Rect2).get_center()
+		for i in poly.size():
+			var a: Vector2 = poly[i]
+			var b: Vector2 = poly[(i + 1) % poly.size()]
+			if a.distance_squared_to(b) < 1e-6:
+				continue
+			var n: Vector2 = (b - a).orthogonal().normalized()
+			if n.dot((a + b) * 0.5 - mid) < 0.0:
+				n = -n
+			var q: Vector2 = Geometry2D.get_closest_point_to_segment(c, a, b) + n * (rad + 0.01)
+			var d := q.distance_squared_to(c)
+			if d >= best_d:
+				continue
+			var clear := true
+			for o in map_shapes:
+				if (o[1] as Rect2).grow(rad).has_point(q) and _on_shape(q, rad * 0.98, o[0]):
+					clear = false
+					break
+			if clear:
+				best = q
+				best_d = d
+	return best
+
+
+func _on_shape(c: Vector2, rad: float, poly: PackedVector2Array) -> bool:
+	if Geometry2D.is_point_in_polygon(c, poly):
+		return true
+	for i in poly.size():
+		if Geometry2D.get_closest_point_to_segment(c, poly[i], poly[(i + 1) % poly.size()]).distance_to(c) < rad:
+			return true
+	return false
 
 
 func _draw_riders(r: Rect2, col: Color, a: float, px: float) -> void:
