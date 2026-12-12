@@ -593,20 +593,54 @@ func _bows(u, foot: Array, theirs: Array) -> void:
 		_send(u, {"kind": "move", "pos": want, "angle": guard.angle, "fast": true})
 
 
-## His archers shoot only the group he names (9.1): he names the nearest within reach that
-## isn't in a fight with his own men, and turns them on a nearer one when it comes.
+## His archers rain arrows on a box (9.2; they shoot by area only, 13 Dec 2026): over the nearest
+## enemy group within reach that isn't in a fight with his own men, the box dragged across its
+## block and kept to the rules (battle.fit_box), and never where his own men stand. Moved again
+## when that group leaves it or a nearer one comes.
 func _aim(u, theirs: Array) -> void:
+	if u.ammo_lock:
+		return   # (emptied: no fire orders till they can shoot, 9.2)
 	var best = null
+	var best_box := {}
 	var bd: float = Rules.ARROW_FAR
 	for e in theirs:
 		if not e.is_active() or battle._in_melee_with(e, u.side):
 			continue
 		var d: float = battle._dist_to_block(u.pos, e)
-		if d <= bd:
-			bd = d
-			best = e
-	if best != null and best != u.fire_at:
-		_send(u, {"kind": "fire", "target": best})
+		if d > bd:
+			continue
+		var box := _box_over(u, e)
+		if box.is_empty() or _own_inside(u, box):
+			continue
+		bd = d
+		best = e
+		best_box = box
+	if best == null:
+		return
+	if not u.fire_box.is_empty() and battle.men_in_box(best, u.fire_box).x >= 0.5 * best.count():
+		return   # (it stands in their box already)
+	_send(u, {"kind": "fire_box", "for": best.id, "pos": best_box["pos"], "angle": best_box["angle"], "w": best_box["w"], "d": best_box["d"]})
+
+
+## A box over e's block, as a player would drag it from corner to corner.
+func _box_over(u, e) -> Dictionary:
+	var f: Vector2 = u.facing()
+	var s := Vector2(-f.y, f.x)
+	var lo := Vector2(INF, INF)
+	var hi := Vector2(-INF, -INF)
+	for c in battle.box_corners({"pos": e.pos, "angle": e.angle, "w": e.width(), "d": e.depth()}):
+		var l := Vector2((c - u.pos).dot(s), (c - u.pos).dot(f))
+		lo = Vector2(minf(lo.x, l.x), minf(lo.y, l.y))
+		hi = Vector2(maxf(hi.x, l.x), maxf(hi.y, l.y))
+	return battle.fit_box(u, u.pos + s * lo.x + f * lo.y, u.pos + s * hi.x + f * hi.y)
+
+
+## Would any of u's own side stand in the box?
+func _own_inside(u, box: Dictionary) -> bool:
+	for g in battle.units:
+		if g.side == u.side and g.state != "gone" and battle.men_in_box(g, box).x > 0.0:
+			return true
+	return false
 
 
 ## Foot can't ride a route: they walk it point by point, then attack.
@@ -674,8 +708,11 @@ func _send(u, order: Dictionary) -> void:
 	var since: float = battle.time - float(last["sent"]) if last != null else INF
 	if last != null:
 		match kind:
-			"attack", "fire":
+			"attack":
 				if last["target"] == order["target"] and since < 60.0:
+					return
+			"fire_box":
+				if last.get("for", -1) == order.get("for", -2) and since < 30.0:
 					return
 			"move":
 				if (last["pos"] as Vector2).distance_to(order["pos"]) < 40.0 \

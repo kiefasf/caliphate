@@ -366,9 +366,7 @@ const KILL_CHASE_RIDER := 60.0 / 1.5   # men running away, struck in the back by
 ## no spear, no close ranks (13 Dec 2026, your words: "Archers struck head-on should fall at the new
 ## side rate ... Use the Unshielded Side (Right Side) rates from your table for archers hit head-on,
 ## since archers carry no left-arm shield"): KILL_SIDE_RIGHT and BAR_SIDE_RIGHT, by who strikes.
-const ARROW_REFILL := 180.0    # quivers empty: this long before fresh arrows come up from the baggage (9.1, estimate)
-const ARCHER_EMPTY := 3.0      # with empty quivers archers fall three times as fast on every edge (9.1, estimate)
-const COVER_QUIET := 10.0      # a group stopped by arrows lowers its shields this long after the last one (9.1, estimate)
+const COVER_QUIET := 10.0      # a group under arrows lowers its shields this long after the last one (9.1, estimate)
 const KILL_CHASE_FOOT := 60.0 / 3.5   # men running away, struck in the back by a foot soldier: as behind
 ## Of the men put out, the share who die (the rest are wounded). Estimates.
 const DEAD_FRONT := 1.0 / 3.0  # a frontal fight, and arrows
@@ -412,16 +410,47 @@ const RUN_BACK_MAX := 2.0 * BOWSHOT
 const ON_HEELS := 50.0         # m: an enemy this near is on their heels (estimate)
 const REFORM_TIME := 30.0      # s standing to re-form (estimate)
 
-## ---------------------------------------------------------------- arrows (Game Design, section 9)
-## 35 arrows an archer (Strategikon XII B 5: 30-40), 6 shots a minute (estimate), each putting a
-## man out 1 time in 200 within 133 m (Devereaux: 1 in 100 to 1 in 200), half that out to 300 m
-## (Strategikon ranges; halving an estimate), and nothing beyond.
-const ARROWS := 35.0
+## ---------------------------------------------------------------- arrows (Game Design, section 9, 9.2)
+## 6 shots a minute (estimate), each putting a man out 1 time in 200 within 133 m (Devereaux: 1 in
+## 100 to 1 in 200), half that out to 300 m (Strategikon ranges; halving an estimate), nothing beyond.
+## The arrows (13 Dec 2026, your figures): 15 minutes of shooting a man (90 arrows), one minute used
+## for each minute they shoot; 0.40 of a minute back for each minute they don't, unless fighting or
+## fleeing; once empty, no shooting till a minute's worth is back.
+const AMMO_FULL := 15.0         # minutes of shooting (90 arrows at 6 a minute)
+const AMMO_REFILL := 0.40       # minutes of arrows back for each minute they rest
+const AMMO_LOCK := 1.0          # empty: no fire orders till this much is back (6 arrows a man)
+const AMMO_LOW := 0.25          # the arrows bar turns to warning at this share
 const SHOTS_PER_MIN := 6.0
 const ARROW_NEAR := 133.0
 const ARROW_FAR := 300.0
-const ARROW_HIT := 0.005
-const SHIELD_ARROWS := 0.1   # a group in shield wall is hit a tenth as often (Game Design 4.3, 9)
+const ARROW_HIT := 0.005        # within 133 m, shot straight at the men (rows 1-3)
+const ARROW_HIT_FAR := 0.0025   # lobbed: beyond 133 m, and from row 4 back at any range
+const DIRECT_ROWS := 3          # the rows that see the target and shoot straight
+## Shields, by where the arrows come from (13 Dec 2026): from the front or the left (the shield
+## side) lobbed arrows are a tenth as likely to hit, straight ones a quarter; from the right or
+## behind, or on men fighting or fleeing, the shields count for nothing. Archers carry none.
+const SHIELD_FAR := 0.10
+const SHIELD_NEAR := 0.25
+const SHIELD_ARROWS := 0.1      # a group in shield wall: a tenth, at any range, from the front or left (4.3)
+const HORSE_ARROWS := 2.0       # a horse is a bigger mark: riders hit twice as often
+## The fire box (13 Dec 2026): ground the archers rain arrows on. At most 12 m² an archer and the
+## group's width and 15 m across, at least 10 m by 10 m, all of it within 300 m of their front row.
+## Full strength up to 6 m² an archer; bigger, the arrows thin out, down to half.
+const BOX_AREA := 12.0
+const BOX_DENSE := 6.0
+const BOX_WIDER := 15.0
+const BOX_MIN := 10.0
+
+
+## Deeper targets catch more of the arrows that miss the front (13 Dec 2026): 1 at 4 rows, 1.4 at 8.
+static func depth_arrows(rows: int) -> float:
+	return minf(2.0, 0.6 + 0.1 * rows)
+
+
+## Arrows left as minutes and seconds of shooting (MM:SS).
+static func mm_ss(minutes: float) -> String:
+	var s := roundi(maxf(minutes, 0.0) * 60.0)
+	return "%02d:%02d" % [s / 60, s % 60]
 
 
 ## Setting: show each group's name over its symbol (off: the symbols are enough).

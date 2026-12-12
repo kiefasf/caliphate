@@ -330,16 +330,23 @@ func _run() -> void:
 	_check(ran > 99.0 and ran < 102.0, "their camp 100 m behind: they stop at it, %.0f m back" % ran)
 	_done(fb)
 
-	# 9. Arrows: 100 archers at 100 m empty their quivers in about 6 minutes, putting out about 17
-	#    riders (riders ride on under arrows: no shields; foot would stand under theirs, 9.1).
+	# 9. Arrows (9.2): 100 archers at 100 m shoot 7 minutes at riders facing them: 7 of their 15
+	#    minutes of arrows used (shooting into a box over them); the riders hit twice as often as foot, their shields counting from
+	#    the front (x0.25 straight, x0.10 lobbed), x1.6 for 10 deep.
 	fb = await _battle()
 	b = fb[1]
 	var arch = _unit(b, 0, "archers", 100, 4, AT, UP)
 	e = _unit(b, 1, "mobile", 1000, 10, Vector2.ZERO, DOWN)
 	e.pos = arch.pos + Vector2(0, -(arch.depth() / 2.0 + 100.0 + e.depth() / 2.0))
-	b.command({"kind": "fire", "unit": arch.id, "target": e.id})
+	var bw: float = e.width() + 4.0
+	var bd: float = e.depth() + 4.0
+	b.command({"kind": "fire_box", "unit": arch.id, "pos": e.pos, "angle": arch.angle, "w": bw, "d": bd})   # (over the whole of them: archers shoot only into a box)
+	while arch.fire_box.is_empty():
+		b._step()
+	var ammo0: float = arch.ammo
 	_run_for(b, 7.0 * 60.0)
-	_check(arch.arrows <= 0.0 and absf((1000.0 - e.men) - 17.5) < 0.2, "100 archers at 100 m: out of arrows, %.1f riders put out" % (1000.0 - e.men))
+	var rider_c: float = (0.75 * 0.005 * 0.25 + 0.25 * 0.0025 * 0.1) * 2.0 * minf(2.0, 0.6 + 0.1 * e.ranks) * minf(1.0, 600.0 / (bw * bd))
+	_check(absf(arch.ammo - (ammo0 - 7.0)) < 0.01 and absf((1000.0 - e.men) - 100.0 * 6.0 * 7.0 * rider_c) < 0.2, "100 archers at 100 m, a box over the riders, 7 minutes: %s of arrows left (7 used), %.1f riders put out (by hand %.1f, the box thinning the arrows)" % [Rules.mm_ss(arch.ammo), 1000.0 - e.men, 100.0 * 6.0 * 7.0 * rider_c])
 	_done(fb)
 
 	# 10. The battle ends only when every group of one side is running (your decision).

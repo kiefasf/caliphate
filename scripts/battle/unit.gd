@@ -18,7 +18,9 @@ var wide := 0             # files wide it keeps as it loses men (4.2); 0: the fi
 
 var men := 0.0
 var max_men := 0.0
-var arrows := 0.0         # arrows left per archer
+var ammo := 0.0           # minutes of shooting left in each archer's quiver (9.2): 15 full
+var ammo_lock := false    # emptied: no fire orders till Rules.AMMO_LOCK minutes are back (9.2)
+var shooting := false     # its archers loosed arrows this step (at a group or into its fire box)
 var dead := 0.0           # men killed (the rest of those put out are wounded)
 var wounded := 0.0
 
@@ -40,8 +42,8 @@ var push := 0.0           # this step: metres a second it moves along its facing
 var engage := "push"      # the engagement slider: push, hold or give (7.3)
 var ratio := -1.0         # its ratio: our men pressing the enemy before it ÷ his (-1: not face to face)
 var shield := false       # in shield wall: arrows hit a tenth as often; it can't move or push (4.3)
-var cover := false        # stopped by arrows, shields raised on its own (9.1): as the shield wall, till they stop
-var arrow_quiet := 0.0    # seconds since the last arrow reached it, while under cover
+var cover := false        # foot under arrows, shields raised on their own (9.1, 9.2); they go on with their orders
+var arrow_quiet := 0.0    # seconds since the last arrow reached it, while its shields are up
 var both := false         # facing both ways: the back half of the ranks turned to the rear (4.4)
 var feign := false        # going back into a U (6.4): a feigned retreat or a backstep U
 var feign_kind := "feign" # "feign": turned about and running; "backstep": walking backwards facing the enemy
@@ -88,9 +90,7 @@ var run_dir := Vector2.ZERO   # falling back through an open side: that way, unt
 var run_to := Vector2.INF  # running: the place they gather at, out of every enemy's reach (8.6, 11 Dec 2026); INF: none
 var run_check := 0.0     # running: time since that place was last checked
 var run_out := Vector2.INF # running: where the way out past the enemy came out, when they broke (8.6)
-var shoot_target = null
-var fire_at = null        # the enemy group its archers were ordered to shoot at (9.1): only that one, till told otherwise
-var refill := 0.0         # seconds till fresh arrows come, once the quivers are empty (9.1)
+var fire_box := {}         # ground its archers rain arrows on (9.2): {"pos", "angle", "w", "d"}; empty: none
 var speed_now := 0.0
 var fight_time := 0.0
 var slide := 0             # blocked by another formation: side-stepping this way (+1 right, -1 left, 0 not)
@@ -150,7 +150,7 @@ func setup(p_id: int, p_side: int, p_type: String, p_name: String, all_types: Di
 	ranks = Rules.KINDS[p_type]["ranks"]
 	max_men = round(float(stats["men"]) * size_mult)
 	men = max_men
-	arrows = Rules.ARROWS if float(stats["range"]) > 0.0 else 0.0
+	ammo = Rules.AMMO_FULL if float(stats["range"]) > 0.0 else 0.0
 
 
 func is_cav() -> bool:

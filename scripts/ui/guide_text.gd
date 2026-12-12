@@ -245,14 +245,16 @@ static func pages() -> Array:
 	# ---- X. Archers, XI. The field, XII. Keys
 	p.append({"head": "Archers", "blocks": [
 		["h1", "X", "Archers"],
-		["p", "Archers can only move, shoot at the group you click, and stop shooting. Each archer has %d arrows and shoots about %d a minute. Within %d m, 1 arrow in %d takes a soldier out; out to %d m, half as many." % [roundi(Rules.ARROWS), roundi(Rules.SHOTS_PER_MIN), roundi(Rules.ARROW_NEAR), roundi(1.0 / Rules.ARROW_HIT), roundi(Rules.ARROW_FAR)]],
-		["p", "They keep shooting at that one group until you tell them otherwise. Another enemy group can walk right up to them without being shot, so switch targets in time."],
-		["p", "Soldiers on foot under arrows stop and raise their shields on their own, and get hit only a tenth as often, until %d seconds after the last arrow. Riders keep riding through." % roundi(Rules.COVER_QUIET)],
+		["p", "Archers move, rain arrows on a box you drag on the ground, and stop shooting. Each shoots about %d arrows a minute. Within %d m the first three rows shoot straight: 1 arrow in %d takes a soldier out. The rows behind, and everyone beyond %d m, lob their arrows: half as many. Nothing reaches past %d m." % [roundi(Rules.SHOTS_PER_MIN), roundi(Rules.ARROW_NEAR), roundi(1.0 / Rules.ARROW_HIT), roundi(Rules.ARROW_NEAR), roundi(Rules.ARROW_FAR)]],
+		["p", "Shields catch arrows from the front and the left: lobbed ones are a tenth as likely to hit, straight ones a quarter. From the right or behind, or on men fighting or fleeing, shields don't help, and archers carry none. Horses are twice the mark. Deep blocks catch more."],
+		["p", "They keep shooting into that box until you tell them otherwise. An enemy group outside it can walk right up to them unshot, so drag a new box in time."],
 	]})
 	p.append({"head": "Archers", "blocks": [
-		["h2", "Running out of arrows"],
-		["p", "Every arrow counts, however often you start and stop. When they run out, new arrows take [r]%d minutes[/r] to arrive, and the archers can't shoot at all. Caught then, they fall %d times as fast." % [roundi(Rules.ARROW_REFILL / 60.0), roundi(Rules.ARCHER_EMPTY)]],
-		["p", "Hit from the front, archers fall as fast as other soldiers hit from the side. Keep them behind your infantry."],
+		["h2", "Fire on an area"],
+		["p", "Drag a box on the ground, within %d m of their front: arrows fall on [r]everyone[/r] in it, your own men too. At most %d m² an archer; the smaller the box, the thicker the arrows. Moving them ends it." % [roundi(Rules.ARROW_FAR), roundi(Rules.BOX_AREA)]],
+		["h2", "Arrows"],
+		["p", "Each archer carries %d minutes of shooting. Resting, they get arrows back slowly, but not while fighting or fleeing. Run dry, they can't shoot again until a minute's worth is back. The bar under their danger bar shows what is left." % roundi(Rules.AMMO_FULL)],
+		["p", "Hit from the front, archers fall as fast as other soldiers hit on their unshielded side. Keep them behind your infantry."],
 	]})
 	p.append({"head": "The Field", "blocks": [
 		["h1", "XI", "The Field"],

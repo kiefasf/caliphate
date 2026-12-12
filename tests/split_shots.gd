@@ -62,7 +62,7 @@ func _run() -> void:
 		await process_frame
 	var ct: Transform2D = b.get_viewport().get_canvas_transform()
 	b.popup.open(u, ct * u.pos, b._screen_rect(u))
-	b.popup._tab = 1
+	b.popup._tab = 2
 	b.popup._fill()
 	b.popup._place()
 	await _shot(out, "s0_split_box")

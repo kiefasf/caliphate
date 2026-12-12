@@ -66,7 +66,7 @@ func _run() -> void:
 
 	# 2. shield wall against arrows
 	var lost := []
-	var full := 0.0
+	var wants := []   # (a minute of arrows by the rules of 9.2, worked out from the chance an arrow then)
 	for on in [false, true]:
 		fb = await _make()
 		b = fb[1]
@@ -82,11 +82,17 @@ func _run() -> void:
 		if on:
 			_order(b, {"kind": "shield", "unit": foot.id, "on": true})
 		var m0: float = foot.men
-		b.command({"kind": "fire", "unit": arch.id, "target": foot.id})
-		while arch.fire_at == null:
+		# a box dragged over the whole of it (archers shoot only into a box, 13 Dec 2026)
+		var bw: float = foot.width() + 4.0
+		var bd: float = foot.depth() + 4.0
+		b.command({"kind": "fire_box", "unit": arch.id, "pos": foot.pos, "angle": arch.angle, "w": bw, "d": bd})
+		while arch.fire_box.is_empty():
 			b.advance(Rules.STEP)
+		var dense: float = minf(1.0, arch.men * 6.0 / (bw * bd))
 		m0 = foot.men
-		full = arch.men * Rules.SHOTS_PER_MIN * Rules.ARROW_HIT   # a minute at 100 m: 6 shots each, 1 in 200 puts a man out
+		var an: int = arch.count()
+		var straight: float = minf(3.0 * Rules.files_of(an, arch.shape()), an) / an   # (100 m: rows 1-3 straight, the rest lob)
+		wants.append(arch.men * 6.0 * (straight * 0.005 * (0.1 if on else 0.25) + (1.0 - straight) * 0.0025 * 0.1) * minf(2.0, 0.6 + 0.1 * foot.ranks) * dense)
 		b.advance(60.0)
 		lost.append(m0 - foot.men)
 		if on:
@@ -94,15 +100,15 @@ func _run() -> void:
 			_order(b, {"kind": "move", "unit": foot.id, "pos": foot.pos - foot.facing() * 50.0, "angle": foot.angle, "fast": false})
 			b.advance(10.0)
 			_check(foot.pos.distance_to(p0) < 0.01 and not foot.has_move, "in shield wall a move is refused (log: %s)" % b.events[-1])
-			b.command({"kind": "stop_fire", "unit": arch.id})   # (under arrows it would stand anyway, 9.1)
+			b.command({"kind": "stop_fire", "unit": arch.id})
 			_order(b, {"kind": "shield", "unit": foot.id, "on": false})
 			_order(b, {"kind": "move", "unit": foot.id, "pos": foot.pos - foot.facing() * 50.0, "angle": foot.angle, "fast": false})
 			b.advance(Rules.COVER_QUIET + 10.0)
 			_check(foot.pos.distance_to(p0) > 1.0, "out of it, once the arrows stop, it moves (%.1f m)" % foot.pos.distance_to(p0))
 		b.free()
 		fb[0].free()
-	_check(absf(lost[1] - full * Rules.SHIELD_ARROWS) < full * Rules.STEP / 60.0 * 1.01, "a minute of arrows in shield wall: %.2f men lost (a tenth of %.1f; the first volley lands before the order does)" % [lost[1], full])
-	_check(absf(lost[0] - full * Rules.SHIELD_ARROWS) < full * Rules.STEP / 60.0 * 1.01, "without the order the arrows raise their shields on their own (9.1): %.2f lost, the first volley at the full rate" % lost[0])
+	_check(absf(lost[1] - wants[1]) < wants[1] * 0.01, "a minute of arrows in shield wall, 100 m off: %.2f men lost (x0.1 straight and lobbed, by hand: %.2f)" % [lost[1], wants[1]])
+	_check(absf(lost[0] - wants[0]) < wants[0] * 0.01, "without the order their own shields count from the front (9.2): %.2f lost (x0.25 straight, x0.10 lobbed, by hand: %.2f)" % [lost[0], wants[0]])
 
 	# 3. an enemy on the rear, without and with facing both ways
 	var res := []

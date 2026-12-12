@@ -13,7 +13,7 @@ const BATTLE_SCENE := "res://scenes/battle.tscn"
 const START_SCENE := "res://scenes/start.tscn"
 const SEND_EVERY := 50     # ms between pictures of the battle sent to the others
 const KEEP_ALIVE := 300    # ms: sent this often even when nothing moves (pause, speed)
-const ORDERS := ["move", "attack", "halt", "arrange", "shield", "both", "engage", "feign", "backstep", "wings", "feign_end", "cancel", "route", "split", "join", "general", "fire", "stop_fire"]
+const ORDERS := ["move", "attack", "halt", "arrange", "shield", "both", "engage", "feign", "backstep", "wings", "feign_end", "cancel", "route", "split", "join", "general", "fire_box", "stop_fire"]
 
 signal changed(text: String)   # for the Start screen: what the connection is doing
 signal roster_changed          # for the Start screen: who is in, on which side
@@ -419,9 +419,18 @@ func _order(order: Dictionary) -> void:
 	var who = _entry(multiplayer.get_remote_sender_id())
 	if who == null or int(who["seat"]) < 0:
 		return
+	var clean := clean_order(order, int(who["side"]), int(who["seat"]))
+	if not clean.is_empty():
+		battle.command(clean)
+
+
+## A friend's order as the host takes it: only their own groups, only real orders, each field of
+## the kind it should be; {} if it is refused. (Every order the game gives must come through
+## whole: tests/online_rules.gd checks each one.)
+func clean_order(order: Dictionary, side: int, seat: int) -> Dictionary:
 	var u = battle.unit_by_id(int(order.get("unit", -1)))
-	if u == null or u.side != int(who["side"]) or battle.commander(u) != int(who["seat"]) or not order.get("kind", "") in ORDERS:
-		return   # only their own groups, only real orders
+	if u == null or u.side != side or battle.commander(u) != seat or not order.get("kind", "") in ORDERS:
+		return {}   # only their own groups, only real orders
 	var clean := {"kind": order["kind"], "unit": u.id, "fast": bool(order.get("fast", false))}
 	if order.has("pos"):
 		clean["pos"] = Vector2(order["pos"])
@@ -434,19 +443,19 @@ func _order(order: Dictionary) -> void:
 	if order.has("on"):
 		clean["on"] = bool(order["on"])
 	if clean["kind"] == "arrange" and not clean.has("ranks"):
-		return
+		return {}
 	if clean["kind"] in ["shield", "both"] and not clean.has("on"):
-		return
+		return {}
 	if clean["kind"] == "engage":
 		if not str(order.get("setting", "")) in ["push", "hold", "give"]:
-			return
+			return {}
 		clean["setting"] = str(order["setting"])
 	if clean["kind"] in ["feign", "backstep", "wings"] and order.has("speed"):
 		clean["speed"] = float(order["speed"])   # (kept within the manoeuvre's limits where it is carried out)
 	if clean["kind"] in ["move", "feign", "backstep", "wings"] and not clean.has("pos"):
-		return
-	if clean["kind"] in ["attack", "fire"] and not clean.has("target"):
-		return
+		return {}
+	if clean["kind"] == "attack" and not clean.has("target"):
+		return {}
 	if clean["kind"] == "route":
 		# the path: points on the field, no more than a few thousand
 		var path: Array = []
@@ -454,18 +463,36 @@ func _order(order: Dictionary) -> void:
 			if p is Vector2:
 				path.append(p)
 		if path.size() < 2:
-			return
+			return {}
 		clean["path"] = path
+	if clean["kind"] == "fire_box":
+		# the ground marked (9.2): its size is checked where it is carried out
+		if not clean.has("pos") or not clean.has("angle"):
+			return {}
+		clean["w"] = clampf(float(order.get("w", 10.0)), 1.0, 2000.0)
+		clean["d"] = clampf(float(order.get("d", 10.0)), 1.0, 2000.0)
 	if clean["kind"] == "split":
 		clean["men"] = int(order.get("men", 0))
+		if order.has("parts") and order.has("grid"):
+			# split by hand: each part rows and columns of the grid (whole numbers only)
+			var parts: Array = []
+			for p in Array(order["parts"]).slice(0, 64):
+				if not (p is Array) or p.size() != 4:
+					return {}
+				parts.append([int(p[0]), int(p[1]), int(p[2]), int(p[3])])
+			var g: Array = Array(order["grid"])
+			if g.size() != 2:
+				return {}
+			clean["parts"] = parts
+			clean["grid"] = [clampi(int(g[0]), 1, 100000), clampi(int(g[1]), 1, 100000)]
 	if clean["kind"] == "join":
 		var other = battle.unit_by_id(int(order.get("with", -1)))
-		if other == null or battle.commander(other) != int(who["seat"]) or other.side != u.side:
-			return
+		if other == null or battle.commander(other) != seat or other.side != u.side:
+			return {}
 		clean["with"] = other.id
 	if clean["kind"] == "general":
 		clean["back"] = float(order.get("back", 100.0))   # (kept within its limits where it is carried out)
-	battle.command(clean)
+	return clean
 
 
 ## Anyone can pause or go on.

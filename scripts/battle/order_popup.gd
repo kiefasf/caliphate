@@ -8,6 +8,7 @@ extends PanelContainer
 const Parchment = preload("res://scripts/ui/parchment.gd")
 const Rules = preload("res://scripts/rules/rules.gd")
 const DangerBar = preload("res://scripts/ui/danger_bar.gd")
+const ArrowsBar = preload("res://scripts/ui/arrows_bar.gd")
 const FootSplit = preload("res://scripts/battle/foot_split.gd")
 const INK := Color("3b2611")
 
@@ -28,15 +29,15 @@ const ORDERS := {
 	"route": ["Charge along a route", "Press within 50 m of the riders and draw the path. They ride it as a column at the trot, charge over the last stretch, and form line facing the way they rode.", true],
 	"split": ["Split", "Divide the riders into two groups, each with its own general.", true],
 	"join": ["Join", "Ride up beside another part and become one group again.", true],
-	"fire": ["Fire at a group", "Click the enemy group to shoot at. They shoot at it, and only at it, until you tell them otherwise: another group can come at them unshot. 35 arrows a man, then a wait for fresh ones while they can't keep anyone off.", true],
+	"fire_box": ["Fire on an area", "Drag a box on the ground: they rain arrows on whoever stands in it, friend or foe. The smaller the box, the thicker the arrows. Moving them ends it.", true],
 	"stop_fire": ["Stop firing", "Hold your arrows: they stop as soon as the order reaches them. Arrows not shot are kept.", true],
 }
 
-## The tabs of each kind of group (6.2).
+## The tabs of each kind of group (6.2). Split has a tab of its own (your words, 13 Dec 2026).
 const TABS := {
-	"infantry": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["backstep", "wings", "split"]], ["Arrangement", ["rect", "shield", "both"]], ["Engagement", ["slider"]]],
-	"mobile": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["route", "feign", "split", "join"]], ["Arrangement", ["rect"]], ["Engagement", ["slider"]]],
-	"archers": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["fire", "stop_fire", "split"]]],
+	"infantry": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["backstep", "wings"]], ["Split", ["split"]], ["Arrangement", ["rect", "shield", "both"]], ["Engagement", ["slider"]]],
+	"mobile": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["route", "feign", "join"]], ["Split", ["split"]], ["Arrangement", ["rect"]], ["Engagement", ["slider"]]],
+	"archers": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["fire_box", "stop_fire"]], ["Split", ["split"]]],
 }
 
 var battle
@@ -44,8 +45,12 @@ var unit = null
 var _title: Label
 var _about: Label
 var _danger   # the group's danger bar (8.5), under its name
+var _arrows   # an archer group's arrows bar (9.2), under the danger bar
+var _lock_seen := false   # the archers' lockout when the orders were last laid out
 var _tab_row: HBoxContainer
 var _list: VBoxContainer
+var _scroll: ScrollContainer   # (the orders' window: at most LIST_MAX tall, the rest scrolls)
+const LIST_MAX := 250.0
 var _tab := 0
 var _tab_of := {}   # kind of group -> the tab last used for it
 var _at := Vector2.ZERO   # where it was opened (screen)
@@ -90,6 +95,8 @@ func _ready() -> void:
 	_danger = DangerBar.new()
 	_danger.detailed = true
 	box.add_child(_danger)
+	_arrows = ArrowsBar.new()
+	box.add_child(_arrows)
 	box.add_child(_gap(8))
 
 	# the tabs, like a browser's: the open one joins the sheet below it
@@ -102,9 +109,15 @@ func _ready() -> void:
 	box.add_child(rule)
 	box.add_child(_gap(10))
 
+	# the orders scroll inside a small window (your words, 13 Dec 2026: "no tab must take this much of
+	# the screen. It must be small reasonable size and scrollable")
+	_scroll = ScrollContainer.new()
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(_scroll)
 	_list = VBoxContainer.new()
 	_list.add_theme_constant_override("separation", 6)
-	box.add_child(_list)
+	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.add_child(_list)
 	box.add_child(_gap(10))
 
 	var hint := Label.new()
@@ -130,6 +143,8 @@ func open(u, at: Vector2, keep_clear := Rect2()) -> void:
 	unit = u
 	_title.text = u.name
 	_danger.unit = u
+	_arrows.unit = u
+	_arrows.visible = float(u.stats["range"]) > 0.0
 	_warn_until = 0   # an old warning belongs to the last opening
 	var doing: String = {"idle": "standing", "moving": "on the move", "fighting": "fighting"}.get(u.state, u.state)
 	_about.text = "%s men, %s" % [_thousands(int(u.men)), doing]
@@ -151,6 +166,10 @@ func _thousands(n: int) -> String:
 
 
 func _fill() -> void:
+	if _scroll != null:
+		_scroll.scroll_vertical = 0   # (a new tab starts at its top)
+	if unit != null:
+		_lock_seen = bool(unit.ammo_lock)
 	for c in _tab_row.get_children():
 		_tab_row.remove_child(c)   # (out now, so it measures only the new ones; freed later: it may be the tab just clicked)
 		c.queue_free()
@@ -258,6 +277,12 @@ func _order_button(key: String) -> Button:
 
 func _process(_delta: float) -> void:
 	# its group has gone, or run: nothing to order
+	# the orders' window: as tall as the orders, up to LIST_MAX (less on a small screen); then it scrolls
+	if visible and _scroll != null:
+		var cap := minf(LIST_MAX, get_viewport().get_visible_rect().size.y * 0.3)
+		var want := Vector2(_list.get_combined_minimum_size().x + 14.0, minf(_list.get_combined_minimum_size().y, cap))
+		if _scroll.custom_minimum_size != want:
+			_scroll.custom_minimum_size = want
 	# its contents settle a frame after they change: keep it beside the group and on the screen
 	if visible and (size != _placed_size or get_combined_minimum_size() != size):
 		_place()
@@ -267,6 +292,9 @@ func _process(_delta: float) -> void:
 		if _eng_t >= 0.2:
 			_eng_t = 0.0
 			_engage_refresh()
+	# (fire orders grey out while the archers are empty, and come back once they can shoot: 9.2)
+	if visible and unit != null and bool(unit.ammo_lock) != _lock_seen:
+		_fill()
 	if visible and (unit == null or not unit.is_active()):
 		close()
 
@@ -309,6 +337,9 @@ func _order_text(key: String) -> Array:
 	if unit == null:
 		return o
 	match key:
+		"fire_box":
+			if unit.ammo_lock:
+				return [o[0], "Out of arrows: they can shoot again in %s, once a minute's worth is back." % Rules.mm_ss(battle.ammo_wait(unit)), false]
 		"cancel":
 			var k: String = battle.cancellable(unit)
 			var on_way: bool = battle.order_on_way(unit, k) != null

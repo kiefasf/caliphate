@@ -57,9 +57,8 @@ static func words(u, o: Dictionary, battle) -> String:
 			return "Centre, hold! Ends, forward, file by file!"
 		"feign_end":
 			return "Pull up! Wheel and face them!" if u.is_cav() else "Ends, step back into line!"
-		"fire":
-			var t = battle.unit_by_id(int(o.get("target", -1)))
-			return "Shoot at %s!" % ("those men" if t == null else "the %s" % String(t.stats.get("label", "enemy")).to_lower())
+		"fire_box":
+			return "Loose on that ground! Cover it!"
 		"stop_fire":
 			return "Hold your arrows!"
 		"route":

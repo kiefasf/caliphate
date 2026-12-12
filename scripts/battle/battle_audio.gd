@@ -20,7 +20,7 @@ var _pool: Array = []
 var _next := 0
 var _streams := {}           # path -> stream
 var _beds := {}              # name -> {"p": player, "vol": smoothed 0..1}
-var _was := {}               # group id -> {"men", "state", "cover", "arrows", "pace", "volley"}
+var _was := {}               # group id -> {"men", "state", "cover", "pace", "volley"}
 var _later: Array = []       # [at (s, real), kind, place, db]
 var _clock := 0.0            # real seconds since the battle opened
 var _budget := 0.0           # one-shots that may still start this moment
@@ -194,7 +194,7 @@ func _process(delta: float) -> void:
 		if not _hears(u):
 			_was.erase(u.id)
 			continue
-		var was: Dictionary = _was.get(u.id, {"men": u.men, "state": u.state, "cover": u.cover, "shield": u.shield, "arrows": u.arrows, "pace": u.pace, "volley": rng.randf_range(0.0, 10.0)})
+		var was: Dictionary = _was.get(u.id, {"men": u.men, "state": u.state, "cover": u.cover, "shield": u.shield, "pace": u.pace, "volley": rng.randf_range(0.0, 10.0)})
 		var seen := _seen(u.pos)
 		# blows where it touches an enemy
 		for t in u.touches:
@@ -224,19 +224,14 @@ func _process(delta: float) -> void:
 		if ((u.cover and not was["cover"]) or (u.shield and not was["shield"])) and seen > 0.0:
 			for i in 4:
 				later(rng.randf_range(0.0, 1.0), "shield", _in_block(u), -2.0)
-		if u.arrows > float(was["arrows"]) + 1.0 and seen > 0.0:
-			# fresh arrows come up from the baggage
-			play("cart", u.pos, 0.0, true)
-			later(1.2, "crate", u.pos)
-			later(2.0, "crate", u.pos)
 		# archers shooting: a volley each time they loose (Rules.SHOTS_PER_MIN a minute)
 		var volley: float = float(was["volley"])
-		if u.shoot_target != null and running:
+		if u.shooting and running:
 			volley -= gdt
 			if volley <= 0.0:
 				volley += 60.0 / Rules.SHOTS_PER_MIN
-				_volley(u, u.shoot_target)
-		_was[u.id] = {"men": u.men, "state": u.state, "cover": u.cover, "shield": u.shield, "arrows": u.arrows, "pace": u.pace, "volley": volley}
+				_volley(u, _in_box(u.fire_box), u.fire_box.get("pos", u.pos))
+		_was[u.id] = {"men": u.men, "state": u.state, "cover": u.cover, "shield": u.shield, "pace": u.pace, "volley": volley}
 	if not running:
 		fight = 0.0
 		gallop = 0.0
@@ -335,9 +330,23 @@ func _mine_on_screen():
 	return null if seen.is_empty() else seen[rng.randi() % seen.size()]
 
 
+## The group with the most men in a fire box, where the arrows are heard landing; null if empty.
+func _in_box(box: Dictionary):
+	var best = null
+	var most := 0.0
+	for g in b.units:
+		if g.state == "gone":
+			continue
+		var k: float = b.men_in_box(g, box).x
+		if k > most:
+			most = k
+			best = g
+	return best
+
+
 ## One volley: the arrows drawn and nocked, loosed, in the air, and striking.
-func _volley(u, target) -> void:
-	var to: Vector2 = target.pos
+## (target: the group most in the fire box, or null for arrows into empty ground at `to`, 9.2)
+func _volley(u, target, to: Vector2) -> void:
 	var mid: Vector2 = (u.pos + to) * 0.5
 	var flight: float = clampf(u.pos.distance_to(to) / 60.0, 0.6, 3.0) / maxf(b.speed / 4.0, 1.0)
 	var big: bool = u.men >= 200
@@ -349,6 +358,8 @@ func _volley(u, target) -> void:
 		later(1.15, "shoot", _in_block(u), -5.0)
 	later(1.2, "volley" if big else "fly", mid)
 	later(1.2 + flight * 0.5, "fly", (mid + to) * 0.5, -3.0)
+	if target == null:
+		return   # (into the ground: the flight is heard, not where each one lands)
 	var on_shields: bool = target.shield or target.cover
 	for i in (4 if big else 2):
 		later(1.2 + flight + rng.randf_range(0.0, 0.4), "shield" if on_shields and rng.randf() < 0.7 else "hit", _in_block(target), -4.0)

@@ -14,6 +14,7 @@ const UnitTypes = preload("res://scripts/battle/unit_types.gd")
 const EnemyAI = preload("res://scripts/battle/enemy_ai.gd")
 const Parchment = preload("res://scripts/ui/parchment.gd")
 const DangerBar = preload("res://scripts/ui/danger_bar.gd")
+const ArrowsBar = preload("res://scripts/ui/arrows_bar.gd")
 const Ride = preload("res://scripts/battle/ride.gd")
 const FootSplit = preload("res://scripts/battle/foot_split.gd")
 const Bodies = preload("res://scripts/battle/bodies.gd")
@@ -318,7 +319,7 @@ func _apply_order(u, o: Dictionary) -> void:
 			_add_event_for(u.side, "%s halt and form their ranks again where they stand." % u.name)
 	if o["kind"] == "attack" and u.type == "archers":
 		# archers don't close with the enemy: they shoot (6.2, 9.1)
-		_add_event_for(u.side, "%s are archers: their orders are move, fire and stop firing." % u.name)
+		_add_event_for(u.side, "%s are archers: their orders are move, fire on an area and stop firing." % u.name)
 		return
 	if u.col and o["kind"] == "halt":
 		# Halt stops a column as it stands, in whatever shape (your words, 12 Dec 2026: "Just stop them
@@ -342,8 +343,6 @@ func _apply_order(u, o: Dictionary) -> void:
 		_form_line(u, o["kind"] == "attack")
 	if o["kind"] in ["move", "attack", "arrange", "halt", "route", "split", "feign", "backstep", "wings"]:
 		u.join_with = null
-	if u.cover and o["kind"] in ["move", "attack", "feign", "backstep", "wings", "route"]:
-		_add_event_for(u.side, "%s hold under their shields while the arrows fall: they will go on when the arrows stop." % u.name)
 	if u.shield and o["kind"] in ["move", "attack", "feign", "backstep", "wings"]:
 		# a group in shield wall can't move: it must leave the shield wall first (4.3)
 		_add_event_for(u.side, "%s are in shield wall: they must leave it before they can move." % u.name)
@@ -388,7 +387,7 @@ func _apply_order(u, o: Dictionary) -> void:
 				_add_event_for(u.side, "%s are riders: they have no ranks to make a U with." % u.name)
 				return
 			if u.type == "archers":
-				_add_event_for(u.side, "%s are archers: their orders are move, fire and stop firing." % u.name)
+				_add_event_for(u.side, "%s are archers: their orders are move, fire on an area and stop firing." % u.name)
 				return
 			var ahead: float = (o["pos"] - u.pos).dot(u.facing())
 			if ahead < 1.0:
@@ -415,7 +414,7 @@ func _apply_order(u, o: Dictionary) -> void:
 				_add_event_for(u.side, "%s are on foot: only riders make a feigned retreat. Foot step back into a U facing the enemy (Backstep U)." % u.name)
 				return
 			if o["kind"] == "backstep" and u.type == "archers":
-				_add_event_for(u.side, "%s are archers: their orders are move, fire and stop firing." % u.name)
+				_add_event_for(u.side, "%s are archers: their orders are move, fire on an area and stop firing." % u.name)
 				return
 			if o["kind"] == "backstep" and u.is_cav():
 				_add_event_for(u.side, "%s are riders: they have no ranks to make a U with." % u.name)
@@ -485,14 +484,23 @@ func _apply_order(u, o: Dictionary) -> void:
 			u.move_target = o["pos"]
 			u.fast = o["fast"]
 			u.withdrawing = u.state == "fighting"   # (pulling out of a fight it is in; a group only brushed by an enemy at its side carries on, 3.4c rule 1)
-		"fire":
-			# shoot at that group, and only at it, till told otherwise (9.1)
-			var ft = unit_by_id(int(o["target"]))
-			if ft != null and ft.state != "gone" and ft.side != u.side and float(u.stats["range"]) > 0.0:
-				u.fire_at = ft
-				_add_event_for(u.side, "%s shoot at %s." % [u.name, ft.name] if u.refill <= 0.0 else "%s will shoot at %s once fresh arrows come." % [u.name, ft.name])
+			if not u.fire_box.is_empty():
+				u.fire_box = {}   # (moving, archers can't keep up a rain of arrows on the ground: 9.2)
+		"fire_box":
+			# rain arrows on that ground, on whoever stands in it, till told otherwise (9.2)
+			if float(u.stats["range"]) <= 0.0:
+				return
+			if u.ammo_lock:
+				_add_event_for(u.side, "%s have no arrows to shoot yet (%s till they can)." % [u.name, Rules.mm_ss(ammo_wait(u))])
+				return
+			var fb := {"pos": o["pos"], "angle": float(o["angle"]), "w": float(o["w"]), "d": float(o["d"])}
+			if box_reach(u, fb) > Rules.ARROW_FAR + 0.5:
+				_add_event_for(u.side, "%s can't reach that ground from where they stand: more than 300 m." % u.name)
+				return
+			u.fire_box = fb
+			_add_event_for(u.side, "%s rain arrows on the ground you marked." % u.name)
 		"stop_fire":
-			u.fire_at = null
+			u.fire_box = {}
 			_add_event_for(u.side, "%s hold their arrows." % u.name)
 		"attack":
 			var t = unit_by_id(int(o["target"]))
@@ -616,8 +624,6 @@ func _kill(u, edge: String, pressed := true, foe = null, forecast := false, ride
 		var v: float = u.vuln[{"front": 0, "side": 1}.get(edge, 2)]
 		if v > 0.0:
 			k += (maxf(tab["rear"], k) - k) * v
-	if u.refill > 0.0:
-		k *= Rules.ARCHER_EMPTY   # quivers empty: nothing to keep him off with (9.1)
 	return k
 
 
@@ -1629,13 +1635,6 @@ func _update_unit(u, dt: float) -> void:
 			_add_event_about(u, "%s have fled the field.")
 		return
 
-	if u.cover:
-		# under the arrows they stand where they are, shields raised (9.1); when the arrows stop
-		# they go on with their last order
-		u.speed_now = 0.0
-		u.pace = "still"
-		return
-
 	# one rule for every order: an enemy in the way ends it, and they fight him there
 	if not u.engaged.is_empty() and not u.col and _blocked(u):
 		_order_ends(u)
@@ -1987,74 +1986,226 @@ func _resolve_combat(dt: float) -> void:
 			_lose(u, float(t["foe_men"]) * k * dt / 60.0, dead)
 
 
-## Arrows (Game Design 9, 9.1). Archers shoot only the group they were ordered to, while they
-## stand (or stand under their shields), it is in sight within 300 m and not fighting their own
-## side: 6 shots a minute each, 1 in 200 putting a man out within 133 m, half that further off.
-## After 35 arrows a man, a solid wait (Rules.ARROW_REFILL) with no shooting at all.
+## Arrows (Game Design 9, 9.1, 9.2). Archers shoot only where they were ordered: at one group, or
+## into a fire box on the ground; only standing, with nobody touching them, and never past 300 m.
+## Each man 6 shots a minute; each arrow's chance by range, by the row it is shot from, by the
+## target's shields and the side the arrows come from, horse or foot, and the target's depth
+## (arrow_chance). A minute of shooting uses a minute of their arrows; resting (not fighting, not
+## fleeing) they get 0.40 of a minute back each minute. Emptied, no shooting till a minute's worth
+## is back.
 func _ranged(dt: float) -> void:
 	for u in units:
 		u.arrow_exp = 0.0
 		if u.cover:
-			# under their shields until the arrows stop; and a group that comes to blows fights
-			# (9.1): the fight comes first
+			# shields up while the arrows come; down 10 s after the last, or when it comes to blows
+			# or runs (9.1). They go on with their orders all the while (9.2).
 			u.arrow_quiet += dt
 			if u.arrow_quiet >= Rules.COVER_QUIET or not u.touches.is_empty() or u.state == "routing" or u.state == "gone":
 				u.cover = false
-				if u.state != "routing" and u.state != "gone" and u.touches.is_empty():
-					_add_event_about(u, "%s lower their shields: the arrows have stopped.")
 	for u in units:
-		u.shoot_target = null
-		if float(u.stats["range"]) <= 0.0:
+		u.shooting = false
+		if float(u.stats["range"]) <= 0.0 or u.state == "gone":
 			continue
-		if u.refill > 0.0:
-			# quivers empty: they wait for fresh arrows from the baggage, and can't shoot (9.1)
-			u.refill = maxf(u.refill - dt, 0.0)
-			if u.refill <= 0.0:
-				u.arrows = Rules.ARROWS
-				if u.is_active():
-					_add_event_about(u, "%s have fresh arrows.")
-			continue
-		if u.fire_at != null and u.fire_at.state == "gone":
-			u.fire_at = null
-		# only the group they were ordered to shoot at (9.1): another may come at them unseen to
-		# their bows unless their general turns them on it. Standing, or stopped by arrows under
-		# their shields (they shoot back from under them).
-		var best = u.fire_at
-		if best == null or not (u.state == "idle" or (u.cover and u.state != "routing")):
-			continue
-		if not best.seen[u.side] or _in_melee_with(best, u.side):
-			continue  # out of sight, or in a fight with our own men: they'd hit them
-		var best_d: float = _dist_to_block(u.pos, best)
-		if best_d > Rules.ARROW_FAR:
-			continue
-		u.shoot_target = best
-		var chance: float = Rules.ARROW_HIT if best_d <= Rules.ARROW_NEAR else Rules.ARROW_HIT * 0.5
-		if best.shield or best.cover:
-			chance *= Rules.SHIELD_ARROWS
-		_under_arrows(best)
-		var shots: float = Rules.SHOTS_PER_MIN / 60.0 * dt
-		_lose(best, u.men * shots * chance, Rules.DEAD_FRONT)
-		# (for its danger bar: what these arrows will put out over the next burst, while they last)
-		var secs: float = minf(Rules.BAR_HORIZON, u.arrows / (Rules.SHOTS_PER_MIN / 60.0))
-		best.arrow_exp += u.men * Rules.SHOTS_PER_MIN / 60.0 * chance * secs
-		u.arrows -= shots
-		if u.arrows <= 0.0:
-			u.arrows = 0.0
-			u.refill = Rules.ARROW_REFILL
-			_add_event_about(u, "%%s are out of arrows: fresh ones in %d min. Till then they can't keep anyone off." % roundi(Rules.ARROW_REFILL / 60.0))
+		if u.state == "routing" and not u.fire_box.is_empty():
+			u.fire_box = {}   # (falling back or fleeing: the box is dropped, 9.2)
+		if not u.ammo_lock and u.ammo > 0.0 and u.state == "idle" and u.touches.is_empty():
+			if not u.fire_box.is_empty():
+				_shoot_box(u, dt)
+		_arrows_left(u, dt)
 
 
-## Arrows reaching a group on foot stop it where it stands under its raised shields, on its own
-## (9.1): only the group shot at, and not one already fighting hand to hand. Riders have no
-## shield wall: they ride on.
+## Into their fire box (9.2): every group with men inside it, friend or enemy, takes the arrows,
+## thinned when the box is bigger than 6 m² an archer, and shared by the men inside: a group's
+## part is its men inside over its men, or over all the men inside if more. An empty box still
+## uses arrows.
+func _shoot_box(u, dt: float) -> void:
+	var box: Dictionary = u.fire_box
+	if box_reach(u, box) > Rules.ARROW_FAR + 0.5:
+		return
+	u.shooting = true
+	var dense := minf(1.0, u.men * Rules.BOX_DENSE / maxf(float(box["w"]) * float(box["d"]), 1.0))
+	var in_men := {}
+	var all_in := 0.0
+	for g in units:
+		if g.state == "gone":
+			continue
+		var c: Vector2 = men_in_box(g, box)
+		if c.x > 0.0:
+			in_men[g] = c
+			all_in += c.x
+	var d: float = u.pos.distance_to(box["pos"])
+	for g in in_men:
+		var c: Vector2 = in_men[g]
+		_arrows_on(u, g, arrow_chance(u, g, d) * dense * c.x / maxf(c.y, all_in), dt)
+
+
+## Men u's arrows put out of t this step, at chance c an arrow; and, for t's danger bar, what they
+## will put out while the arrows last (at most the bar's 15 minutes: 8.5, 9.2).
+func _arrows_on(u, t, c: float, dt: float) -> void:
+	var per_min: float = u.men * Rules.SHOTS_PER_MIN * c
+	_lose(t, per_min * dt / 60.0, Rules.DEAD_FRONT)
+	t.arrow_exp += per_min * minf(Rules.BAR_HORIZON / 60.0, u.ammo)
+	_under_arrows(t)
+
+
+## The arrows used and got back this step (9.2).
+func _arrows_left(u, dt: float) -> void:
+	if u.shooting:
+		u.ammo = maxf(u.ammo - dt / 60.0, 0.0)
+		if u.ammo <= 0.0:
+			u.ammo_lock = true
+			u.fire_box = {}
+			_add_event_about(u, "%%s are out of arrows: they can shoot again once a minute's worth is back (%s)." % Rules.mm_ss(Rules.AMMO_LOCK / Rules.AMMO_REFILL))
+	elif u.touches.is_empty() and not u.fleeing and u.ammo < Rules.AMMO_FULL:
+		u.ammo = minf(u.ammo + Rules.AMMO_REFILL * dt / 60.0, Rules.AMMO_FULL)
+		if u.ammo_lock and u.ammo >= Rules.AMMO_LOCK - 1e-9:
+			u.ammo_lock = false
+			if u.is_active():
+				_add_event_about(u, "%s have arrows again.")
+
+
+## Minutes till an emptied group may shoot again (9.2: a minute's worth back); 0 if it may now.
+func ammo_wait(u) -> float:
+	return maxf(Rules.AMMO_LOCK - u.ammo, 0.0) / Rules.AMMO_REFILL if u.ammo_lock else 0.0
+
+
+## The chance one arrow of u's puts a man of t out, d metres off (9.2): within 133 m the first
+## three rows shoot straight (0.5%) and the rows behind lob over them (0.25%); further off all
+## lob. Shields from the front or left: lobbed ×0.10, straight ×0.25 (shield wall ×0.1 either
+## way); from the right or behind, on men fighting or fleeing, and on archers (no shields): ×1.
+## Riders ×2. Deeper targets catch more: Rules.depth_arrows.
+func arrow_chance(u, t, d: float) -> float:
+	var near_share := 0.0
+	if d <= Rules.ARROW_NEAR:
+		var n: int = u.count()
+		var files: int = mini(Rules.files_of(n, u.shape()), n) if not u.col else mini(u.COL_FILES, n)
+		near_share = minf(float(Rules.DIRECT_ROWS * files), float(n)) / float(n)
+	var shielded := _shields_against(t, u.pos)
+	var near_k: float = (Rules.SHIELD_ARROWS if t.shield else Rules.SHIELD_NEAR) if shielded else 1.0
+	var far_k: float = (Rules.SHIELD_ARROWS if t.shield else Rules.SHIELD_FAR) if shielded else 1.0
+	var c: float = near_share * Rules.ARROW_HIT * near_k + (1.0 - near_share) * Rules.ARROW_HIT_FAR * far_k
+	if t.is_cav():
+		c *= Rules.HORSE_ARROWS
+	return c * Rules.depth_arrows(t.ranks)
+
+
+## Do t's shields take arrows coming from point p (9.2)? Only on its front or left (the shield
+## arm), not while it fights or flees, and never for archers, who carry none.
+func _shields_against(t, p: Vector2) -> bool:
+	if t.type == "archers" or t.fleeing or not t.touches.is_empty():
+		return false
+	var v: Vector2 = p - t.pos
+	var fwd: float = v.dot(t.facing())
+	var rt: float = v.dot(Vector2.from_angle(t.angle + PI / 2.0))
+	if t.turn > 0.5:   # (turned about: their front is the other way)
+		fwd = -fwd
+		rt = -rt
+	if fwd >= absf(rt):
+		return true    # the front
+	if -fwd >= absf(rt):
+		return false   # behind
+	return rt < 0.0    # the left side; the right has no shield
+
+
+## The fire box's corners.
+static func box_corners(box: Dictionary) -> PackedVector2Array:
+	var f := Vector2.from_angle(float(box["angle"]))
+	var s := Vector2(-f.y, f.x)
+	var a: Vector2 = f * float(box["d"]) * 0.5
+	var b: Vector2 = s * float(box["w"]) * 0.5
+	var c: Vector2 = box["pos"]
+	return PackedVector2Array([c + a - b, c + a + b, c - a + b, c - a - b])
+
+
+## How far the far edge of the box is from u's front row: the furthest of its corners from that
+## row (9.2: none of it past 300 m).
+func box_reach(u, box: Dictionary) -> float:
+	var f: Vector2 = u.facing()
+	var s := Vector2(-f.y, f.x)
+	var mid: Vector2 = u.pos + f * u.depth() * 0.5
+	var h: float = u.width() * 0.5
+	var far := 0.0
+	for p in box_corners(box):
+		var q: Vector2 = mid + s * clampf((p - mid).dot(s), -h, h)
+		far = maxf(far, p.distance_to(q))
+	return far
+
+
+## How many of g's men stand inside the box, and of how many (x: inside, y: all its men). From
+## the men themselves where they stand; without them, from the places of its block.
+func men_in_box(g, box: Dictionary) -> Vector2:
+	var c: Vector2 = box["pos"]
+	var hd: float = float(box["d"]) * 0.5
+	var hw: float = float(box["w"]) * 0.5
+	if g.pos.distance_to(c) > g.radius() + Vector2(hd, hw).length() + 3.0:
+		return Vector2(0.0, g.men)
+	var ca := cos(-float(box["angle"]))
+	var sa := sin(-float(box["angle"]))
+	var m: PackedFloat32Array = bodies.crowd.bodies(g.id) if bodies != null else PackedFloat32Array()
+	var n := m.size() / 3
+	var inside := 0
+	if n > 0:
+		for i in n:
+			var x: float = m[i * 3] - c.x
+			var y: float = m[i * 3 + 1] - c.y
+			if absf(x * ca - y * sa) <= hd and absf(x * sa + y * ca) <= hw:
+				inside += 1
+		return Vector2(inside, n)
+	n = g.count()
+	var files: int = mini(Rules.files_of(n, g.shape()), n)
+	var sz: Vector2 = Rules.size_of(g.type, n, g.shape())
+	var ranks: int = ceili(float(n) / files)
+	for i in n:
+		var l := Vector2((float(i % files) + 0.5) / files * sz.x - sz.x * 0.5, (float(i / files) + 0.5) / ranks * sz.y - sz.y * 0.5)
+		var p: Vector2 = g.pos + l.rotated(g.angle + PI / 2.0)
+		var x: float = p.x - c.x
+		var y: float = p.y - c.y
+		if absf(x * ca - y * sa) <= hd and absf(x * sa + y * ca) <= hw:
+			inside += 1
+	return Vector2(inside, n)
+
+
+## A fire box fitted to the rules (9.2), from the two corners of a drag in u's frame: across at
+## most the group's width and 15 m, at most 12 m² an archer, at least 10 m by 10 m; the far edge
+## within 300 m of their front row (pulled back toward them if not). {} if it can't be had.
+func fit_box(u, a: Vector2, b: Vector2) -> Dictionary:
+	var ang: float = u.angle
+	var f := Vector2.from_angle(ang)
+	var s := Vector2(-f.y, f.x)
+	var mid := (a + b) * 0.5
+	var w := clampf(absf((b - a).dot(s)), Rules.BOX_MIN, maxf(u.width() + Rules.BOX_WIDER, Rules.BOX_MIN))
+	var dd := maxf(absf((b - a).dot(f)), Rules.BOX_MIN)
+	var most: float = maxf(u.men * Rules.BOX_AREA, Rules.BOX_MIN * Rules.BOX_MIN)
+	if w * dd > most:
+		dd = maxf(most / w, Rules.BOX_MIN)
+		w = minf(w, most / dd)
+	var box := {"pos": mid, "angle": ang, "w": w, "d": dd}
+	var over: float = box_reach(u, box) - Rules.ARROW_FAR
+	var tries := 0
+	while over > 0.01 and tries < 40:
+		# pull it in toward the archers' front row by what it overshoots
+		var front: Vector2 = u.pos + f * u.depth() * 0.5
+		var to: Vector2 = (front - box["pos"])
+		if to.length() < 0.01:
+			return {}
+		box["pos"] = box["pos"] + to.normalized() * minf(over + 0.05, to.length())
+		over = box_reach(u, box) - Rules.ARROW_FAR
+		tries += 1
+	if over > 0.01:
+		return {}
+	return box
+
+
+## Arrows reaching a group on foot with shields: up go the shields, on their own (9.1); they go
+## on with their orders under them (9.2). Riders and archers raise none.
 func _under_arrows(u) -> void:
-	if u.is_cav() or u.state == "routing" or not u.touches.is_empty():
+	if u.is_cav() or u.type == "archers" or u.state == "routing" or not u.touches.is_empty():
 		return
 	u.arrow_quiet = 0.0
 	if u.cover:
 		return
 	u.cover = true
-	_add_event_about(u, "%s stop and raise their shields under the arrows.")
+	_add_event_about(u, "%s raise their shields under the arrows.")
 
 
 ## Distance from a point to the nearest edge of a group's block (0 inside it).
@@ -2996,14 +3147,14 @@ func unit_status(u) -> String:
 				doing = "Walking" if u.is_cav() else "Marching"
 	if not u.pending.is_empty() and u.state == "idle":
 		doing = "Order received"
-	if u.shoot_target != null:
-		doing = "Shooting at %s" % u.shoot_target.name
-	elif u.refill > 0.0:
-		doing = "Waiting for arrows (%s)" % Rules.time_text(u.refill)
+	if u.shooting:
+		doing = "Shooting into the marked ground"
+	elif u.ammo_lock:
+		doing = "Out of arrows (%s till they can shoot)" % Rules.mm_ss(ammo_wait(u))
 	var text := "%s  (%s)\n%d of %d men   Dead %d   Wounded %d\n%s   %.1f km/h" % [
 		u.name, u.label(), int(u.men), int(u.max_men), int(u.dead), int(u.wounded), doing, u.speed_now * 3.6]
 	if float(u.stats["range"]) > 0.0:
-		text += "   Arrows %d of %d a man" % [ceili(u.arrows), int(Rules.ARROWS)]
+		text += "   " + ArrowsBar.line(u)
 	if u.state != "gone" and not u.fleeing:
 		if u.fight_n0 > 0.0:
 			text += "\nDanger %d%%: %d of %d put out in this fight, %d more coming in %d min. Falls back at %d%%, flees at %d%%" % [
@@ -3207,9 +3358,7 @@ func _finish_order(end_world: Vector2, go_fast: bool) -> void:
 		var target = _unit_at(end_world, 1 - me)
 		if target != null:
 			for u in sel:
-				if u.type == "archers":
-					command({"kind": "fire", "unit": u.id, "target": target.id})   # (archers shoot: 9.1)
-				else:
+				if u.type != "archers":   # (archers shoot only into a box you drag, 9.2: no order from a click on a group)
 					command({"kind": "attack", "unit": u.id, "target": target.id, "fast": go_fast})
 			return
 		var center := Vector2.ZERO
@@ -3272,8 +3421,10 @@ func _draw_all() -> void:
 			draw_line(u.pos, u.attack_target.pos, Color(1, 0.3, 0.2, 0.7), 2.0 / z)
 
 	for u in units:
-		if u.shoot_target != null and (u.side == me or u.spotted):
-			draw_dashed_line(u.pos, u.shoot_target.pos, Color(0.15, 0.1, 0.05, 0.55), 1.5 / z, 6.0 / z)
+		if not u.fire_box.is_empty() and u.side == me:
+			# (your archers' fire box, 9.2: the ground they rain arrows on)
+			_draw_box(u.fire_box, z)
+			draw_dashed_line(u.pos, u.fire_box["pos"], Color(0.15, 0.1, 0.05, 0.55), 1.5 / z, 6.0 / z)
 
 	# far groups first, so a nearer group's raised block stands in front of one behind it
 	var far_first: Array = units.duplicate()
@@ -4698,9 +4849,11 @@ func _draw_labels(z: float, names: bool) -> void:
 		tag["bw"] = maxf(tag["bw"], 80.0)
 		var wd := _bar_words(u)
 		var h: float = (47.0 if nm else 24.0) - (0.0 if wd else 13.0)
+		var up := 8.0 if arrows_shown(u) else 0.0   # (the danger bar and name lifted clear of the arrows bar: _draw_label)
+		h += up + (7.0 if arrows_shown(u) else 0.0)   # (the arrows bar under the danger bar)
 		var lift := 0.0
 		for i in 12:
-			var top := (-60.0 if nm else -37.0) + (0.0 if wd else 13.0)
+			var top := (-60.0 if nm else -37.0) + (0.0 if wd else 13.0) - up
 			var r := Rect2(tag["anchor"] + Vector2(-tag["bw"] / 2.0, top - lift) / z * fl, Vector2.ZERO).expand(tag["anchor"] + Vector2(tag["bw"] / 2.0, top - lift + h) / z * fl)
 			var clear := true
 			for p in placed:
@@ -4769,14 +4922,18 @@ func _draw_label(u, z: float, tag: Dictionary, lift: float, names: bool) -> void
 	if lift > 0.0:
 		draw_line(Vector2(0, -14.0 - lift), Vector2(0, -12), Color("6b4a24"), 1.5)
 	draw_set_transform(tag["anchor"] - Vector2(0, lift) / z * _flip(), _turn(), Vector2(1.0 / z, 1.0 / (z * _tilt())))   # (screen pixels, not squashed by the tilt)
+	var up := 8.0 if arrows_shown(u) else 0.0   # (room for the arrows bar under the danger bar, a clear gap between them)
 	if names:
-		var box := Rect2(-bw / 2.0, -60, bw, 20)   # (over the bar and its words)
+		var box := Rect2(-bw / 2.0, -60 - up, bw, 20)   # (over the bar and its words)
 		draw_rect(box, Color("efe2bf") if u.side == me else Color("f1d6dd"))
 		draw_rect(box, Color("6b4a24"), false, 1.5)
-		draw_string(font, Vector2(-sw / 2.0, -45), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color("3b2611"))
+		draw_string(font, Vector2(-sw / 2.0, -45 - up), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color("3b2611"))
 	# the danger bar (8.5; danger_bar.gd): its mark where they fall back, its end where they flee
 	if bar_shown(u):
-		DangerBar.paint(self, Rect2(-bw / 2.0, -21, bw, 7), DangerBar.fill_of(u), u.fleeing, 10 if _bar_words(u) else 0, false, true)
+		DangerBar.paint(self, Rect2(-bw / 2.0, -21 - up, bw, 7), DangerBar.fill_of(u), u.fleeing, 10 if _bar_words(u) else 0, false, true)
+	# the arrows bar (9.2), under it with a gap: your archers' arrows left
+	if arrows_shown(u):
+		ArrowsBar.paint(self, Rect2(-bw / 2.0, -12, bw, 5), ArrowsBar.fill_of(u))
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
@@ -4970,8 +5127,8 @@ func begin_order(kind: String, u) -> void:
 			command({"kind": "cancel", "unit": u.id})
 		"move":
 			order_mode = {"kind": "move", "unit": u}
-		"fire":
-			order_mode = {"kind": "fire", "unit": u}
+		"fire_box":
+			order_mode = {"kind": "fire_box", "unit": u, "from": null}
 		"stop_fire":
 			command({"kind": "stop_fire", "unit": u.id})
 		"route":
@@ -5382,7 +5539,7 @@ func _split_foot(u, o: Dictionary) -> void:
 		p.wounded = u.wounded * share
 		p.crushed = u.crushed * share
 		for f in ["engage", "shield", "cover", "arrow_quiet", "halted", "fought_at", "bar", "clear_for", "fight_time",
-				"arrows", "refill", "fire_at", "shoot_target", "spotted", "identified", "gen_pos", "gen_back", "order_seq", "can_rally", "last_order", "speed_now", "pace", "free_time", "ratio"]:
+				"ammo", "ammo_lock", "spotted", "identified", "gen_pos", "gen_back", "order_seq", "can_rally", "last_order", "speed_now", "pace", "free_time", "ratio"]:
 			p.set(f, u.get(f))
 		p.before = u.before.duplicate()
 		p.seen = u.seen.duplicate()
@@ -5413,6 +5570,7 @@ func _split_foot(u, o: Dictionary) -> void:
 		x.state = "fighting" if fighting else ("moving" if march else "idle")
 		x.attack_target = null
 		x.chasing = false
+		x.fire_box = {}   # (your words: a split cancels the old fire box once it is carried out, 9.2)
 		# each its own danger bar from now: its men now, none lost (your checklist: "resets its own Danger
 		# Bar baseline (men_at_fight_start = slice_men, men_lost = 0) so past losses don't double-count")
 		if x.fight_n0 > 0.0:
@@ -5469,8 +5627,8 @@ func _order_mode_input(event: InputEvent) -> bool:
 		return false
 	if order_mode["kind"] == "route":
 		return _route_input(u, event)
-	if order_mode["kind"] == "fire":
-		return _fire_input(u, event)
+	if order_mode["kind"] == "fire_box":
+		return _fire_box_input(u, event)
 	if event is InputEventMouseButton and event.pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
@@ -5501,23 +5659,31 @@ func _order_mode_input(event: InputEvent) -> bool:
 	return false
 
 
-## Fire at a group (9.1): click the enemy group they are to shoot at.
-func _fire_input(u, event: InputEvent) -> bool:
-	if event is InputEventMouseButton and event.pressed:
+## Fire on an area (9.2): press on the ground and drag a box; let go to send the order. The box
+## keeps to the rules as it is drawn (fit_box): it stops growing at its biggest, and is pulled in
+## within 300 m of their front row.
+func _fire_box_input(u, event: InputEvent) -> bool:
+	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
-			var t = _unit_at(_order_mouse(), 1 - me)
-			if t != null:
-				command({"kind": "fire", "unit": u.id, "target": t.id})
+			if mb.pressed:
+				order_mode["from"] = _order_mouse()
+			elif order_mode["from"] != null:
+				var box := fit_box(u, order_mode["from"], _order_mouse())
+				order_mode["from"] = null
+				if box.is_empty() or u.ammo_lock:
+					return true
+				command({"kind": "fire_box", "unit": u.id, "pos": box["pos"], "angle": box["angle"], "w": box["w"], "d": box["d"]})
 				order_mode = {}
 			return true
-		if mb.button_index == MOUSE_BUTTON_RIGHT:
+		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
 			order_mode = {}
 			return true
 	if event is InputEventKey and event.pressed and (event as InputEventKey).keycode == KEY_ESCAPE:
 		order_mode = {}
 		return true
 	return false
+
 
 
 ## Drawing a route (6.5): press within ROUTE_START of the riders, drag the path, let go.
@@ -5613,8 +5779,8 @@ func _draw_order_mode(z: float) -> void:
 	if order_mode["kind"] == "route":
 		_draw_route_ghost(u, z)
 		return
-	if order_mode["kind"] == "fire":
-		_draw_fire_ghost(u, z)
+	if order_mode["kind"] == "fire_box":
+		_draw_fire_box_ghost(u, z)
 		return
 	var g := _move_ghost(u)
 	if order_mode["kind"] in ["feign", "backstep", "wings"]:
@@ -5683,23 +5849,40 @@ func _draw_slip(text: String, hint: String, z: float, warn := false) -> void:
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
-## Choosing whom to shoot (9.1): their reach as two rings, 133 m (their best) and 300 m, and the
-## enemy group under the cursor, with how far off it is.
-func _draw_fire_ghost(u, z: float) -> void:
+## Drawing a fire box (9.2): their reach from the front row (300 m), the box as it will be, its
+## size and how thick the arrows will fall in it.
+func _draw_fire_box_ghost(u, z: float) -> void:
 	var gold := Color(0.95, 0.82, 0.45, 0.9)
-	draw_arc(u.pos, Rules.ARROW_NEAR, 0.0, TAU, 96, Color(gold, 0.75), 2.0 / z)
-	draw_arc(u.pos, Rules.ARROW_FAR, 0.0, TAU, 128, Color(gold, 0.45), 2.0 / z)
-	var t = _unit_at(_order_mouse(), 1 - me)
-	if t == null:
-		var hint := "Click an enemy group  ·  right-click cancels"
-		if u.refill > 0.0:
-			hint = "Their quivers are empty: fresh arrows in %s  ·  " % Rules.time_text(u.refill) + hint
-		_draw_slip("Shoot at which group?", hint, z)
+	var front: Vector2 = u.pos + u.facing() * u.depth() * 0.5
+	draw_arc(front, Rules.ARROW_NEAR, 0.0, TAU, 96, Color(gold, 0.6), 2.0 / z)
+	draw_arc(front, Rules.ARROW_FAR, 0.0, TAU, 128, Color(gold, 0.45), 2.0 / z)
+	if order_mode["from"] == null:
+		var hint := "Most %d m² (12 m² an archer), %d m across  ·  right-click cancels" % [roundi(u.men * Rules.BOX_AREA), roundi(u.width() + Rules.BOX_WIDER)]
+		if u.ammo_lock:
+			hint = "Out of arrows: %s till they can shoot  ·  " % Rules.mm_ss(ammo_wait(u)) + hint
+		_draw_slip("Drag a box on the ground to rain arrows on", hint, z, u.ammo_lock)
 		return
-	var d: float = _dist_to_block(u.pos, t)
-	draw_dashed_line(u.pos, t.pos, Color(1, 1, 1, 0.8), 2.0 / z, 6.0 / z)
-	var how := "within their best reach" if d <= Rules.ARROW_NEAR else ("at long reach: half as deadly" if d <= Rules.ARROW_FAR else "out of reach: they will shoot once it comes within 300 m")
-	_draw_slip("Shoot at %s, %d m off, %s" % [t.name, roundi(d), how], "They shoot only at it till you tell them otherwise  ·  right-click cancels", z, d > Rules.ARROW_FAR)
+	var box := fit_box(u, order_mode["from"], _order_mouse())
+	if box.is_empty():
+		_draw_slip("Out of reach", "None of the box may be more than 300 m from their front row  ·  right-click cancels", z, true)
+		return
+	_draw_box(box, z, true)
+	var area: float = float(box["w"]) * float(box["d"])
+	var dense := minf(1.0, u.men * Rules.BOX_DENSE / area)
+	_draw_slip("Rain arrows here: %d × %d m" % [roundi(box["w"]), roundi(box["d"])],
+		"Arrows at %d%% strength%s  ·  friend or foe, whoever stands in it is hit  ·  let go to order" % [roundi(100.0 * dense), "" if dense >= 1.0 else " (a smaller box is deadlier)"], z, u.ammo_lock)
+
+
+## A fire box on the ground: shaded, with a dashed edge (bright while being drawn).
+func _draw_box(box: Dictionary, z: float, drawing := false) -> void:
+	var poly := box_corners(box)
+	draw_colored_polygon(poly, Color(0.85, 0.25, 0.12, 0.22 if drawing else 0.13))
+	for i in 4:
+		var a: Vector2 = poly[i]
+		var b: Vector2 = poly[(i + 1) % 4]
+		if drawing:
+			draw_line(a, b, Color(0.23, 0.15, 0.07, 0.9), 3.5 / z)
+		draw_dashed_line(a, b, Color(1.0, 0.85, 0.7, 0.95) if drawing else Color(0.75, 0.2, 0.1, 0.8), 1.8 / z, 6.0 / z)
 
 
 ## A U manoeuvre or a feigned retreat being placed (6.4, 6.4a, 6.4c): where the group will
@@ -5939,6 +6122,11 @@ func _text_w(text: String, fs: int) -> float:
 ## always show them.)
 func _bar_words(u) -> bool:
 	return u == hovered or u.selected or u.state == "routing" or DangerBar.fill_of(u) >= DangerBar.mark() * 0.5
+
+
+## Is u's arrows bar shown to you (9.2)? On archers, wherever their danger bar is shown.
+func arrows_shown(u) -> bool:
+	return bar_shown(u) and float(u.stats["range"]) > 0.0 and u.state != "gone"
 
 
 ## Is u's danger bar shown to you? Yours always; the enemy's only with the setting (start
