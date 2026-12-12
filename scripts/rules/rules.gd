@@ -578,24 +578,16 @@ static func u_close_path(lx: float, ly: float, half_w: float, front_ly: float, d
 	var back: float = ly - front_ly   # his rank: each rank keeps its own lane, stacked outward
 	var a0: float = -front_ly
 	var l1: float = maxf(wrap_on.z - a0, 0.0)
-	var l2: float = maxf((hi - lo) * 0.5 - fr, fr)
-	if held != 0:
-		l2 = maxf(hi - lo - 2.0 * fr, fr)   # the one end closing covers his whole back
-	if s < l1:
-		# along his side, facing in: across to the lane, then along it
-		var q := Vector3(edge + sgn * back, -(a0 + s), -sgn * PI * 0.5)
-		return [p, Vector2(q.x, p.y), q]
-	var t2: float = maxf(arm - s, 0.0)   # counted from the outermost file
-	var layer: float = floorf(t2 / l2)
-	t2 -= layer * l2
-	# the last layer behind him is only part full: its men spread evenly from his corner to his
-	# middle, not bunched at the corner (each still in his own place, nobody crossing another)
-	var total: float = maxf(arm - l1, 0.0)
-	var last: float = total - floorf(total / l2) * l2
-	if layer >= floorf(total / l2) and last > 0.01:
-		t2 *= l2 / last
-	var q2 := Vector3(edge - sgn * (fr + t2), -(wrap_on.z + back + layer * deep), -sgn * PI)
-	return [p, Vector2(p.x, q2.y), q2]
+	# (a U never closes behind him: your words, 12 Dec 2026, "A U doesn't close around the back. Only if
+	# a cavalry group comes and attacks and cover the behind of the enemy group, only then it works." The
+	# arms line his flanks up to his back corners, one file to each pace of it; the men left over keep
+	# their places in the arm. Found 12 Dec 2026: stacked as more ranks further out, with little of his
+	# flank inside the U they made dozens of ranks, one man walking 783 m)
+	if s >= l1 or l1 < fr:
+		return []
+	# along his side, facing in: across to the lane, then along it
+	var q := Vector3(edge + sgn * back, -(a0 + s), -sgn * PI * 0.5)
+	return [p, Vector2(q.x, p.y), q]
 
 
 ## The longest walk of any man of a U closing round an enemy (u_close_path): the closing takes

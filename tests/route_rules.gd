@@ -81,9 +81,9 @@ func _run() -> void:
 	for i in 20:
 		b.advance(10.0)
 	var front: Vector2 = m.pos + m.facing() * m.depth() * 0.5
-	_check(not m.col and absf(angle_difference(m.angle, fwd.angle())) < 0.05, "at the end they form line facing the way they rode (%.1f degrees off)" % rad_to_deg(absf(angle_difference(m.angle, fwd.angle()))))
+	_check(not m.col and m.ranks == ceili(float(m.count()) / mini(10, m.count())) and absf(angle_difference(m.angle, fwd.angle())) < 0.05, "at the end they keep their column, %d abreast, facing the way they rode (12 Dec 2026: no forming line; %.1f degrees off)" % [mini(10, m.count()), rad_to_deg(absf(angle_difference(m.angle, fwd.angle())))])
 	_check(front.distance_to(p2) < 1.5 and m.count() == men0, "their front where the route ends (%.1f m off), all %d riders" % [front.distance_to(p2), m.count()])
-	_check("form line" in str(b.events), "the news: they form line")
+	_check("keep their column" in str(b.events), "the news: they keep their column")
 	_free(s)
 
 	# 2. refused while fighting
@@ -121,7 +121,7 @@ func _run() -> void:
 				hit = true
 		if hit:
 			break
-	_check(hit and not m.col, "the column rode into his flank, formed line and fights his side")
+	_check(hit and not m.col, "the column rode into his flank and fights his side, still a column")
 	_free(s)
 
 	# 4. charging what stands at the end

@@ -18,7 +18,8 @@ extends SceneTree
 ##    few get behind (the thinner the line, the larger the U).
 ## 10. Horsemen come up behind the short U: his losses rise, his rear holds no more men than
 ##     stand along it.
-## 11. Halt re-forms an enemy pressing after a backstep U, and he stands. 12. Halt stops a chase of a broken enemy.
+## 11. An enemy following a backstep U in as a block stands at Halt. 12. Nobody chases a broken enemy.
+## (Changed 12 Dec 2026: a U never closes behind him, the arms line his flanks; men never go loose, the grid 3.4f.)
 
 const BattlefieldScript = preload("res://scripts/battle/battlefield.gd")
 const BattleScript = preload("res://scripts/battle/battle.gd")
@@ -185,9 +186,8 @@ func _run() -> void:
 	_check(a.state == "fighting", "face to face, fighting")
 	b.command({"kind": "backstep", "unit": a.id, "pos": a.pos - a.facing() * 40.0})
 	var t3: float = b.time
-	while not e.loose and b.time - t3 < 60.0:
-		b.advance(0.5)
-	_check(e.loose and a.turn == 0.0, "his men press into the open ground and he goes loose (%.0f s); they step back facing him" % (b.time - t3))
+	b.advance((Rules.ORDER_DELAY + _said(b)) + 5.0)   # (once the order has reached the ranks)
+	_check(not e.loose and (e.chasing or e.attack_target == a) and a.turn == 0.0, "he follows them in as a whole block, in his ranks (your drawing, 12 Dec 2026); they step back facing him")
 	while a.feign and b.time - t3 < 150.0:
 		b.advance(1.0)
 	while not (a in e.engaged) and b.time - t3 < 200.0:
@@ -228,6 +228,11 @@ func _run() -> void:
 					elif i == 0:
 						moving += 1
 						var nx: Vector3 = Rules.u_place(cx, ly, half, front_ly, a.depth(), fr, a.bend, a.hollow, w + 0.002, a.wrap_on, close_len)
+						if not is_equal_approx(nx.z, at.z):
+							# (the step ahead goes round the corner where he turns from across to along: look
+							# at the step just before instead, found 12 Dec 2026)
+							at = Rules.u_place(cx, ly, half, front_ly, a.depth(), fr, a.bend, a.hollow, w - 0.002, a.wrap_on, close_len)
+							nx = Rules.u_place(cx, ly, half, front_ly, a.depth(), fr, a.bend, a.hollow, w, a.wrap_on, close_len)
 						var d := Vector2(nx.x - at.x, nx.y - at.y)
 						if absf(d.x) < 1e-4 or absf(d.y) < 1e-4:
 							along += 1   # straight along a file's lane or across: not a slant
@@ -238,13 +243,19 @@ func _run() -> void:
 	_check(moving > 0 and along == moving, "in a column of files: every man walks straight along his lane, no slants (%d of %d)" % [along, moving])
 	_check(facing_way == moving, "walking, each faces the way he goes, not the enemy (%d of %d)" % [facing_way, moving])
 	_check(arrived[0] > 0 and arrived[0] < arrived[1] and arrived[1] < men_n, "they arrive one after another: %d, %d, %d of %d at their places a third, two thirds and all the way through" % [arrived[0], arrived[1], arrived[2], men_n])
-	while a.wrap < 0.05 and b.time - w_t0 < 400.0:
+	# (he steps in as a whole block now, 12 Dec 2026, and the walks change while he moves: the clock is
+	# checked from when he stands, for the share of the walk left)
+	var ep4: Vector2 = e.pos
+	b.advance(Rules.STEP)
+	while e.pos.distance_to(ep4) > 0.01 and a.wrap < 1.0 and b.time - w_t0 < 400.0:
+		ep4 = e.pos
 		b.advance(Rules.STEP)
 	var w5: float = b.time
+	var wrap5: float = a.wrap
 	while a.wrap < 1.0 and b.time - w_t0 < 400.0:
 		b.advance(Rules.STEP)
 	var len_end: float = Rules.u_close_len(half, front_ly, a.depth(), fr, a.bend, a.hollow, a.wrap_on, rd)
-	_check(a.wrap == 1.0 and absf((b.time - w5) - 0.95 * len_end / Rules.walk_speed("infantry")) < 2.0, "the closing walks at the walk: the last 95%% took %.0f s, the longest walk %.0f m at 1.3 m/s is %.0f s (the first 5%% took %.0f s, while he was still stepping in)" % [b.time - w5, len_end, 0.95 * len_end / Rules.walk_speed("infantry"), w5 - w_t0])
+	_check(a.wrap == 1.0 and absf((b.time - w5) - (1.0 - wrap5) * len_end / Rules.walk_speed("infantry")) < 2.0, "the closing walks at the walk: the last %d%% took %.0f s, that share of the longest walk, %.0f m at 1.3 m/s, is %.0f s (the first %d%% took %.0f s, while he was still stepping in)" % [roundi(100.0 * (1.0 - wrap5)), b.time - w5, len_end, (1.0 - wrap5) * len_end / Rules.walk_speed("infantry"), roundi(100.0 * wrap5), w5 - w_t0])
 	b.advance(5.0)
 	var side_t = null
 	var front_t = null
@@ -257,25 +268,21 @@ func _run() -> void:
 		if t["foe"] == a and t["edge"] == "rear":
 			rear_t = t
 	_check(side_t != null and front_t != null, "the enemy is touched on its front and its sides")
-	# (the enemy came in loose, so its back is a ragged crowd, not a rank: our men strike the ones
-	# they reach, each blow on the man struck (8.1, 3.4b))
+	# (a U never closes behind him: your words, 12 Dec 2026; only riders coming in behind close it, test 10)
 	var rear_hits: float = 0.0
 	for t in e.touches:
 		if t["foe"] == a and t["edge"] == "rear":
 			rear_hits += t["foe_men"]
-	_check(rear_hits > 0.0, "the U has closed behind the enemy: %d of ours strike the backs of its men" % int(rear_hits))
+	_check(rear_hits == 0.0, "his back stays open: %d of ours strike it (a U never closes behind him)" % int(rear_hits))
 	var bar0: float = e.bar
 	var lost0: float = e.men
 	b.advance(60.0)
-	# (his bar is losses so far plus those still to come at the rates touching him, so it wobbles
-	# as our men reaching his ragged back come and go; what the U does is keep killing him)
-	_check(e.trapped and lost0 - e.men > 3.0, "trapped, the enemy keeps losing men (%.1f in a minute; his bar %.0f%% to %.0f%%)" % [lost0 - e.men, 100.0 * bar0, 100.0 * e.bar])
+	_check(e.trapped and lost0 - e.men > 1.0, "his back open; struck on his flanks he can't pause (trapped), and keeps losing men on his front and flanks (%.1f in a minute; his bar %.0f%% to %.0f%%)" % [lost0 - e.men, 100.0 * bar0, 100.0 * e.bar])
 	var news := false
 	for ev in b.events:
-		news = news or "surrounded" in ev
-	_check(news, "the news: they are surrounded")
+		news = news or "flanks" in ev
+	_check(news, "the news: the ends close on his flanks")
 	if side_t != null:
-		_check(e.trapped, "he can't pause: he is trapped (%d of our men on his sides)" % int(side_t["foe_men"]))
 		var m0: float = e.men
 		b.advance(Rules.STEP)   # (one step: the touches below are the ones that step's blows came from)
 		var lost: float = (m0 - e.men) * 60.0 / Rules.STEP
@@ -405,8 +412,20 @@ func _run() -> void:
 	c.men = 400.0
 	c.max_men = 400.0
 	c.angle = e.angle
-	c.pos = e.pos - e.facing() * (e.depth() * 0.5 + c.depth() * 0.5 + 0.3)
-	b.advance(0.3)
+	# (they ride in from 30 m behind him and charge his back, as a commander would send them)
+	b.running_rules = false   # (the rates, not his running)
+	c.pos = e.pos - e.facing() * (e.depth() * 0.5 + c.depth() * 0.5 + 30.0)
+	b.command({"kind": "attack", "unit": c.id, "target": e.id, "fast": true})
+	var t10: float = b.time
+	while b.time - t10 < 40.0:
+		b.advance(0.5)
+		var on_rear := 0.0
+		for t in e.touches:
+			if t["edge"] == "rear":
+				on_rear += t["foe_men"]
+		if on_rear * float(Rules.KINDS[c.type]["frontage"]) > e.width() * 0.8:
+			break
+	b.advance(3.0)
 	m0 = e.men
 	b.advance(1.0)
 	var lost_c: float = (m0 - e.men) * 60.0
@@ -429,23 +448,17 @@ func _run() -> void:
 	b.advance(2.0)
 	b.command({"kind": "backstep", "unit": a.id, "pos": a.pos - a.facing() * 40.0})
 	var t11: float = b.time
-	while not e.loose and b.time - t11 < 60.0:
-		b.advance(0.5)
-	_check(e.loose and not e.chasing and e.attack_target == null, "the enemy's men press after the U into the open ground: loose, no chase order")
-	b.advance(6.0)
+	b.advance((Rules.ORDER_DELAY + _said(b)) + 6.0)
+	_check(not e.loose and (e.chasing or e.attack_target == a), "the enemy follows the U in as a block, in his ranks, never loose")
 	b.command({"kind": "halt", "unit": e.id})
 	var said: String = b.speech.back()["text"] if not b.speech.is_empty() else ""
 	b.advance((Rules.ORDER_DELAY + _said(b)) + 0.5)
-	_check(not e.loose, "Halt: he forms his ranks again where he stands (said: %s)" % said)
-	t11 = b.time
-	while e.regroup and b.time - t11 < 60.0:
-		b.advance(0.5)
 	var ep: Vector2 = e.pos
 	b.advance(10.0)
-	_check(not e.loose and not e.regroup and e.pos.distance_to(ep) < 0.5, "in ranks again after %.0f s, and he stands (moved %.2f m in 10 s)" % [b.time - 10.0 - t11, e.pos.distance_to(ep)])
+	_check(not e.loose and not e.chasing and e.pos.distance_to(ep) < 0.5, "Halt: he stands where he is (moved %.2f m in 10 s; said: %s)" % [e.pos.distance_to(ep), said])
 	_free(s)
 
-	# 12. a group that breaks and runs is chased by those fighting it, until Halt
+	# 12. a group that breaks and runs is let go: nobody chases it (your words, 12 Dec 2026: "Never chase")
 	s = await _make(1200.0, 900.0)
 	b = s[1]
 	a = s[2]
@@ -454,15 +467,10 @@ func _run() -> void:
 	b.advance(2.0)
 	var a0: Vector2 = a.pos
 	b._start_rout(e, "test")
-	_check(a.chasing and a.attack_target == e, "the enemy breaks: our men go after him")
+	_check(not a.chasing, "the enemy breaks: our men don't go after him")
 	b.advance(20.0)
 	var ap: Vector2 = a.pos
-	_check(a.chasing and ap.distance_to(a0) > 10.0, "by default they keep after him: %.0f m in 20 s" % ap.distance_to(a0))
-	b.command({"kind": "halt", "unit": a.id})
-	b.advance((Rules.ORDER_DELAY + _said(b)) + 2.0)
-	ap = a.pos
-	b.advance(10.0)
-	_check(not a.chasing and a.pos.distance_to(ap) < 0.5, "Halt: they stop and stand (moved %.2f m in 10 s); a Move would send them after him again" % a.pos.distance_to(ap))
+	_check(not a.chasing and a.attack_target != e and ap.distance_to(a0) < 3.0, "they let him go and stand: %.1f m in 20 s" % ap.distance_to(a0))
 	_free(s)
 	quit()
 

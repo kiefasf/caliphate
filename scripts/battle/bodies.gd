@@ -61,8 +61,8 @@ func flows(u) -> bool:
 	if u.type != "infantry" or u.state == "routing" or u.state == "gone":
 		return false
 	if u.halted:
-		if u.state != "fighting":
-			u.halted = false   # (that fight is over: the next one draws them in again)
+		if u.engaged.is_empty():
+			u.halted = false   # (nobody touching them: that fight is over, the next one draws them in again)
 		return false
 	if u.state == "fighting":
 		u.fought_at = battle.time
@@ -236,10 +236,12 @@ func _steps_up(u) -> bool:
 ## enemy who walks into him he fights back (3.4c rule 2), for then they are fighting.
 func _step_up_foes(u) -> Array:
 	var out: Array = []
-	if u.attack_target != null and u.attack_target.state != "gone":
+	# (nobody goes after men running in a rout: never chase, your words 12 Dec 2026; one who runs
+	# past within reach is still struck)
+	if u.attack_target != null and u.attack_target.state != "gone" and u.attack_target.state != "routing":
 		out.append(u.attack_target)
 	for e in u.engaged:
-		if not (e in out) and e.state != "gone":
+		if not (e in out) and e.state != "gone" and e.state != "routing":
 			out.append(e)
 	return out.slice(0, 6)
 
@@ -268,9 +270,8 @@ func finish() -> void:
 			continue
 		if u.loose or flows(u):
 			var r: PackedFloat32Array = crowd.report(u.id)
-			if not u.loose and r[8] > 0.0 and u.bend <= 0.0:   # (a closed U keeps its places: its men press in from them, and come back to them)
-				u.loose = true
-				battle.went_loose(u)
+			# (a group never goes loose: your words, 12 Dec 2026, "loose men are impossible"; its men are tied
+			# in the grid, 3.4f, and press forward only as far as their ties let them)
 			if u.loose:
 				u.pos = Vector2(r[0], r[1])
 				_was[u.id] = u.pos

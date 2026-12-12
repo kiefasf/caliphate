@@ -293,7 +293,7 @@ func _apply_order(u, o: Dictionary) -> void:
 		return
 	if o["kind"] in ["move", "attack", "halt", "arrange", "backstep", "wings", "shield", "both", "route", "split", "join"]:
 		u.fought_at = -1.0e9   # an order takes them out of the press: only a new fight draws them in again (3.4b)
-		u.halted = o["kind"] == "halt" and u.state == "fighting"   # Halt in the fight: they stand in their ranks, and still fight those who touch them
+		u.halted = o["kind"] == "halt"   # Halt: they stand in their ranks, and still fight those who touch them (a group following a U too: found 12 Dec 2026, it walked on into the U)
 	if u.loose and o["kind"] in ["move", "attack", "halt", "arrange", "backstep", "wings", "shield", "both", "route", "split", "join"]:
 		# back into formation (3.4b): the ranks form again where the men stand, then the order
 		u.loose = false
@@ -305,8 +305,9 @@ func _apply_order(u, o: Dictionary) -> void:
 		_add_event_for(u.side, "%s are archers: their orders are move, fire and stop firing." % u.name)
 		return
 	if u.col and o["kind"] in ["move", "attack", "arrange", "halt", "route", "split", "join"]:
-		# another order ends the ride: they form line facing the way they rode (6.5)
-		_form_line(u)
+		# another order ends the ride: they form line facing the way they rode (6.5); sent at an enemy,
+		# they go straight in as a column (12 Dec 2026)
+		_form_line(u, o["kind"] == "attack")
 	if o["kind"] in ["move", "attack", "arrange", "halt", "route", "split", "feign", "backstep", "wings"]:
 		u.join_with = null
 	if u.cover and o["kind"] in ["move", "attack", "feign", "backstep", "wings", "route"]:
@@ -423,10 +424,10 @@ func _apply_order(u, o: Dictionary) -> void:
 				_add_event_for(u.side, "%s wheel about and gallop back as if beaten." % u.name)
 			else:
 				_add_event_for(u.side, "%s step back into a U, still facing the enemy." % u.name)
-			# whoever was fighting them goes after riders feigning flight (10); before a backstep
-			# U the men facing the centre press into the open ground by themselves (3.4b), and
-			# those facing the ends, who hold their ground, have none before them
-			if o["kind"] == "feign":
+			# whoever was fighting them goes after riders feigning flight (10), and follows a backstep U
+			# into it as a whole block (6.4a, your drawing 12 Dec 2026: his grid whole inside the U; before,
+			# his men spilled in loose, which the grid forbids, 3.4f)
+			if o["kind"] in ["feign", "backstep"]:
 				for e in u.engaged:
 					if e.is_active():
 						_chase(e, u)
@@ -1394,8 +1395,10 @@ func _update_unit_solid(u, dt: float) -> void:
 	if u.state == "gone":
 		return
 	if u.col and u.is_active() and (u.route.is_empty() or not u.engaged.is_empty()):
-		# the end of the route, or an enemy met: form line, and charge what is there (6.5)
-		if _form_line(u) and u.engaged.is_empty():
+		# the end of the route, or an enemy met: straight in as a column, no forming line (your words,
+		# 12 Dec 2026: "Why can't they just bloody attack an enemy rather than arranging themselves into
+		# ranks? Throw the damn rule away"; your choice: "Straight in as a column")
+		if _form_line(u, true) and u.engaged.is_empty():
 			_charge_what_is_there(u)
 		u.speed_now = 0.0
 		return
@@ -1658,7 +1661,10 @@ func _update_unit(u, dt: float) -> void:
 			u.step_fwd -= move
 		else:
 			move = u.push * dt
-			if not u.shield and u.engage != "give" and u.bend <= 0.0 and not u.loose:   # (giving ground: the enemy closes on them; a U or a loose group: the men step up, not the group)
+			# (giving ground is yielding when pushed: a group not pushed back closes a gap the enemy opens, as
+			# a whole block, so it follows a U's centre in. Found 12 Dec 2026: it followed only by its men
+			# walking off their places, loose, which the grid forbids, 3.4f)
+			if not u.shield and not u.halted and (u.engage != "give" or u.push > -0.01) and u.bend <= 0.0:
 				# met at a few metres: the front ranks close until they stand shield to shield
 				# (each side half the gap, on top of any pushing), unless the fight is pausing
 				var gap := _front_gap(u)
@@ -1676,7 +1682,7 @@ func _update_unit(u, dt: float) -> void:
 		u.chasing = false   # he has stopped running: now it is a plain attack, or over
 	if u.attack_target != null:
 		var t = u.attack_target
-		if t.state == "gone" or (t.state == "routing" and not cav and not u.chasing):
+		if t.state == "gone" or (t.state == "routing" and not u.chasing):   # (riders too let a rout go: never chase, 12 Dec 2026)
 			u.attack_target = null
 			u.chasing = false
 		else:
@@ -1729,8 +1735,8 @@ func _front_gap(u) -> float:
 	for t in u.touches:
 		var e = t["foe"]
 		# (striking his side or back with our front, we keep on him too as he moves)
-		if t["edge"] != "front" or e.state == "routing" or _paused(u, e) or e.loose or e.bend > 0.0 or e.feign:
-			continue   # (a loose enemy's men are not where his ranks would be, nor are a U's or a line stepping back: his men step up, not the group. Found 9 Dec 2026: a group on Push followed a backstep U's centre as a block, and his men never spilled into the U)
+		if t["edge"] != "front" or e.state == "routing" or _paused(u, e) or e.loose or e.feign:
+			continue   # (a loose enemy's men are not where his ranks would be. A U's centre stepping back IS followed, as a block: your drawing, 12 Dec 2026, the enemy's grid whole inside the U; men never spill out of their grid, 3.4f. Struck: the 9 Dec 2026 exception, men spilling in loose)
 		var d: float = _gap_before(u, e)
 		if d == INF:
 			continue   # (not straight before its front: off past its end, he is no gap to close)
@@ -2560,8 +2566,10 @@ func _start_route(u, path: Array) -> void:
 
 ## The column forms line again (6.5), its front where the head is, facing the way it rode:
 ## the head rides to the middle of the front, the rest to either side and the ranks behind.
+## deep: it stays a column, as wide as it rode, and goes straight in at an enemy (12 Dec 2026):
+## a block COL_FILES across behind its head, each rank following the one before.
 ## Not where one of its own groups stands in the way (an enemy, it fights). True if it did.
-func _form_line(u) -> bool:
+func _form_line(u, deep := false) -> bool:
 	if not u.col:
 		return true
 	var others: Array = []
@@ -2573,17 +2581,24 @@ func _form_line(u) -> bool:
 	var from := Ride.men_of(u, time)
 	var head: Vector2 = u.pos + u.facing() * u.d * 0.5
 	var old_pos: Vector2 = u.pos
+	var old_ranks: int = u.ranks
+	var old_wide: int = u.wide
+	if deep:
+		u.ranks = ceili(float(u.count()) / mini(Ride.COL_FILES, u.count()))
+		u.wide = 0
 	u.col = false
 	u.pos = head - u.facing() * u.depth() * 0.5
 	if not _clear(u, others, was):
 		u.col = true
 		u.pos = old_pos
+		u.ranks = old_ranks
+		u.wide = old_wide
 		return false
 	u.route.clear()
 	u.w = u.width()
 	u.d = u.depth()
 	_begin_shift(u, from, "fan", u.facing(), u.pos)
-	_add_event_for(u.side, "%s form line, facing the way they rode." % u.name)
+	_add_event_for(u.side, ("%s keep their column, facing the way they rode." if deep else "%s form line, facing the way they rode.") % u.name)
 	return true
 
 
@@ -2638,7 +2653,7 @@ func _charge_what_is_there(u) -> void:
 	for e in units:
 		if e.side == u.side or not e.is_active() or not e.seen[u.side]:
 			continue
-		var to: Vector2 = e.pos - u.pos
+		var to: Vector2 = e.pos - (u.pos + u.facing() * u.depth() * 0.5)   # (from its front: a column is deep, 12 Dec 2026)
 		var d: float = to.length() - e.radius() * 0.5
 		if d < best_d and to.dot(u.facing()) > 0.0:
 			best = e
@@ -2816,9 +2831,8 @@ func _chase(u, foe) -> void:
 
 
 func _start_rout(u, why: String) -> void:
-	for e in u.engaged:
-		if e.side != u.side and e.state != "routing":
-			_chase(e, u)
+	# (nobody chases a rout: your words, 12 Dec 2026, "Never chase". A feigned retreat is still
+	# followed: drawing the enemy after it is what it is for, 10)
 	if u.col:
 		# a column put to flight: its block is its whole body again, where its head was
 		u.pos += u.facing() * u.d * 0.5

@@ -1,7 +1,7 @@
 extends SceneTree
 ## Only men in their places fight, and only they can be struck, for every group (your words:
 ## "The soldiers being touched are the only ones being affected must apply to every soldier on
-## the battle"). Foot re-forming to a new depth, and an enemy against a front still forming.
+## the battle"). Foot re-forming to a new depth, and riders charging along a route straight in as a column.
 ## Run: --headless --path . --script res://tests/in_place_rules.gd
 
 const Rules = preload("res://scripts/rules/rules.gd")
@@ -9,7 +9,7 @@ const Rules = preload("res://scripts/rules/rules.gd")
 
 func _initialize() -> void:
 	_run.call_deferred()
-	create_timer(120.0).timeout.connect(quit)
+	create_timer(300.0).timeout.connect(quit)
 
 
 func _check(ok: bool, what: String) -> void:
@@ -44,8 +44,9 @@ func _run() -> void:
 		print("  re-forming %3.0f%% of the way: front %3.0f%% in place, rear %3.0f%%, sides %3.0f%%" % [x[0] * 100.0, x[1] * 100.0, x[2] * 100.0, x[3] * 100.0])
 	_check(shares[0][2] < 0.1, "foot re-forming deeper: the new rear rank is not there yet")
 	_check(shares[3][1] == 1.0 and shares[3][2] == 1.0 and shares[3][3] == 1.0, "re-formed: all in place")
-	# 2. horse forming line with an enemy against its front: strikes on each side only where the
-	# other's men stand
+	# 2. riders charge along a route at an enemy standing at its end: straight in as a column, no
+	# forming line (your words, 12 Dec 2026: "Why can't they just bloody attack an enemy rather than
+	# arranging themselves into ranks? Throw the damn rule away"; your choice: "Straight in as a column")
 	var m = null
 	var foe = null
 	for x in b.units:
@@ -55,36 +56,38 @@ func _run() -> void:
 			foe = x
 	var right := Vector2.from_angle(m.angle + PI / 2.0)
 	var p0: Vector2 = m.pos + right * (m.width() * 0.5 + 20.0)
-	b.command({"kind": "route", "unit": m.id, "path": [p0, p0 + right * 400.0, p0 + right * 400.0 + m.facing() * 600.0]})
+	var end: Vector2 = p0 + right * 400.0 + m.facing() * 250.0
+	foe.state = "idle"
+	foe.angle = m.angle + PI
+	foe.pos = end + m.facing() * (100.0 + foe.depth() * 0.5)
+	foe.w = foe.width()
+	foe.d = foe.depth()
+	b.command({"kind": "route", "unit": m.id, "path": [p0, p0 + right * 400.0, end]})
 	var t0: float = b.time
-	while b.time - t0 < Rules.ORDER_DELAY + 70.0:
+	var went_in := false
+	while b.time - t0 < Rules.ORDER_DELAY + 300.0 and not (m in foe.engaged and m.attack_target == null and not m.col):
 		b._step()
-	b._form_line(m)
-	var meet := func() -> Array:
-		foe.angle = m.angle + PI
-		foe.pos = m.pos + m.facing() * (m.depth() * 0.5 + foe.depth() * 0.5 + 0.5)
-		foe.w = foe.width()
-		foe.d = foe.depth()
-		# the men are bodies: give them a moment to step up to each other (fight only by touch)
-		var t1: float = b.time
-		while b.time - t1 < 3.0:
-			b._step()
-		var on_m := 0.0
-		var on_foe := 0.0
-		for t in m.touches:
-			if t["foe"] == foe:
-				on_m += t["foe_men"]   # (one entry per pair of edges touching: all of them)
-		for t in foe.touches:
-			if t["foe"] == m:
-				on_foe += t["foe_men"]
-		return [on_m, on_foe]
-	var r: Array = meet.call()
-	var share: float = b._in_place(m, "front")
-	print("  just formed: %.0f%% of the riders' front in place; %.1f enemy men strike them, %.1f riders strike back" % [share * 100.0, r[0], r[1]])
-	_check(share < 0.2 and r[0] < 30.0 and r[1] < 30.0, "a front still forming: few strike and few are struck")
-	while b.time < m.form_end + 1.0:
+		if not m.col and b.time - t0 > 5.0 and m.attack_target == foe:
+			went_in = true
+	var files: int = mini(10, m.count())
+	_check(went_in and m.ranks == ceili(float(m.count()) / files), "at the end of the route they go straight at him as a column, %d abreast and %d deep (charging: %s)" % [files, m.ranks, went_in])
+	var t1: float = b.time
+	while b.time - t1 < 20.0:
 		b._step()
-	r = meet.call()
-	print("  formed: %.1f enemy men strike them, %.1f riders strike back" % [r[0], r[1]])
-	_check(r[0] > 100.0 and r[1] > 100.0, "formed: the whole meeting front fights")
+	var on_m := 0.0
+	var on_foe := 0.0
+	for t in m.touches:
+		if t["foe"] == foe:
+			on_m += t["foe_men"]
+	for t in foe.touches:
+		if t["foe"] == m:
+			on_foe += t["foe_men"]
+	var bm: PackedFloat32Array = b.bodies.crowd.bodies(m.id)
+	var out := 0
+	var reach: float = 0.5 * Vector2(m.width(), m.depth()).length() + 10.0
+	for i in range(0, bm.size(), 3):
+		if Vector2(bm[i], bm[i + 1]).distance_to(m.pos) > reach:
+			out += 1
+	print("  in the fight: %.0f enemy men strike the riders, %.0f riders strike back; %d riders outside their block" % [on_m, on_foe, out])
+	_check(m in foe.engaged and on_foe >= 3.0 and on_m >= 3.0 and out == 0, "the head of the column fights him (its front rank is %d riders), the rest close behind it in their ranks" % files)
 	quit()

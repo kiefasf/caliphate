@@ -62,6 +62,8 @@ func _run() -> void:
 	b.command({"kind": "attack", "unit": r.id, "target": e.id, "fast": true})
 	var t0: float = b.time
 	var e0: int = e.men
+	var running := args.size() > 2 and args[2] == "run"   # ("run": the danger bar on, so the block can break and run, 8.5)
+	if running: b.running_rules = true
 	print("riders: 1,000 foot fighting 1,000 head-on; 500 riders sent at the enemy block (%s)" % (args[1] if args.size() > 1 else "its end, 80 m"))
 	var deep := 0.0
 	var inside_most := 0
@@ -87,10 +89,12 @@ func _run() -> void:
 			if q4[0] and q4[1] and q4[2] and q4[3]: inside += 1
 		inside_most = maxi(inside_most, inside)
 		if fmod(t + 0.001, 5.0) < 0.1:
-			print("  %4.0f s  riders among the enemy's men %3d   enemy men touching a rider %3d   deepest horse in a man %.2f m   enemy dead %d   riders %d" % [t, inside, touch_foot.size(), deep, e0 - e.men, r.men])
-		for k in [10.0, 15.0, 20.0, 40.0, 89.9]:
+			print("  %4.0f s  riders among the enemy's men %3d   enemy men touching a rider %3d   deepest horse in a man %.2f m   enemy dead %d   riders %d   enemy %s, bar %.0f%%" % [t, inside, touch_foot.size(), deep, e0 - e.men, r.men, e.state, 100.0 * e.bar])
+		for k in ([10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 75.0, 89.9] if running else [10.0, 15.0, 20.0, 40.0, 89.9]):
 			if t >= k and t < k + 0.1:
 				_shot3(b, [a, e, r], COLS, e.pos + Vector2(e.width() * 0.3, 0.0), out.path_join("flank_%02ds.png" % int(k)))
+				if k >= 15.0 and k <= 40.0:   # (close up on the middle of the enemy's rear, 30 m across)
+					_shot3(b, [a, e, r], COLS, e.pos - e.facing() * (e.depth() * 0.5), out.path_join("flank_%02ds_close.png" % int(k)), 40.0)
 	print("  most riders among the enemy's men at once: %d; deepest a horse sat in a man: %.2f m" % [inside_most, deep])
 	_done(fb)
 	quit(0)
