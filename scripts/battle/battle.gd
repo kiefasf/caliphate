@@ -17,6 +17,8 @@ const DangerBar = preload("res://scripts/ui/danger_bar.gd")
 const Ride = preload("res://scripts/battle/ride.gd")
 const Bodies = preload("res://scripts/battle/bodies.gd")
 const Speech = preload("res://scripts/battle/speech.gd")
+const BattleAudio = preload("res://scripts/battle/battle_audio.gd")
+var audio = null   # the sounds of the battle (battle_audio.gd): they only listen; none in the tests
 
 ## How near or far behind its group you may set a general (5): within shouting distance he
 ## gives orders himself; much beyond 300 m he can no longer see what his men are doing (estimate).
@@ -40,6 +42,7 @@ var ai             # the AI commanding the enemy (side 1)
 var ais: Array = []   # every AI in this battle; each acts inside the battle's own steps
 var victory_rules := true   # tests can turn the army-breaking check off
 var running_rules := true   # tests can stop groups breaking on their bars (to watch a manoeuvre)
+var film := false   # filming the trailer (tests/trailer): no order arrows or routes drawn on the field
 var rng := RandomNumberGenerator.new()
 var units: Array = []
 var couriers: Array = []       # {pos, unit, order, side}
@@ -90,6 +93,13 @@ func start(seed_value: int) -> void:
 	winner = -1
 	paused = true
 	hovered = null
+	if audio != null:
+		audio.queue_free()
+		audio = null
+	if DisplayServer.get_name() != "headless":
+		audio = BattleAudio.new()
+		add_child(audio)
+		audio.setup(self)
 	pairs.clear()
 	bodies = Bodies.new(self)
 	# both armies drawn up on the same centre line, each group straight across from its
@@ -288,6 +298,8 @@ func _apply_order(u, o: Dictionary) -> void:
 	if not u.is_active() or int(o["seq"]) < u.order_seq:
 		return
 	u.order_seq = o["seq"]
+	if audio != null:
+		audio.order_heard(u, o["kind"])
 	if o["kind"] == "cancel":
 		_cancel(u)
 		return
@@ -574,14 +586,33 @@ func _faces(u, edge: String) -> bool:
 ## Pressed (3.4d, 11 Dec 2026): a man pressed half way to stopping is half way to struck from
 ## behind, so the rate moves toward the rear's by how pressed the struck men on that edge are
 ## (u.vuln, from the crowd: each man by the pressure on him). `pressed` false: the plain rate.
-func _kill(u, edge: String, pressed := true) -> float:
-	var k: float = Rules.KILL[edge]
+## `forecast`: the danger bar's rates instead (Rules.BAR_RATE, 13 Dec 2026); `rider`: for a forecast
+## with no enemy group to ask, whether the blows would be a horseman's.
+func _kill(u, edge: String, pressed := true, foe = null, forecast := false, rider := false) -> float:
+	var by_rider: bool = foe.is_cav() if foe != null else rider
+	var tab: Dictionary = Rules.BAR_RATE if forecast else Rules.KILL
+	var k: float = tab[edge]
+	if (foe != null or forecast) and edge in ["side", "rear", "turned"]:
+		# who strikes (13 Dec 2026, your table): a horseman or a foot soldier; and on a side, which
+		# side: the right (the weapon side, no shield) or the left (behind the shield)
+		var who := "rider" if by_rider else "foot"
+		if edge == "side":
+			if foe == null:   # (a forecast with no side known: the mean of the two)
+				k = (Rules.BAR_SIDE_RIGHT[who] + Rules.BAR_SIDE_LEFT[who]) * 0.5
+			else:
+				var right: bool = (foe.pos - u.pos).dot(Vector2.from_angle(u.angle + PI / 2.0)) > 0.0
+				if forecast:
+					k = Rules.BAR_SIDE_RIGHT[who] if right else Rules.BAR_SIDE_LEFT[who]
+				else:
+					k = Rules.KILL_SIDE_RIGHT[who] if right else Rules.KILL_SIDE_LEFT[who]
+		else:
+			k = (Rules.BAR_REAR if forecast else Rules.KILL_REAR)[who] * (0.8 if edge == "turned" else 1.0)
 	if edge == "front" and u.type == "archers":
 		k = Rules.ARCHER_FRONT
 	if pressed:
 		var v: float = u.vuln[{"front": 0, "side": 1}.get(edge, 2)]
 		if v > 0.0:
-			k += (maxf(Rules.KILL["rear"], k) - k) * v
+			k += (maxf(tab["rear"], k) - k) * v
 	if u.refill > 0.0:
 		k *= Rules.ARCHER_EMPTY   # quivers empty: nothing to keep him off with (9.1)
 	return k
@@ -2027,7 +2058,7 @@ func _resolve_combat(dt: float) -> void:
 				dead = Rules.DEAD_OTHER
 			else:
 				var edge := _edge_for(u, t["edge"])
-				k = _kill(u, edge)
+				k = _kill(u, edge, true, foe)
 				dead = Rules.DEAD_FRONT if edge == "front" else Rules.DEAD_OTHER
 			_lose(u, float(t["foe_men"]) * k * dt / 60.0, dead)
 
@@ -2276,9 +2307,9 @@ func expected_loss(u) -> float:
 			continue
 		var k: float
 		if u.state == "routing":
-			k = Rules.KILL_CHASE_RIDER if foe.is_cav() else Rules.KILL_CHASE_FOOT
+			k = Rules.BAR_REAR["rider" if foe.is_cav() else "foot"]   # (struck in the back: the forecast's rate)
 		else:
-			k = _kill(u, _edge_for(u, t["edge"]))
+			k = _kill(u, _edge_for(u, t["edge"]), true, foe, true)
 		var secs: float = run_secs
 		var p = pairs.get(_pair_key(u, foe))
 		if p != null and not u.trapped and not foe.trapped and u.state != "routing":
@@ -2287,7 +2318,7 @@ func expected_loss(u) -> float:
 			# a feigned retreat (6.4): their backs are to him only until they reach the place and
 			# turn about again; after that the same blows land on their front
 			var turned: float = minf(u.pos.distance_to(u.feign_to) / maxf(u.feign_speed, 0.1) + Rules.TURN_TIME, secs)
-			var k_after: float = _kill(u, "turned" if t["edge"] == "rear" and u.both else t["edge"])
+			var k_after: float = _kill(u, "turned" if t["edge"] == "rear" and u.both else t["edge"], true, foe, true)
 			e += float(t["foe_men"]) * (k * turned + k_after * (secs - turned)) / 60.0
 			continue
 		e += float(t["foe_men"]) * k * secs / 60.0
@@ -2309,12 +2340,12 @@ func bar_if_struck(t, kind: String, men: float, ranks: int, edge: String) -> flo
 		var p = pairs.get(_pair_key(t, foe))
 		if p != null and not trapped and not foe.trapped:
 			secs = fight_secs(p["pause"] or p["closing"], p["t"])
-		e += float(x["foe_men"]) * _kill(t, _edge_for(t, x["edge"])) * secs / 60.0
+		e += float(x["foe_men"]) * _kill(t, _edge_for(t, x["edge"]), true, foe, true) * secs / 60.0
 	var m := maxi(int(men), 1)
 	var w: float = Rules.size_of(kind, m, ranks).x
 	var edge_len: float = t.depth() if edge == "side" else t.width()
 	var striking: float = float(Rules.files_of(m, ranks)) * minf(w, edge_len) / maxf(w, 0.01)
-	e += striking * _kill(t, _edge_for(t, edge)) * Rules.BAR_HORIZON / 60.0
+	e += striking * _kill(t, _edge_for(t, edge), true, null, true, Rules.KINDS[kind]["cav"]) * Rules.BAR_HORIZON / 60.0
 	return (n0 - t.men + minf(e, t.men)) / n0
 
 
@@ -3328,7 +3359,7 @@ func _draw_all() -> void:
 	var z := _zoom()
 
 	for u in units:
-		if u.col and u.side == me and u.is_active() and not u.route.is_empty():
+		if u.col and u.side == me and u.is_active() and not u.route.is_empty() and not film:
 			# your column's route still ahead of it (6.5), with an arrow at its end
 			var ahead := PackedVector2Array([u.pos + u.facing() * u.d * 0.5])
 			ahead.append_array(PackedVector2Array(u.route))
@@ -3364,7 +3395,7 @@ func _draw_all() -> void:
 	if _sym_layer == null:
 		_make_symbol_layer.call_deferred()
 	for u in units:
-		if u.side == me and u.has_move and u.is_active():
+		if u.side == me and u.has_move and u.is_active() and not film:
 			_draw_move_arrow(u, z)
 	# (drawn before the banners: a messenger leaving or coming back passes behind his general's
 	# flag, not over it; Playtest notes, 9 Dec)

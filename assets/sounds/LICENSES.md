@@ -35,3 +35,19 @@ not to be passed on as loose sound files on their own.
 ## ../menu/menu_loop.ogv — the main menu's background
 Your own video (hailuo-03 ... candle flame flickers), made into a seamless 4.5 s loop: its last
 2 seconds fade into its start. Its own sound (a faint hiss) was left out.
+
+## rpg/ — "RPG Audio" by Kenney (kenney.nl), 13 Dec 2026
+Licence: CC0 (public domain), License.txt beside them. The battle's footsteps, cloth, belts, leather,
+creaks, knife draws and slices, chops, metal knocks, and the guidebook's extra book sounds. Left out
+as not of this game: doors, coins.
+
+## medieval/ — "Cozy Medieval Forge & Tavern SFX" by Spaceyyy (hiimspaceyyy.itch.io), 13 Dec 2026
+Licence: LICENSE.txt beside them: free in games and videos, no credit needed; the sounds may be
+changed (here: made into .ogg) but not passed on as loose files. So they are kept out of the public
+repository (.gitignore) and travel only inside the built game. Used: blade clashes and draws,
+chainmail, helmets, plate, shields, arrows, bowstrings, banners, the bell, hoof clops, the grindstone,
+the baggage cart and crates, sacks (a body falling). Left out as not of this battle: the forge,
+the tavern, castle gates and keys, catapults, crossbows and trebuchets.
+
+## cuts/ — the weapons/ recordings above, each take cut into its single blows, draws and arrows
+(CC0, as their source): 774 sounds.

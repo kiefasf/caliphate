@@ -310,7 +310,7 @@ func _run_a() -> void:
 		var edges := []
 		for t in e.touches:
 			if t["foe"] == a:
-				want += float(t["foe_men"]) * Rules.KILL[t["edge"]]
+				want += float(t["foe_men"]) * b._kill(e, b._edge_for(e, t["edge"]), true, a)   # (by who strikes and which side: your table, 13 Dec 2026)
 				edges.append("%s %d" % [t["edge"], int(t["foe_men"])])
 		_check(absf(lost - want) < want * 0.05 + 0.01, "he loses %.2f men a minute: each edge at its rate together (%.2f; %s)" % [lost, want, ", ".join(edges)])
 	var in_hollow := true

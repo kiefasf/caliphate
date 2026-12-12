@@ -336,13 +336,37 @@ static func pace_speed(kind: String, pace: String) -> float:
 ## "turned": the rear when the back half has turned to face it (4.4). Taken by surprise and
 ## tripping over one another they die only a little slower than with their backs to him
 ## (decided: "only decrease a little"; a fifth less is an estimate). It buys time, no more.
-const KILL := {"front": 0.01, "side": 0.05, "rear": 0.15, "turned": 0.12}
-const KILL_CHASE_RIDER := 0.3
+## Side and rear (12-13 Dec 2026). Your words: "men who are attacked from behind must die in a few seconds",
+## "Being struck from the side also must be close to that"; then your table, "Complete Left vs. Right
+## Table": seconds for one enemy man in contact to kill one of ours, the middle of each range taken:
+##                 right side (no shield)   left side (shield side)   behind
+##   horseman      1.5-2.5 -> 2             2.5-3.5 -> 3              1-2 -> 1.5
+##   foot soldier  3.5-5 -> 4.25            5-7 -> 6                  3-4 -> 3.5
+## The shield is on the left arm: a blow on the right lands on unshielded men; on the left the packed
+## men can't turn their shields sideways. "turned" (facing both ways) stays a fifth slower than behind.
+## The "side" and "rear" below are the foot soldier's (the side the mean of left and right), for sums
+## that don't know who strikes or from which side; _kill picks the true one.
+const KILL := {"front": 0.01, "side": (60.0 / 4.25 + 60.0 / 6.0) * 0.5, "rear": 60.0 / 3.5, "turned": 60.0 / 3.5 * 0.8}
+const KILL_SIDE_RIGHT := {"rider": 60.0 / 2.0, "foot": 60.0 / 4.25}
+const KILL_SIDE_LEFT := {"rider": 60.0 / 3.0, "foot": 60.0 / 6.0}
+const KILL_REAR := {"rider": 60.0 / 1.5, "foot": 60.0 / 3.5}
+## The danger bar's forecast (13 Dec 2026, your figures, "Danger Bar Projection Rate (Per Enemy Man /
+## Min)"): the rates above are the first seconds of contact; over the bar's 15 minutes the bar
+## counts these instead (each about a sixtieth of the blow's rate: as if the blows went on at full
+## pace for some 15 seconds). Only the bar and the AI's forecasts use them; the blows themselves fall
+## at the rates above. Your reason: "Your previous kill rates ... describe peak burst lethality during
+## the first few seconds of contact - before defenders turn, before dead bodies clog the spacing,
+## and before a horse loses momentum." Front unchanged.
+const BAR_RATE := {"front": 0.01, "side": (0.16 + 0.22) * 0.5, "rear": 0.28, "turned": 0.28 * 0.8}
+const BAR_SIDE_RIGHT := {"rider": 0.50, "foot": 0.22}
+const BAR_SIDE_LEFT := {"rider": 0.35, "foot": 0.16}
+const BAR_REAR := {"rider": 0.65, "foot": 0.28}   # (also men running, struck in the back)
+const KILL_CHASE_RIDER := 60.0 / 1.5   # men running away, struck in the back by a horseman: as behind
 const ARCHER_FRONT := 0.05     # archers touched head-on fall at the side rate: light armour, short blades (9.1, estimate)
 const ARROW_REFILL := 180.0    # quivers empty: this long before fresh arrows come up from the baggage (9.1, estimate)
 const ARCHER_EMPTY := 3.0      # with empty quivers archers fall three times as fast on every edge (9.1, estimate)
 const COVER_QUIET := 10.0      # a group stopped by arrows lowers its shields this long after the last one (9.1, estimate)
-const KILL_CHASE_FOOT := 0.05
+const KILL_CHASE_FOOT := 60.0 / 3.5   # men running away, struck in the back by a foot soldier: as behind
 ## Of the men put out, the share who die (the rest are wounded). Estimates.
 const DEAD_FRONT := 1.0 / 3.0  # a frontal fight, and arrows
 const DEAD_OTHER := 2.0 / 3.0   # side, rear, running

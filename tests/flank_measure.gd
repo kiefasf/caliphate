@@ -56,6 +56,9 @@ func _run() -> void:
 	if args.size() > 1 and args[1] == "behind":
 		r.pos = e.pos + Vector2(e.width() * 0.1, -160.0)
 		r.angle = DOWN + 0.4
+	if args.size() > 1 and args[1] == "right":
+		r.pos = e.pos - Vector2(e.width() / 2.0 + 80.0, 0.0)   # (his other end: facing down, his right is to the west)
+		r.angle = 0.0
 	if args.size() > 1 and args[1] == "rear":
 		r.pos = e.pos - e.facing() * (e.depth() / 2.0 + 100.0)   # (straight behind it, 100 m off its rear, charging the rear)
 		r.angle = e.angle

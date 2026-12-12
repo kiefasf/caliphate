@@ -231,7 +231,10 @@ func _run() -> void:
 	met = _until(b, 120.0, func(): return e in a.engaged)
 	var y0: float = a.pos.y
 	_run_for(b, 20.0)
-	_check(met and a.pos.y < y0 - 5.0, "rear: struck from behind, they carry on with the move (%.1f m in 20 s)" % (y0 - a.pos.y))
+	# (13 Dec 2026: riders on a back now kill in seconds; a charge this big puts the line past its
+	# danger mark and it breaks, as it should: either way it never stops to turn and fight them)
+	var broke: bool = a.state == "routing"   # (its bar then falls again, the riders no longer on it)
+	_check(met and (a.pos.y < y0 - 5.0 or broke), "rear: struck from behind, they carry on with the move, or break (%.1f m in 20 s, %s, bar %d%%)" % [y0 - a.pos.y, a.state, roundi(a.bar * 100.0)])
 	_no_idle(b, "rear")
 	_done(fb)
 

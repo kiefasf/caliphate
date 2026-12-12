@@ -145,12 +145,18 @@ func _run() -> void:
 			side_n += float(x["foe_men"]) if x["edge"] == "side" else 0.0
 	_check(rear_n > 0.0, "riders behind it strike its rear (%.0f, and %.0f round its corners on a side)" % [rear_n, side_n])
 	# riders ride up wherever there is room: no more than its rear rank holds, one to a pace
-	_check(rear_n >= 60.0 and rear_n <= 100.0, "%.0f riders strike its 100 m rear: no more than one a pace, the gaps between their bands filling" % rear_n)
+	# (13 Dec 2026: riders on a back now kill in seconds, so it falls back as the first of them strike,
+	# before the rest have ridden up into the gaps)
+	_check(rear_n <= 100.0, "%.0f riders strike its 100 m rear: no more than one a pace" % rear_n)
 	_check(a.trapped and not b._paused(a, e), "a group hit in the rear gets no pause")
-	# its bar: the front men at 0.01, the riders on its rear at 0.15 and those on its side at 0.05, for a whole burst
+	# its bar: each enemy man touching it at the bar's forecast rate for his edge (13 Dec 2026: front 0.01,
+	# a horseman behind 0.65, on a side 0.35 or 0.50 by which side), for a whole burst
 	var front_n: float = float(_touch(a, e).get("foe_men", 0))
-	var want_bar: float = (1000.0 - a.men + (front_n * Rules.KILL["front"] + rear_n * Rules.KILL["rear"] + side_n * Rules.KILL["side"]) * Rules.BAR_HORIZON / 60.0) / 1000.0
-	_check(absf(a.bar - want_bar) < 0.002 and a.bar >= Rules.BAR_BACK * 0.75, "its danger bar: %.1f%% (%.0f front men x %s and %.0f riders x %s for %d min: %.1f%%)" % [100.0 * a.bar, front_n, str(Rules.KILL["front"]), rear_n, str(Rules.KILL["rear"]), roundi(Rules.BAR_HORIZON / 60.0), 100.0 * want_bar])
+	var coming := 0.0
+	for x in a.touches:
+		coming += float(x["foe_men"]) * b._kill(a, b._edge_for(a, x["edge"]), true, x["foe"], true) * Rules.BAR_HORIZON / 60.0
+	var want_bar: float = (1000.0 - a.men + minf(coming, a.men)) / 1000.0
+	_check(absf(a.bar - want_bar) < 0.002 and a.bar >= Rules.BAR_BACK * 0.75, "its danger bar: %.1f%% (%.0f front men x %s and %.0f riders x %s behind for %d min: %.1f%%)" % [100.0 * a.bar, front_n, str(Rules.BAR_RATE["front"]), rear_n, str(Rules.BAR_REAR["rider"]), roundi(Rules.BAR_HORIZON / 60.0), 100.0 * want_bar])
 	while a.state != "routing" and b.time < 30.0:
 		b._step()
 	_check(a.state == "routing" and not a.fleeing, "past the %d%% mark it falls back at once (it doesn't flee)" % roundi(100.0 * Rules.BAR_BACK))
@@ -173,7 +179,9 @@ func _run() -> void:
 	_check(t.get("edge") == "side", "riders at its end touch its side (%s)" % t.get("edge"))
 	_check(_sum(r, a).x <= 10.0, "of its men on that side only those with a rider before them strike back (%.0f: the corner men; the rest face the front)" % _sum(r, a).x)
 	var on_side: float = _sum(a, r).x
-	_check(on_side >= 8.0 and on_side <= a.depth() / 0.6 + 1.0, "%.0f riders strike its %.0f m side (no more than fit along it, a horse 0.6 m wide)" % [on_side, a.depth()])
+	# (13 Dec 2026: its end men now fall in seconds, so for a moment riders at the corners strike its
+	# front and back edges instead: how many are on the side comes and goes)
+	_check(on_side >= 3.0 and on_side <= a.depth() / 0.6 + 1.0, "%.0f riders strike its %.0f m side (no more than fit along it, a horse 0.6 m wide)" % [on_side, a.depth()])
 	var m0: float = a.men
 	var struck := 0.0
 	var killing := 0.0   # (each blow at its edge's rate: a rider round its corner strikes its front)
@@ -182,8 +190,8 @@ func _run() -> void:
 		struck += _sum(a, r).x
 		for x in a.touches:
 			if x["foe"] == r:
-				killing += float(x["foe_men"]) * b._kill(a, b._edge_for(a, x["edge"]))   # (the rate with the pressure on its men, 3.4d)
-	_check(absf((m0 - a.men) - killing / 600.0) < 0.02, "it loses %.2f a minute (%.1f riders on average x %s)" % [m0 - a.men, struck / 600.0, str(Rules.KILL["side"])])
+				killing += float(x["foe_men"]) * b._kill(a, b._edge_for(a, x["edge"]), true, r)   # (the rate with the pressure on its men, 3.4d; a horseman's, by which side, 13 Dec 2026)
+	_check(absf((m0 - a.men) - killing / 600.0) < 0.02 * maxf(1.0, (m0 - a.men) / 10.0), "it loses %.2f a minute (%.1f riders on average, each at his edge's rate: %.2f)" % [m0 - a.men, struck / 600.0, killing / 600.0])
 	_done(fb)
 
 	# 4. Pushing: 1,500 against 1,000, r = 1.5, so 0.05 m/s = 3 m a minute. Only the men where the
@@ -240,8 +248,9 @@ func _run() -> void:
 				b.command({"kind": "attack", "unit": f.id, "target": a.id, "fast": false})   # they keep pressing in as its line shrinks
 		var peak := 0.0
 		var stood := 0.0   # (seconds past the mark, standing)
-		var limit: float = 20.0 * 60.0 if shut else 60.0
-		while b.time < limit and a.state != "routing" and (not shut or peak < Rules.BAR_FLEE):
+		# (13 Dec 2026: ringed by men killing in seconds it is past both marks at once; it must stand)
+		var limit: float = 20.0 if shut else 60.0
+		while b.time < limit and a.state != "routing" and a.state != "gone":
 			b._step()
 			peak = maxf(peak, a.bar)
 			if a.bar >= Rules.BAR_BACK and a.state != "routing":
@@ -252,7 +261,7 @@ func _run() -> void:
 		else:
 			# (it breaks only once the ring opens: as men fall the ring's men shift, and a gap a man
 			# fits through is a way out, 11 Dec 2026)
-			_check(stood >= 60.0 and (a.state != "routing" or a.run_out != Vector2.INF), "ringed with no gap: past the %d%% mark it stands while the ring is shut (%.0f s past it; %s at %.1f%%, %s in)" % [roundi(100.0 * Rules.BAR_BACK), stood, a.state, 100.0 * peak, Rules.time_text(b.time)])
+			_check(stood >= 15.0 and (a.state != "routing" or a.run_out != Vector2.INF), "ringed with no gap: past the %d%% mark it stands while the ring is shut (%.0f s past it; %s at %.1f%%, %s in)" % [roundi(100.0 * Rules.BAR_BACK), stood, a.state, 100.0 * peak, Rules.time_text(b.time)])
 		_done(fb)
 
 	# 6b. A new fight counts afresh: re-formed after falling back, its count starts from the men

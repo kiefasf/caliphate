@@ -9,3 +9,7 @@
 tests/_dbg*.gd
 build/
 tests/_dbg*.gd.uid
+# a sound pack whose licence forbids passing its files on loose (assets/sounds/LICENSES.md)
+assets/sounds/medieval/
+# videos made for you to watch (not part of the game)
+clips/

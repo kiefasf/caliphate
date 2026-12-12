@@ -24,7 +24,7 @@ const DEFAULTS := {
 		"bubble_font": "Patrick Hand",
 		"bubble_paper": "White",
 	},
-	"sound": {"master": 80, "ui": 80},
+	"sound": {"master": 80, "ui": 80, "battle": 80},
 	"screen": {"full": false},
 }
 

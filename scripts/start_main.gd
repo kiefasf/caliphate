@@ -516,6 +516,7 @@ const SECTIONS := [
 	["Sound and screen", [
 		["master", "Sound", [], "Every sound in the game."],
 		["ui", "Menu sounds", [], "The ticks and knocks of the menus and buttons."],
+		["battle", "Battle sounds", [], "The fighting, the hooves, the arrows and the marching, heard where you look."],
 		["full", "Full screen", ["Off", "On"], "The game fills the whole screen."],
 	]],
 ]
@@ -629,7 +630,7 @@ func _setting_row(spec: Array) -> Control:
 	var changed: Callable
 	var font_for := Callable()
 	match key:
-		"master", "ui":
+		"master", "ui", "battle":
 			for v in range(0, 101, 10):
 				options.append("%d%%" % v)
 			now = clampi(roundi(float(Settings.get_v("sound", key)) / 10.0), 0, 10)
@@ -892,16 +893,17 @@ func _play(key: String) -> void:
 
 
 func _load_settings() -> void:
-	if AudioServer.get_bus_index("UI") == -1:
-		AudioServer.add_bus()
-		var i := AudioServer.bus_count - 1
-		AudioServer.set_bus_name(i, "UI")
-		AudioServer.set_bus_send(i, "Master")
+	for bus in ["UI", "Battle"]:
+		if AudioServer.get_bus_index(bus) == -1:
+			AudioServer.add_bus()
+			var i := AudioServer.bus_count - 1
+			AudioServer.set_bus_name(i, bus)
+			AudioServer.set_bus_send(i, "Master")
 	_apply_settings()
 
 
 func _apply_settings() -> void:
-	for pair in [["Master", "master"], ["UI", "ui"]]:
+	for pair in [["Master", "master"], ["UI", "ui"], ["Battle", "battle"]]:
 		var i := AudioServer.get_bus_index(pair[0])
 		var v: float = float(Settings.get_v("sound", pair[1])) / 100.0
 		AudioServer.set_bus_mute(i, v <= 0.0)

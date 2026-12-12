@@ -25,12 +25,15 @@ const ITALIC = preload("res://assets/fonts/IMFellEnglish-Italic.ttf")
 const SH_LEATHER = preload("res://shaders/book_leather.gdshader")
 const SH_PAGE = preload("res://shaders/book_page.gdshader")
 const SH_PLATE = preload("res://shaders/book_plate.gdshader")
-const SND_OPEN = preload("res://assets/book/sounds/book-open.ogg")
-const SND_CLOSE = preload("res://assets/book/sounds/close-book.ogg")
+## (with the RPG pack's book sounds as more of each, 13 Dec 2026: "Use all the soundpacks")
+const SND_OPEN := [preload("res://assets/book/sounds/book-open.ogg"), preload("res://assets/sounds/rpg/bookOpen.ogg")]
+const SND_CLOSE := [preload("res://assets/book/sounds/close-book.ogg"), preload("res://assets/sounds/rpg/bookClose.ogg"),
+	preload("res://assets/sounds/rpg/bookPlace1.ogg"), preload("res://assets/sounds/rpg/bookPlace2.ogg"), preload("res://assets/sounds/rpg/bookPlace3.ogg")]
 const SND_PAGES := [
 	preload("res://assets/book/sounds/pg1.ogg"), preload("res://assets/book/sounds/pg2.ogg"),
 	preload("res://assets/book/sounds/pg3.ogg"), preload("res://assets/book/sounds/pg4.ogg"),
 	preload("res://assets/book/sounds/pg5.ogg"), preload("res://assets/book/sounds/pg6.ogg"),
+	preload("res://assets/sounds/rpg/bookFlip1.ogg"), preload("res://assets/sounds/rpg/bookFlip2.ogg"), preload("res://assets/sounds/rpg/bookFlip3.ogg"),
 ]
 
 const PAGE := Vector2(600, 830)   # a page, in the book's own units (drawn to fit the screen)
@@ -110,7 +113,7 @@ func _ready() -> void:
 	add_child(_audio)
 	_place()
 	resized.connect(_on_resize)
-	_play(SND_OPEN, -4.0)
+	_play(SND_OPEN[randi() % SND_OPEN.size()], -4.0)
 
 
 func _exit_tree() -> void:
@@ -1150,7 +1153,7 @@ func close_book() -> void:
 		return
 	_state = "closing"
 	_t = 0.0
-	_play(SND_CLOSE, -4.0)
+	_play(SND_CLOSE[randi() % SND_CLOSE.size()], -4.0)
 
 
 func _play(stream: AudioStream, db: float) -> void:
