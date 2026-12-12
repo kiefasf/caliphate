@@ -15,6 +15,7 @@ const EnemyAI = preload("res://scripts/battle/enemy_ai.gd")
 const Parchment = preload("res://scripts/ui/parchment.gd")
 const DangerBar = preload("res://scripts/ui/danger_bar.gd")
 const Ride = preload("res://scripts/battle/ride.gd")
+const FootSplit = preload("res://scripts/battle/foot_split.gd")
 const Bodies = preload("res://scripts/battle/bodies.gd")
 const Speech = preload("res://scripts/battle/speech.gd")
 const BattleAudio = preload("res://scripts/battle/battle_audio.gd")
@@ -300,6 +301,9 @@ func _apply_order(u, o: Dictionary) -> void:
 	u.order_seq = o["seq"]
 	if audio != null:
 		audio.order_heard(u, o["kind"])
+	if o["kind"] == "split" and o.has("parts"):
+		_split_foot(u, o)   # (foot split by hand, 6.6b: nothing else about the group changes: a fight goes on)
+		return
 	if o["kind"] == "cancel":
 		_cancel(u)
 		return
@@ -704,6 +708,8 @@ func _update_generals(dt: float) -> void:
 
 var dbg_adv_us := 0.0
 func _process(delta: float) -> void:
+	if splitting():
+		_split_frame(delta)
 	if not remote and winner == -1 and not paused:
 		var t0 := Time.get_ticks_usec()
 		# what the frames cost apart from the steps, and so what the steps may have this frame
@@ -5018,6 +5024,409 @@ func order_split(u, men: int) -> void:
 		command({"kind": "split", "unit": u.id, "men": men})
 
 
+# ---------------------------------------------------------------- foot split by hand (6.6b)
+
+## The colours of the parts as you choose them (neither side's green or red).
+const SPLIT_COLOURS := [Color("f2c14e"), Color("4fb3ff"), Color("b07cff"), Color("ff8a3d"), Color("f4f1e8"), Color("ff6fb5"), Color("3de0e0"), Color("c9a36b")]
+const SPLIT_HEIGHT := 0.5    # m: the boxes stand just over the men's pieces (infantry 0.38 m, men_view.gd; your words, 13 Dec 2026: "don't you think coloured boxes are too tall?" at 2.2 m)
+const SPLIT_HEIGHT_WALL := 0.9   # (in shield wall the front boards stand 0.78 m)
+const SPLIT_EDGE_PX := 24.0  # dragging this near the screen's edge moves the view that way
+const SPLIT_TINTS := [0.0, 0.18, 0.09, 0.27, 0.045, 0.135, 0.225, 0.315]   # each part a shade of its side's colour
+var split_bar = null         # split_bar.gd, made by battle_main.gd
+var _split_view: Node2D = null
+
+
+## Choosing the parts of foot group u, from the pop-up: `want` groups (0: as many as you like).
+## The cursor drags on a still picture of the group as it stands now; the battle runs on.
+func begin_split(u, want: int) -> void:
+	if u == null or not u.is_active() or not mine(u) or FootSplit.why_not(u) != "":
+		return
+	var s := FootSplit.snap(u)
+	var g: Vector3i = s["g"]
+	order_mode = {"kind": "split_pick", "unit": u, "want": want, "snap": s,
+		"left": [FootSplit.trim([0, g.x, 0, g.y], g.x, g.z)], "parts": [], "hist": [],
+		"cand": [], "q": -1, "drag": false, "cols": null, "from": Vector2i.ZERO, "why": "", "at": Vector2.ZERO}
+	if _split_view == null:
+		_split_view = Node2D.new()
+		_split_view.name = "SplitBoxes"
+		add_child(_split_view)
+		_split_view.draw.connect(_draw_split)
+	move_child(_split_view, get_child_count() - 1)   # (over the men)
+	_split_view.visible = true
+	_split_changed()
+
+
+func splitting() -> bool:
+	return not order_mode.is_empty() and order_mode["kind"] == "split_pick"
+
+
+## The block still to be chosen from under cell c of the picture, or -1.
+func _split_block_at(c: Vector2i) -> int:
+	var g: Vector3i = order_mode["snap"]["g"]
+	if c.x < 0 or c.y < 0 or c.x >= g.x or c.y >= g.y or c.y * g.x + c.x >= g.z:
+		return -1   # (not on the group: dragging on any other group does nothing)
+	var left: Array = order_mode["left"]
+	for i in left.size():
+		var b: Array = left[i]
+		if c.x >= b[0] and c.x < b[1] and c.y >= b[2] and c.y < b[3]:
+			return i
+	return -1
+
+
+func _split_input(event: InputEvent) -> bool:
+	var m: Dictionary = order_mode
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				var c := FootSplit.cell_at(m["snap"], _order_mouse())
+				var q := _split_block_at(c)
+				if q >= 0:
+					m["drag"] = true
+					m["from"] = c
+					m["cols"] = null   # (the way it goes is locked once the cursor has gone one row or column)
+					m["q"] = q
+					_split_update()
+			elif m["drag"]:
+				_split_update()
+				m["drag"] = false
+				m["at"] = mb.position   # (Finalize selection shows beside where you let go)
+			_split_changed()
+			return true
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if mb.pressed:
+				cancel_split()   # (your checklist: "Right-clicking elsewhere, pressing Esc ... immediately clears")
+			return true
+		return false   # (the wheel zooms)
+	if event is InputEventMouseMotion and m["drag"]:
+		_split_update()
+		_split_changed()
+		return true
+	if event is InputEventKey and event.pressed and not event.echo:
+		var k := (event as InputEventKey).keycode
+		if k == KEY_ESCAPE:
+			cancel_split()
+			return true
+		if k == KEY_ENTER or k == KEY_KP_ENTER:
+			finalize_split()
+			return true
+	return false
+
+
+## The band under the drag: whole rows, or whole columns, of the block it began in, by the way
+## the cursor has gone (across the front: columns; front to back: rows).
+func _split_update() -> void:
+	var m: Dictionary = order_mode
+	if not m["drag"]:
+		return
+	var g: Vector3i = m["snap"]["g"]
+	var c := FootSplit.cell_at(m["snap"], _order_mouse())
+	var from: Vector2i = m["from"]
+	# (your checklist: "Once a drag begins horizontally (columns) or vertically (rows), lock that slice to
+	# that single axis until released or undone")
+	if m["cols"] == null and (c - from) != Vector2i.ZERO:
+		m["cols"] = absi(c.x - from.x) > absi(c.y - from.y)
+	var cols: bool = m["cols"] == true
+	var left: Array = m["left"]
+	var b := FootSplit.band(left[m["q"]], cols, from.x if cols else from.y, c.x if cols else c.y)
+	m["cand"] = FootSplit.trim(b, g.x, g.z)
+	m["why"] = FootSplit.check(m["cand"], left, m["q"], m["parts"].size(), m["want"], g.x, g.z)
+
+
+func _split_changed() -> void:
+	if split_bar != null:
+		split_bar.refresh()
+	if _split_view != null:
+		_split_view.queue_redraw()
+
+
+## Each frame while choosing: dragging at the screen's edge moves the view (WASD too, as ever),
+## and the band follows the cursor over the field as the view moves.
+func _split_frame(delta: float) -> void:
+	if not order_mode["unit"].is_active():
+		cancel_split()
+		return
+	if not order_mode["drag"]:
+		return
+	var vp := get_viewport()
+	var mp := vp.get_mouse_position()
+	var vs := vp.get_visible_rect().size
+	var dir := Vector2(-1.0 if mp.x < SPLIT_EDGE_PX else (1.0 if mp.x > vs.x - SPLIT_EDGE_PX else 0.0),
+		-1.0 if mp.y < SPLIT_EDGE_PX else (1.0 if mp.y > vs.y - SPLIT_EDGE_PX else 0.0))
+	var cam := vp.get_camera_2d()
+	if dir != Vector2.ZERO and cam != null and cam.has_method("_clamp"):
+		cam.position += dir.normalized() * float(cam.PAN_SPEED) * delta / cam.zoom.x * cam._turn()
+		cam._clamp()
+	_split_update()
+	_split_changed()
+
+
+## Finalize selection: the band becomes the next part, in its own colour.
+func finalize_split() -> void:
+	if not splitting():
+		return
+	var m: Dictionary = order_mode
+	if m["cand"].is_empty() or m["drag"] or m["why"] != "":
+		return
+	var g: Vector3i = m["snap"]["g"]
+	var left: Array = m["left"]
+	m["hist"].append(left.duplicate(true))
+	m["parts"].append(m["cand"])
+	var rest := FootSplit.cut(left[m["q"]], m["cand"], g.x, g.z)
+	left.remove_at(m["q"])
+	for j in rest.size():
+		left.insert(m["q"] + j, rest[j])
+	m["cand"] = []
+	m["q"] = -1
+	# a number typed: once the parts and what is left make that many, the men left over are the
+	# last group(s) and the groups separate; else they separate when nobody is left to choose
+	if (m["want"] > 0 and m["parts"].size() + left.size() == m["want"]) or left.is_empty():
+		_send_split()
+	else:
+		_split_changed()
+
+
+## Re-select: the band not yet finalized is let go; with none, the last part finalized is undone.
+func reselect_split() -> void:
+	if not splitting():
+		return
+	var m: Dictionary = order_mode
+	if not m["cand"].is_empty():
+		m["cand"] = []
+		m["why"] = ""
+	elif not m["parts"].is_empty():
+		m["parts"].pop_back()
+		m["left"] = m["hist"].pop_back()
+	_split_changed()
+
+
+## No number typed: the parts chosen so far separate, and the men left over form the rest.
+func separate_split() -> void:
+	if splitting() and order_mode["parts"].size() > 0 and order_mode["want"] == 0:
+		_send_split()
+
+
+func cancel_split() -> void:
+	if splitting():
+		order_mode = {}
+	if _split_view != null:
+		_split_view.visible = false
+	_split_changed()
+
+
+## The order (through the general and his messengers, as every order): the parts by their rows
+## and columns, not by where they stood, so they come out of the group wherever it is by then.
+func _send_split() -> void:
+	var m: Dictionary = order_mode
+	var g: Vector3i = m["snap"]["g"]
+	var all: Array = m["parts"].duplicate(true)
+	all.append_array(m["left"].duplicate(true))
+	var u = m["unit"]
+	order_mode = {}
+	cancel_split()
+	command({"kind": "split", "unit": u.id, "parts": all, "grid": [g.x, g.y]})
+
+
+## The boxes: the parts finalized filled in their colours, the band being chosen outlined (red if
+## it can't be a part), the men still to choose from outlined faintly. Each a block standing on
+## the ground as tall as a man, drawn through the tilted camera as the groups are.
+func _draw_split() -> void:
+	if not splitting():
+		return
+	var m: Dictionary = order_mode
+	var v := _split_view
+	var z := _zoom()
+	var t := _tilt()
+	var hgt: float = SPLIT_HEIGHT_WALL if m["unit"].shield else SPLIT_HEIGHT
+	var up := Vector2(0.0, -hgt * (sqrt(maxf(1.0 - t * t, 0.0)) / t if t < 0.999 else 0.0) * _flip())
+	var s: Dictionary = m["snap"]
+	var g: Vector3i = s["g"]
+	for b in m["left"]:
+		_split_box(v, FootSplit.corners(s, b), up, Color(1, 1, 1, 0.6), 0.0, z)
+	var parts: Array = m["parts"]
+	for i in parts.size():
+		var c := FootSplit.corners(s, parts[i])
+		_split_box(v, c, up, SPLIT_COLOURS[i % SPLIT_COLOURS.size()], 0.38, z)
+		_split_label(v, c, up, "%d · %d men" % [i + 1, FootSplit.men_in(parts[i], g.x, g.z)], Color.WHITE, z, t)
+	if not m["cand"].is_empty():
+		var ok: bool = m["why"] == ""
+		var col: Color = SPLIT_COLOURS[parts.size() % SPLIT_COLOURS.size()] if ok else Color(0.92, 0.18, 0.12)
+		var c := FootSplit.corners(s, m["cand"])
+		_split_box(v, c, up, col, 0.14, z)
+		var txt: String = "%d · %d men" % [parts.size() + 1, FootSplit.men_in(m["cand"], g.x, g.z)] if ok else String(m["why"])
+		_split_label(v, c, up, txt, Color.WHITE if ok else Color(1.0, 0.75, 0.7), z, t)
+
+
+func _split_box(v: Node2D, c: PackedVector2Array, up: Vector2, col: Color, fill: float, z: float) -> void:
+	var w := 2.0 / z
+	var line := Color(col, 0.95)
+	var mid: Vector2 = (c[0] + c[2]) * 0.5
+	var fl := _flip()
+	if up.length() * z > 1.0:
+		# the sides that face you, below the top
+		for i in 4:
+			var a: Vector2 = c[i]
+			var b: Vector2 = c[(i + 1) % 4]
+			if (((a + b) * 0.5 - mid).y * fl) <= 0.0:
+				continue
+			if fill > 0.0:
+				v.draw_colored_polygon(PackedVector2Array([a, b, b + up, a + up]), Color(col.darkened(0.3), fill * 0.85))
+			v.draw_line(a, b, line, w)
+			v.draw_line(a, a + up, line, w)
+			v.draw_line(b, b + up, line, w)
+	var top := PackedVector2Array()
+	for p in c:
+		top.append(p + up)
+	if fill > 0.0:
+		v.draw_colored_polygon(top, Color(col, fill))
+	top.append(top[0])
+	v.draw_polyline(top, line, w)
+
+
+func _split_label(v: Node2D, c: PackedVector2Array, up: Vector2, txt: String, col: Color, z: float, t: float) -> void:
+	var at: Vector2 = (c[0] + c[1] + c[2] + c[3]) * 0.25 + up
+	var font: Font = ThemeDB.fallback_font
+	var sz := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
+	# (kept on the screen, a band at its edge too)
+	var ct := get_viewport().get_canvas_transform()
+	var sp: Vector2 = ct * at
+	var vs := get_viewport().get_visible_rect().size
+	sp.x = clampf(sp.x, sz.x * 0.5 + 10.0, vs.x - sz.x * 0.5 - 10.0)
+	at = ct.affine_inverse() * sp
+	v.draw_set_transform(at, _turn(), Vector2(1.0 / z, 1.0 / (z * t)))
+	v.draw_rect(Rect2(Vector2(-sz.x * 0.5 - 6.0, -sz.y * 0.5 - 2.0), sz + Vector2(12.0, 4.0)), Color(0, 0, 0, 0.55))
+	v.draw_string(font, Vector2(-sz.x * 0.5, sz.y * 0.3), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, col)
+	v.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+## The split arrives (6.6b): each part becomes a group of its own, every man where he stands. The
+## biggest part keeps the group's name and general; each other part is a new group with its own
+## general and name, a shade of its side's colour. Nobody moves: they stand till you order them
+## (a fight goes on: the men in it are still in it).
+func _split_foot(u, o: Dictionary) -> void:
+	var why := FootSplit.why_not(u)
+	if why != "":
+		_add_event_for(u.side, "%s can't split now: %s." % [u.name, why])
+		return
+	if bodies == null:
+		bodies = Bodies.new(self)
+	var at: PackedFloat32Array = bodies.men_now(u)
+	var g := FootSplit.grid(u)
+	var gw: Array = o["grid"]
+	var blocks: Array = []
+	var total := 0
+	for b in o["parts"]:
+		var r := FootSplit.trim(FootSplit.remap(Array(b), int(gw[0]), int(gw[1]), g.x, g.y), g.x, g.z)
+		var mn := FootSplit.men_in(r, g.x, g.z)
+		if r[1] <= r[0] or r[3] <= r[2] or mn < FootSplit.MIN_MEN:
+			total = -1
+			break
+		blocks.append(r)
+		total += mn
+	if total != g.z or blocks.size() < 2 or at.size() != g.z * 3:
+		_add_event_for(u.side, "%s have lost too many men since the order: the parts can't be made as chosen." % u.name)
+		return
+	var keep := 0
+	for i in blocks.size():
+		if FootSplit.men_in(blocks[i], g.x, g.z) > FootSplit.men_in(blocks[keep], g.x, g.z):
+			keep = i
+	var k: Dictionary = Rules.KINDS[u.type]
+	var fr := float(k["frontage"])
+	var rd := float(k["rank_depth"])
+	var whole: Vector2 = Rules.size_of(u.type, g.z, u.shape())
+	var rot: float = u.angle + PI / 2.0
+	var label: String = UnitTypes.TYPES[u.type]["label"]
+	var num := 2
+	var tints := {}
+	for x in units:
+		if x.side == u.side and x.type == u.type:
+			num = maxi(num, int(x.name.get_slice(" ", x.name.get_slice_count(" ") - 1)) + 1)
+			if x.is_active():
+				tints[snappedf(x.tint, 0.001)] = true
+	if u.name == label:
+		u.name = "%s 1" % u.name
+	var fighting: bool = u.state == "fighting"
+	# marching: each part marches on to the same place, kept where it stands beside the others (your
+	# checklist: "staying in place (or inheriting the parent's active move order if marching)")
+	var march: bool = u.has_move and not fighting
+	var to: Vector2 = u.move_target - u.pos
+	var made: Array = []
+	var parts: Array = []
+	var own := PackedInt32Array()
+	var own_at: Vector2 = u.pos
+	var own_w := 1
+	for i in blocks.size():
+		var b: Array = blocks[i]
+		var idx := FootSplit.men_of_block(b, g.x, g.z)
+		var wf: int = b[1] - b[0]
+		var sz: Vector2 = Rules.size_of(u.type, idx.size(), -wf)
+		var centre: Vector2 = u.pos + Vector2(-whole.x * 0.5 + b[0] * fr + sz.x * 0.5, -whole.y * 0.5 + b[2] * rd + sz.y * 0.5).rotated(rot)
+		if i == keep:
+			own = idx
+			own_at = centre
+			own_w = wf
+			continue
+		var p := Unit.new()
+		p.setup(units.size(), u.side, u.type, "%s %d" % [label, num], UnitTypes.TYPES, 1.0)
+		num += 1
+		var share := float(idx.size()) / float(g.z)
+		p.lead = u.lead
+		p.wide = wf
+		p.ranks = ceili(float(idx.size()) / wf)
+		p.pos = centre
+		p.move_target = centre
+		p.angle = u.angle
+		p.max_men = u.max_men * share
+		p.men = float(idx.size())
+		p.dead = u.dead * share
+		p.wounded = u.wounded * share
+		p.crushed = u.crushed * share
+		for f in ["engage", "shield", "cover", "arrow_quiet", "halted", "fought_at", "bar", "clear_for", "fight_time",
+				"arrows", "refill", "fire_at", "shoot_target", "spotted", "identified", "gen_pos", "gen_back", "order_seq", "can_rally", "last_order", "speed_now", "pace", "free_time", "ratio"]:
+			p.set(f, u.get(f))
+		p.before = u.before.duplicate()
+		p.seen = u.seen.duplicate()
+		p.known = u.known.duplicate()
+		p.vuln = u.vuln.duplicate()
+		for tn in SPLIT_TINTS:
+			if not tints.has(snappedf(tn, 0.001)):
+				p.tint = tn
+				tints[snappedf(tn, 0.001)] = true
+				break
+		u.max_men -= p.max_men
+		u.men -= p.men
+		u.dead -= p.dead
+		u.wounded -= p.wounded
+		u.crushed -= p.crushed
+		units.append(p)
+		made.append(p)
+		parts.append([p, idx])
+	u.wide = own_w
+	u.ranks = ceili(float(own.size()) / own_w)
+	u.pos = own_at
+	for x in [u] + made:
+		# else they stand where they are till you order them (your words: "They will just stay in that
+		# position until the user decides what to do.")
+		x.has_move = march
+		x.move_target = x.pos + to if march else x.pos
+		x.fast = u.fast
+		x.state = "fighting" if fighting else ("moving" if march else "idle")
+		x.attack_target = null
+		x.chasing = false
+		# each its own danger bar from now: its men now, none lost (your checklist: "resets its own Danger
+		# Bar baseline (men_at_fight_start = slice_men, men_lost = 0) so past losses don't double-count")
+		if x.fight_n0 > 0.0:
+			x.fight_n0 = x.men
+		x.bar = 0.0
+		x.w = x.width()
+		x.d = x.depth()
+	bodies.split_men(u, at, own, parts)
+	var names: Array = [u.name]
+	for p in made:
+		names.append(p.name)
+	_add_event_for(u.side, "%s split into %d groups where they stand: %s." % [u.name, made.size() + 1, ", ".join(names)])
+
+
 ## Join from the pop-up (6.6): u rides to the other part and they become one.
 func order_join(u, other) -> void:
 	if u != null and other != null and u.is_active() and mine(u) and mine(other):
@@ -5053,6 +5462,8 @@ static func order_delay_at(back: float) -> float:
 ## True if the event was used.
 func _order_mode_input(event: InputEvent) -> bool:
 	var u = order_mode["unit"]
+	if order_mode["kind"] == "split_pick":
+		return _split_input(event)
 	if not u.is_active():
 		order_mode = {}
 		return false
@@ -5195,6 +5606,8 @@ func _move_ghost(u) -> Dictionary:
 ## with how far it is and about how long it will take.
 func _draw_order_mode(z: float) -> void:
 	var u = order_mode["unit"]
+	if order_mode["kind"] == "split_pick":
+		return   # (drawn over the men: _draw_split)
 	if not u.is_active():
 		return
 	if order_mode["kind"] == "route":

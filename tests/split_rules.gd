@@ -218,7 +218,14 @@ func _run() -> void:
 	_run_for(b, 20.0)
 	print("4. 600 men fighting 600 head-on for 20 s, split into left and right halves")
 	_check(u.state == "fighting", "fighting: in the fight (%s)" % u.state)
+	u.engage = "hold"   # (set just before the order arrives: the fight moves the slider by itself, 7.3)
+	u.ratio = 1.0
 	gs = _split_and_check(b, u, [[0, 50, 0, 6], [50, u.count() / 6 if u.count() % 6 == 0 else FootSplit.grid(u).x, 0, FootSplit.grid(u).y]], "fighting")
+	for x in gs:
+		_check(x.engage == "hold", "fighting: %s holds, as the group was set (%s)" % [x.name, x.engage])
+	b._step()
+	for x in gs:
+		print("    a step on: %s %s (its men pressing against his: %.2f)" % [x.name, x.engage, x.ratio])
 	_run_for(b, 20.0)
 	for x in gs:
 		_check(x.state == "fighting" and not x.engaged.is_empty(), "fighting: %s fights on (%s, %d foes in contact)" % [x.name, x.state, x.engaged.size()])
@@ -269,6 +276,23 @@ func _run() -> void:
 		sum += ox.x * x.count()
 		print("    %s: %d men, %d files; off its places %.2f m on average" % [x.name, x.count(), FootSplit.grid(x).x, ox.x])
 	_check(sum / 480.0 <= ol.x + 0.05, "men lost: the men no further off their places than before the split (%.2f m on average, before %.2f)" % [sum / 480.0, ol.x])
+	_done(fb)
+
+	# 6b. Too many lost before the order arrives: a part would be under 50 men, so no split at all
+	fb = await _battle()
+	b = fb[1]
+	u = _unit(b, 0, "infantry", 600, 6, AT, UP)
+	b.bodies = BattleScript.Bodies.new(b)
+	_run_for(b, 1.0)
+	u.men -= 300.0
+	u.fallen += 300
+	n0 = b.units.size()
+	b._apply_order(u, {"kind": "split", "unit": u.id, "parts": [[0, 10, 0, 6], [10, 100, 0, 6]], "grid": [100, 6], "seq": 99})
+	_check(b.units.size() == n0 and u.count() == 300, "too many lost: a 60-man part would now be 30: nothing is split (%d groups, %d men)" % [b.units.size(), u.count()])
+	var said: bool = b.events_for[0].any(func(e) -> bool: return String(e).contains("can't be made as chosen"))
+	_check(said, "too many lost: the news says why")
+	u.men = 90.0
+	_check(FootSplit.why_not(u) == "too few men to split", "under 100 men: no split (%s)" % FootSplit.why_not(u))
 	_done(fb)
 
 	# 7. Choosing: what can and can't be a part
@@ -351,6 +375,27 @@ func _run() -> void:
 	for i in range(n0 - 1, b.units.size()):
 		_check(b.units[i].has_move, "cursor: %s marches on" % b.units[i].name)
 	_formations(b, "cursor, marching, 15 s on", 0.25, 1.2)
+	_done(fb)
+
+	# 8b. Esc, and a right-click, drop the choice: nothing sent, no boxes
+	fb = await _battle()
+	b = fb[1]
+	u = _unit(b, 0, "infantry", 600, 6, AT, UP)
+	b.bodies = BattleScript.Bodies.new(b)
+	_run_for(b, 1.0)
+	for how in ["Esc", "right-click"]:
+		b.begin_split(u, 0)
+		var quit_ev: InputEvent
+		if how == "Esc":
+			quit_ev = InputEventKey.new()
+			quit_ev.keycode = KEY_ESCAPE
+			quit_ev.pressed = true
+		else:
+			quit_ev = InputEventMouseButton.new()
+			quit_ev.button_index = MOUSE_BUTTON_RIGHT
+			quit_ev.pressed = true
+		b._split_input(quit_ev)
+		_check(not b.splitting() and not b._split_view.visible and b.order_on_way(u, "split") == null, "%s: the choice is dropped, the boxes gone, nothing sent" % how)
 	_done(fb)
 
 	# 9. No number typed: as many parts as you like, then Separate the groups
