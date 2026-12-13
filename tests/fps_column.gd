@@ -55,6 +55,12 @@ func _run() -> void:
 	b.command({"kind": "route", "unit": riders.id, "path": [riders.pos, foe.pos + back * (foe.depth() * 0.5 - 1.0)]})
 	b.paused = false
 	var start := Time.get_ticks_usec()
+	var prof := {}
+	var vp_rid: RID = current_scene.get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
+	Engine.set_meta("prof", prof)
+	var slow := 0
+	var log_lines: Array = []
 	for s in secs:
 		var still := s % 2 == 1
 		var t0 := Time.get_ticks_usec()
@@ -70,6 +76,17 @@ func _run() -> void:
 				held = true
 			await process_frame
 			var now := Time.get_ticks_usec()
+			if (now - last) / 1000.0 > 6.0 and slow < 400 and s >= 14 and "slow" in OS.get_cmdline_user_args():
+				slow += 1
+				var keys := prof.keys()
+				keys.sort()
+				var line := "  slow frame %.1f ms (game %.1f, %s):" % [(now - last) / 1000.0, b.time, riders.state]
+				line += " render cpu %.1f gpu %.1f;" % [RenderingServer.viewport_get_measured_render_time_cpu(vp_rid) + RenderingServer.get_frame_setup_time_cpu(), RenderingServer.viewport_get_measured_render_time_gpu(vp_rid)]
+				for k in keys:
+					if prof[k] > 200:
+						line += " %s %.1f" % [k, prof[k] / 1000.0]
+				log_lines.append(line)
+			prof.clear()
 			worst = maxf(worst, (now - last) / 1000.0)
 			last = now
 			proc += Performance.get_monitor(Performance.TIME_PROCESS)
@@ -77,4 +94,6 @@ func _run() -> void:
 		b.paused = false
 		var fps := (Engine.get_frames_drawn() - f0) * 1e6 / (Time.get_ticks_usec() - t0)
 		print("real %2d s  game %.1f  fps %4.0f  process %.2f ms  worst frame %.1f ms  riders %s col %s  %s" % [s, b.time, fps, proc / n * 1000.0, worst, riders.state, riders.col, "(held still the second half)" if still else ""])
+	for l in log_lines:
+		print(l)
 	quit()

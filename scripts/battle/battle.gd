@@ -780,9 +780,15 @@ var _bucket := 0.0          # step time the frames can spare (seconds)
 var _spent_us := 0          # step time since the last frame began
 var _owed := 0.0            # game time owed at real time (always run)
 func _run_for(real_seconds: float, spd: float) -> void:
-	_end_step()
+	_end_step(false)
 	_carry += real_seconds * spd
 	_owed += real_seconds
+	if _half_step:
+		# (its men still walking: this frame draws them where they set off and looks again next frame;
+		# the battle runs the same steps, a frame later. 13 Dec 2026, 3.6: waiting stalled the frame)
+		_owed = minf(_owed, Rules.STEP)
+		_carry = minf(_carry, maxf(Rules.STEP, _owed))
+		return
 	var t0 := Time.get_ticks_usec()
 	while _carry >= Rules.STEP - 1e-6 and winner == -1:
 		if _owed < Rules.STEP - 1e-6 and _bucket - (Time.get_ticks_usec() - t0) / 1000000.0 <= 0.0:
@@ -796,8 +802,8 @@ func _run_for(real_seconds: float, spd: float) -> void:
 		if _carry < Rules.STEP - 1e-6 or Time.get_ticks_usec() - t0 + _step_us >= STEP_BUDGET:
 			bodies.begin(Rules.STEP, true)
 			_half_step = true
-			if not RenderingServer.frame_post_draw.is_connected(_end_step):
-				RenderingServer.frame_post_draw.connect(_end_step)
+			if not RenderingServer.frame_post_draw.is_connected(_end_step_drawn):
+				RenderingServer.frame_post_draw.connect(_end_step_drawn)
 			break
 		bodies.step(Rules.STEP)
 		_step_second()
@@ -808,9 +814,12 @@ func _run_for(real_seconds: float, spd: float) -> void:
 	_spent_us += Time.get_ticks_usec() - t0
 
 
-## The second half of a step begun last frame (its men have walked while the frame was drawn).
-func _end_step() -> void:
+## The second half of a step begun last frame (its men have walked while the frame was drawn). With
+## `wait` false (a frame's own calls), only once they have: a frame never waits for them.
+func _end_step(wait := true) -> void:
 	if not _half_step:
+		return
+	if not wait and bodies.crowd.later_done()[0] < 0.5:
 		return
 	_half_step = false
 	var t0 := Time.get_ticks_usec()
@@ -819,9 +828,14 @@ func _end_step() -> void:
 	_spent_us += Time.get_ticks_usec() - t0
 
 
+## (once the frame is drawn: the step ends if its men are done walking, else at a later frame)
+func _end_step_drawn() -> void:
+	_end_step(false)
+
+
 func _exit_tree() -> void:
-	if RenderingServer.frame_post_draw.is_connected(_end_step):
-		RenderingServer.frame_post_draw.disconnect(_end_step)
+	if RenderingServer.frame_post_draw.is_connected(_end_step_drawn):
+		RenderingServer.frame_post_draw.disconnect(_end_step_drawn)
 	_end_step()
 
 
@@ -883,6 +897,28 @@ func _step_second() -> void:
 	_update_running(dt)
 	_update_visibility()
 	_check_victory()
+
+
+
+## Where the men stand as a step's men set off walking (the fallen taken away), kept for drawing: the map's
+## circles and columns and the dust are drawn from this while they walk, never from the bodies then (reading
+## them made the frame wait for the step to end: 13 Dec 2026, 3.6, 4 ms a frame in a fight). Drawing only:
+## it reads, it changes nothing.
+var _shown_men := {}
+func keep_men_shown() -> void:
+	_shown_men.clear()
+	for u in units:
+		if u.state != "gone":
+			_shown_men[u.id] = bodies.crowd.bodies(u.id)
+
+
+func _men_shown(u, take_fallen := true) -> PackedFloat32Array:
+	if bodies == null:
+		return PackedFloat32Array()
+	var m = _shown_men.get(u.id)
+	if m != null and _half_step:
+		return m   # (its men walking: as they set off)
+	return bodies.men_now(u) if take_fallen else bodies.crowd.bodies(u.id)   # (no step under way: as before)
 
 
 ## Which enemy groups each group meets, and how many of each one's men strike which edge of it
@@ -4601,7 +4637,7 @@ func _settle_circles(z: float) -> void:
 		if u.state == "gone" or u.state == "routing" or not u.spotted or not (u.col or _standing_column(u) or _riders_strung_out(u)):
 			continue
 		var n: int = u.count()
-		var men: PackedFloat32Array = bodies.men_now(u)
+		var men: PackedFloat32Array = _men_shown(u)
 		if n == 0 or men.size() != n * 3:
 			continue
 		var s: float = float(_boxes(u, z)["s"]) if u.col else maxf(MAP_PX / minf(z, 1.2), Ride.HEAD_ROWS * float(Rules.KINDS[u.type]["rank_depth"]))
@@ -5184,7 +5220,7 @@ func _riders_strung_out(u) -> bool:
 	var had = _strung.get(u.id)
 	if had != null and had[0] == time:
 		return had[1]
-	var men: PackedFloat32Array = bodies.men_now(u)
+	var men: PackedFloat32Array = _men_shown(u)
 	var n: int = men.size() / 3
 	var out := 0
 	for i in range(0, n, 4):
@@ -5206,7 +5242,7 @@ func _draw_column_symbol(u, shadow: bool, s: float, col: Color, a: float, px: fl
 	var dot := s * 0.5
 	var step := maxf(dot * 0.32, length / count)   # three abreast, a little out of step
 	var n: int = u.count()
-	var men: PackedFloat32Array = bodies.men_now(u) if bodies != null else PackedFloat32Array()
+	var men: PackedFloat32Array = _men_shown(u)
 	if n > 0 and men.size() == n * 3:
 		# one mark for each small group of men standing together, at its middle: it goes where they go (your
 		# words, 13 Dec 2026: "it snaps into this look. these green circles must slowly form a column based
@@ -5274,6 +5310,7 @@ func _mark_spots(u, men: PackedFloat32Array, n: int) -> PackedVector2Array:
 		var p := Vector2(men[i * 3], men[i * 3 + 1])
 		pf[i] = p.dot(f)
 		pr[i] = p.dot(r)
+	var room := 4096.0 if n < 4096 else 1048576.0   # (room below each key for a man's number)
 	var out := PackedVector2Array()
 	var todo: Array = [range(n)]
 	while not todo.is_empty():
@@ -5292,7 +5329,16 @@ func _mark_spots(u, men: PackedFloat32Array, n: int) -> PackedVector2Array:
 			lo_f = minf(lo_f, pf[i]); hi_f = maxf(hi_f, pf[i])
 			lo_r = minf(lo_r, pr[i]); hi_r = maxf(hi_r, pr[i])
 		var key: PackedFloat32Array = pf if hi_f - lo_f >= hi_r - lo_r else pr
-		part.sort_custom(func(a: int, b: int) -> bool: return key[a] < key[b])
+		# (sorted by the engine: each man's key to the millimetre, his number below it; 13 Dec 2026, 3.6: a
+		# comparison made in script for every pair cost 4 ms a step in a fight. Drawing only)
+		var lo: float = lo_f if key == pf else lo_r
+		var ks := PackedFloat64Array()
+		ks.resize(part.size())
+		for k in part.size():
+			ks[k] = floorf((key[part[k]] - lo) * 1000.0) * room + part[k]
+		ks.sort()
+		for k in ks.size():
+			part[k] = int(fmod(ks[k], room))
 		var half: int = clampi(roundi(part.size() * 0.5 / MEN_PER_MARK) * MEN_PER_MARK, MEN_PER_MARK, part.size() - 1)   # (cut at a whole number of marks: every mark MEN_PER_MARK men, but one)
 		todo.append(part.slice(0, half))
 		todo.append(part.slice(half))

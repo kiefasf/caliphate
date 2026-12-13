@@ -2481,6 +2481,15 @@ static void m_step_later(Crowd *c, Args *a, void *r) {
 	later.c = c; later.dt = (float)a->f[0]; later.busy = 1;
 	SetEvent(later.go);
 }
+/* later_done() -> 1 once the step begun by step_later has ended (or none is under way), else 0; it never
+ * waits. A frame that finds the men still walking draws on and looks again next frame (Game Design 3.6). */
+static void m_later_done(Crowd *c, Args *a, void *r) {
+	(void)c; (void)a;
+	float *o = pfa_out(r, 1);
+	if (!later.busy) { o[0] = 1.0f; return; }
+	if (WaitForSingleObject(later.done, 0) == WAIT_OBJECT_0) { later.busy = 0; o[0] = 1.0f; return; }
+	o[0] = 0.0f;
+}
 /* reset(g): put every man of the group straight at his place at the next step */
 static void m_reset(Crowd *c, Args *a, void *r) {
 	int g = (int)a->i[0];
@@ -2921,6 +2930,7 @@ static Meth METHODS[] = {
 	{ "clear", "", 0, m_clear, { 0 } },
 	{ "draw", "iiiifff", 1, m_draw, { "g", "from", "to", "reverse", "side", "fade", "id_r" } },
 	{ "total", "", 1, m_count, { 0 } },
+	{ "later_done", "", 1, m_later_done, { 0 } },
 	{ "prof", "", 1, m_prof, { 0 } },
 	{ "world_line", "iafff", 0, m_world_line, { "g", "slots", "x", "y", "angle" } },
 	{ "column", "iaffff", 1, m_column, { "men", "trail", "frontage", "rank_depth", "t", "seed" } },
@@ -2928,7 +2938,7 @@ static Meth METHODS[] = {
 };
 #define NMETH (int)(sizeof(METHODS) / sizeof(METHODS[0]))
 
-static int may_overlap(Meth *M) { return M->fn == m_draw || M->fn == m_count || M->fn == m_column || M->fn == m_keep_clear; }
+static int may_overlap(Meth *M) { return M->fn == m_draw || M->fn == m_count || M->fn == m_column || M->fn == m_keep_clear || M->fn == m_later_done; }
 static void ptrcall(void *ud, GDExtensionClassInstancePtr inst, const GDExtensionConstTypePtr *args, GDExtensionTypePtr ret) {
 	Meth *M = ud; Args A; memset(&A, 0, sizeof A);
 	if (!may_overlap(M)) later_join((Crowd *)inst);

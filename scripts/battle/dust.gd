@@ -69,7 +69,7 @@ func _draw() -> void:
 		# (your words, 13 Dec 2026: "dust lines are not accurate, It's going across, rather than the
 		# shape they're taking": drawn from the group's outline, a band as wide as its line stood across
 		# empty ground while its riders were still coming up as a stream).
-		var at: PackedFloat32Array = battle.bodies.crowd.bodies(u.id) if battle.bodies != null else PackedFloat32Array()
+		var at: PackedFloat32Array = battle._men_shown(u, false)   # (while a step's men walk, where they set off from: never waiting for them, 3.6)
 		var men: int = at.size() / 3
 		# each man's own pace since the battle last moved on: a man riding raises dust whatever his group
 		# is doing (riders riding up to their places along an enemy's line while the group fights)

@@ -211,6 +211,7 @@ func begin(dt: float, later: bool) -> void:
 			an.append(ok[j].id if j < ok.size() else -1)
 	crowd.anchors(an)
 	if later:
+		battle.keep_men_shown()   # (where they stand as they set off: what the frame draws meanwhile, 3.6)
 		crowd.step_later(dt)
 	else:
 		crowd.step(dt)

@@ -46,6 +46,7 @@ func setup(battle) -> void:
 		var lim := AudioEffectHardLimiter.new()   # many sounds at once never crackle past full loudness
 		lim.ceiling_db = -1.0
 		AudioServer.add_bus_effect(bi, lim)
+	_ask_all()
 	for i in POOL:
 		var p := AudioStreamPlayer2D.new()
 		p.bus = "Battle"
@@ -72,8 +73,22 @@ func setup(battle) -> void:
 
 func _stream(path: String) -> AudioStream:
 	if not _streams.has(path):
-		_streams[path] = load(path)
+		# (asked for in the background when the battle opened: waits only if not loaded yet)
+		_streams[path] = ResourceLoader.load_threaded_get(path) if _asked.has(path) else load(path)
 	return _streams[path]
+
+
+## Every battle sound asked for at once when the battle opens, loaded in the background: loaded on first
+## use, each took 10 ms of the frame it was heard in, many times in a fight (13 Dec 2026, 3.6).
+var _asked := {}
+func _ask_all() -> void:
+	for kind in Lists.SOUNDS:
+		for e in Lists.SOUNDS[kind]:
+			var path: String = e[0]
+			if _asked.has(path) or _streams.has(path) or not ResourceLoader.exists(path):
+				continue
+			if ResourceLoader.load_threaded_request(path) == OK:
+				_asked[path] = true
 
 
 ## How close the camera is: 0 far out over the whole field, 1 down among the men.
