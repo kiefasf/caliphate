@@ -317,6 +317,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 ## Dragged by its frame: anywhere on it but its buttons, tabs and boxes (your words, 13 Dec 2026:
 ## "should be able to drag this tab."). It stays where you let go, on the screen, until it closes.
 func _drag(event: InputEvent) -> void:
+	# the wheel over it is its own: it scrolls the orders, and past their end or top it does nothing
+	# (found 13 Dec 2026: "when reaching the end of the scroll, the tab closes as map zooms out": the
+	# turn the list did not need went on to the map, zoomed it and counted as a click elsewhere)
+	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN, MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT]:
+		accept_event()
+		return
 	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
 		_grabbing = event.pressed
 		_grab = (event as InputEventMouseButton).position
