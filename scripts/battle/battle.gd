@@ -606,10 +606,12 @@ func _faces(u, edge: String) -> bool:
 ## (u.vuln, from the crowd: each man by the pressure on him). `pressed` false: the plain rate.
 ## `forecast`: the danger bar's rates instead (Rules.BAR_RATE, 13 Dec 2026); `rider`: for a forecast
 ## with no enemy group to ask, whether the blows would be a horseman's.
-func _kill(u, edge: String, pressed := true, foe = null, forecast := false, rider := false) -> float:
+func _kill(u, edge: String, pressed := true, foe = null, forecast := false, rider := false, front_ff := 1.0) -> float:
 	var by_rider: bool = foe.is_cav() if foe != null else rider
 	var tab: Dictionary = Rules.BAR_RATE if forecast else Rules.KILL
 	var k: float = tab[edge]
+	if edge == "front":
+		k *= front_ff   # (front to front: the rows and the stances, front_factor)
 	if (foe != null or forecast) and edge in ["side", "rear", "turned"]:
 		# who strikes (13 Dec 2026, your table): a horseman or a foot soldier; and on a side, which
 		# side: the right (the weapon side, no shield) or the left (behind the shield)
@@ -633,6 +635,37 @@ func _kill(u, edge: String, pressed := true, foe = null, forecast := false, ride
 		if v > 0.0:
 			k += (maxf(tab["rear"], k) - k) * v
 	return k
+
+
+## Row depth (13 Dec 2026, the next update, Part 1): a group's rows as a decimal, its men over its files, so
+## it drains smoothly as men fall.
+func eff_rows(u) -> float:
+	return u.men / float(maxi(Rules.files_of(u.count(), u.shape()), 1))
+
+
+## The stances (Part 2): what HOLD and PUSH do to the front blows a group gives (out) and takes (in).
+func stance_out(u) -> float:
+	if u.stance == "hold":
+		return Rules.HOLD_OUT
+	if u.stance == "push":
+		return 1.0 + Rules.PUSH_OUT * u.force
+	return 1.0
+
+
+func stance_in(u) -> float:
+	if u.stance == "hold":
+		return Rules.HOLD_IN
+	if u.stance == "push":
+		return 1.0 + Rules.PUSH_IN * u.force
+	return 1.0
+
+
+## The front kill rate's multiplier on u for blows from foe in touch t (Part 1): only front to front, the
+## striker's rows over u's, times the striker's stance out and u's stance in; any other touch 1.
+func front_factor(u, foe, t: Dictionary) -> float:
+	if t["edge"] != "front" or t["foe_edge"] != "front" or _edge_for(u, "front") != "front":
+		return 1.0
+	return eff_rows(foe) / maxf(eff_rows(u), 0.01) * stance_out(foe) * stance_in(u)
 
 
 func _edge_for(u, edge: String) -> String:
@@ -2066,7 +2099,7 @@ func _resolve_combat(dt: float) -> void:
 				dead = Rules.DEAD_OTHER
 			else:
 				var edge := _edge_for(u, t["edge"])
-				k = _kill(u, edge, true, foe)
+				k = _kill(u, edge, true, foe, false, false, front_factor(u, foe, t))
 				dead = Rules.DEAD_FRONT if edge == "front" else Rules.DEAD_OTHER
 			_lose(u, float(t["foe_men"]) * k * dt / 60.0, dead)
 
@@ -2539,13 +2572,13 @@ func expected_loss(u) -> float:
 		if u.state == "routing":
 			k = Rules.BAR_REAR["rider" if foe.is_cav() else "foot"]   # (struck in the back: the forecast's rate)
 		else:
-			k = _kill(u, _edge_for(u, t["edge"]), true, foe, true)
+			k = _kill(u, _edge_for(u, t["edge"]), true, foe, true, false, front_factor(u, foe, t))
 		var secs: float = run_secs
 		if u.feign and u.turn > 0.5 and u.state != "routing":
 			# a feigned retreat (6.4): their backs are to him only until they reach the place and
 			# turn about again; after that the same blows land on their front
 			var turned: float = minf(u.pos.distance_to(u.feign_to) / maxf(u.feign_speed, 0.1) + Rules.TURN_TIME, secs)
-			var k_after: float = _kill(u, "turned" if t["edge"] == "rear" and u.both else t["edge"], true, foe, true)
+			var k_after: float = _kill(u, "turned" if t["edge"] == "rear" and u.both else t["edge"], true, foe, true, false, eff_rows(foe) / maxf(eff_rows(u), 0.01) * stance_out(foe) * stance_in(u) if t["foe_edge"] == "front" else 1.0)
 			e += float(t["foe_men"]) * (k * turned + k_after * (secs - turned)) / 60.0
 			continue
 		e += float(t["foe_men"]) * k * secs / 60.0
@@ -2564,12 +2597,13 @@ func bar_if_struck(t, kind: String, men: float, ranks: int, edge: String) -> flo
 		if foe.state == "routing" or not _faces(foe, x["foe_edge"]):
 			continue
 		var secs: float = Rules.BAR_HORIZON
-		e += float(x["foe_men"]) * _kill(t, _edge_for(t, x["edge"]), true, foe, true) * secs / 60.0
+		e += float(x["foe_men"]) * _kill(t, _edge_for(t, x["edge"]), true, foe, true, false, front_factor(t, foe, x)) * secs / 60.0
 	var m := maxi(int(men), 1)
 	var w: float = Rules.size_of(kind, m, ranks).x
 	var edge_len: float = t.depth() if edge == "side" else t.width()
 	var striking: float = float(Rules.files_of(m, ranks)) * minf(w, edge_len) / maxf(w, 0.01)
-	e += striking * _kill(t, _edge_for(t, edge), true, null, true, Rules.KINDS[kind]["cav"]) * Rules.BAR_HORIZON / 60.0
+	var ff: float = m / float(maxi(Rules.files_of(m, ranks), 1)) / maxf(eff_rows(t), 0.01) * stance_in(t)   # (struck front to front: his rows over its, it in its stance; he neutral)
+	e += striking * _kill(t, _edge_for(t, edge), true, null, true, Rules.KINDS[kind]["cav"], ff) * Rules.BAR_HORIZON / 60.0
 	return (n0 - t.men + minf(e, t.men)) / n0
 
 

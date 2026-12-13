@@ -402,6 +402,12 @@ const BACKWARDS := 0.78   # infantry walking backwards: 0.6 of the 1.3 walk
 const PUSH_K := 0.1
 const PUSH_MAX := BACKWARDS
 const GIVE_GROUND := 0.1
+## The stances (the next update, Part 2, 13 Dec 2026): front blows given (out) and taken (in). PUSH by its
+## Force f (0 to 1): out 1 + 0.25 f, in 1 + 0.15 f.
+const HOLD_OUT := 0.5
+const HOLD_IN := 0.5
+const PUSH_OUT := 0.25
+const PUSH_IN := 0.15
 ## The danger bar (8.5, decided 6 Dec 2026). For each group, in its present fight:
 ##   bar = (men put out so far in this fight + men it will lose over the next fighting burst at
 ##          the strikes on it now) / men it had when this fight began
