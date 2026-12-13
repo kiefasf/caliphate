@@ -2306,6 +2306,58 @@ static void step(Crowd *c, float dt) {
 
 /* ------------------------------------------------------------------ the methods */
 typedef struct { double f[12]; int64_t i[12]; const float *a; int64_t an; } Args;
+/* keep_clear(points [x, y per rider, float], files): the riders of a banded line nudged apart till no two
+ * horses stand closer than BAND_CLEAR (rules.gd _keep_clear, the same steps in the same order). Worked
+ * out exactly as GDScript does it (its Vector2 in float, its numbers in double), so the places are the
+ * same to the last bit: a speed-up only (Game Design 3.6). Precise maths here, whatever the rest is built with. */
+#pragma float_control(precise, on, push)
+#pragma fp_contract(off)
+static void m_keep_clear(Crowd *c, Args *a, void *r) {
+	(void)c;
+	int64_t n = a->an / 2;
+	int64_t files = a->i[1];
+	float *o = pfa_out(r, n * 2);
+	if (!o) return;
+	for (int64_t k = 0; k < n * 2; k++) o[k] = a->a[k];
+	if (files <= 0) return;
+	const double need = 2.0 * 0.3 + 0.06;   /* 2 RIDER_RAD + BAND_CLEAR */
+	const double len2 = 2.0 * 0.7;          /* 2 RIDER_HALF */
+	for (int pass = 0; pass < 8; pass++) {
+		int moved = 0;
+		for (int64_t i = 0; i < n; i++) {
+			int64_t f = i % files;
+			int64_t js[4] = { i + 1, i + files - 1, i + files, i + files + 1 };
+			for (int q = 0; q < 4; q++) {
+				int64_t j = js[q];
+				if (j >= n || (j == i + 1 && f == files - 1) || (j == i + files - 1 && f == 0) || (j == i + files + 1 && f == files - 1)) continue;
+				float dx = o[j * 2] - o[i * 2];
+				float dy = o[j * 2 + 1] - o[i * 2 + 1];
+				double ay = fabs((double)dy) - len2;
+				double gy = ay < 0.0 ? 0.0 : ay;
+				double sg = (double)dy > 0.0 ? 1.0 : ((double)dy < 0.0 ? -1.0 : 0.0);
+				float vx = dx;
+				float vy = (float)(sg * gy);
+				float sq = vx * vx;
+				sq = sq + vy * vy;
+				float lf = sqrtf(sq);
+				double l = (double)lf;
+				if (l >= need) continue;
+				float ux, uy;
+				if (l > 1e-4) { ux = vx / lf; uy = vy / lf; }
+				else { ux = (i % 2 == 0) ? 1.0f : -1.0f; uy = 0.0f; }
+				float s = (float)(need - l);
+				float px = ux * s; px = px * 0.5f;
+				float py = uy * s; py = py * 0.5f;
+				o[i * 2] = o[i * 2] - px; o[i * 2 + 1] = o[i * 2 + 1] - py;
+				o[j * 2] = o[j * 2] + px; o[j * 2 + 1] = o[j * 2 + 1] + py;
+				moved = 1;
+			}
+		}
+		if (!moved) break;
+	}
+}
+#pragma float_control(pop)
+
 typedef void (*Impl)(Crowd *, Args *, void *ret);
 typedef struct { const char *name, *sig; int ret; Impl fn; const char *argn[12]; } Meth;
 
@@ -2872,10 +2924,11 @@ static Meth METHODS[] = {
 	{ "prof", "", 1, m_prof, { 0 } },
 	{ "world_line", "iafff", 0, m_world_line, { "g", "slots", "x", "y", "angle" } },
 	{ "column", "iaffff", 1, m_column, { "men", "trail", "frontage", "rank_depth", "t", "seed" } },
+	{ "keep_clear", "ai", 1, m_keep_clear, { "points", "files" } },
 };
 #define NMETH (int)(sizeof(METHODS) / sizeof(METHODS[0]))
 
-static int may_overlap(Meth *M) { return M->fn == m_draw || M->fn == m_count || M->fn == m_column; }
+static int may_overlap(Meth *M) { return M->fn == m_draw || M->fn == m_count || M->fn == m_column || M->fn == m_keep_clear; }
 static void ptrcall(void *ud, GDExtensionClassInstancePtr inst, const GDExtensionConstTypePtr *args, GDExtensionTypePtr ret) {
 	Meth *M = ud; Args A; memset(&A, 0, sizeof A);
 	if (!may_overlap(M)) later_join((Crowd *)inst);

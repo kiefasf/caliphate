@@ -3052,15 +3052,42 @@ func _regrid_men(u, keep_strikers := true) -> void:
 	var s := Vector2(-f.y, f.x)
 	var files: int = Rules.files_of(n, u.shape())
 	var men: Array = range(n)
-	men.sort_custom(func(a: int, b: int) -> bool: return Vector2(at[a * 3], at[a * 3 + 1]).dot(f) > Vector2(at[b * 3], at[b * 3 + 1]).dot(f))
+	var kf := PackedFloat64Array()
+	var ks := PackedFloat64Array()
+	kf.resize(n)
+	ks.resize(n)
+	for i in n:
+		kf[i] = Vector2(at[i * 3], at[i * 3 + 1]).dot(f)
+		ks[i] = Vector2(at[i * 3], at[i * 3 + 1]).dot(s)
+	var quick = _order_by(kf, men, true)
+	if quick != null:
+		men = quick
+	else:
+		men.sort_custom(func(a: int, b: int) -> bool: return Vector2(at[a * 3], at[a * 3 + 1]).dot(f) > Vector2(at[b * 3], at[b * 3 + 1]).dot(f))
 	var order := PackedFloat32Array()
 	order.resize(n)
 	var r := 0
 	while r * files < n:
 		var band: Array = men.slice(r * files, mini((r + 1) * files, n))
 		var sl: Array = range(r * files, mini((r + 1) * files, n))
-		band.sort_custom(func(a: int, b: int) -> bool: return Vector2(at[a * 3], at[a * 3 + 1]).dot(s) < Vector2(at[b * 3], at[b * 3 + 1]).dot(s))
-		sl.sort_custom(func(i: int, j: int) -> bool: return Vector2(slots[i].x, slots[i].y).dot(s) < Vector2(slots[j].x, slots[j].y).dot(s))
+		var kb := PackedFloat64Array()
+		kb.resize(band.size())
+		for k in band.size():
+			kb[k] = ks[band[k]]
+		quick = _order_by(kb, band, false)
+		if quick != null:
+			band = quick
+		else:
+			band.sort_custom(func(a: int, b: int) -> bool: return Vector2(at[a * 3], at[a * 3 + 1]).dot(s) < Vector2(at[b * 3], at[b * 3 + 1]).dot(s))
+		var kl := PackedFloat64Array()
+		kl.resize(sl.size())
+		for k in sl.size():
+			kl[k] = Vector2(slots[sl[k]].x, slots[sl[k]].y).dot(s)
+		quick = _order_by(kl, sl, false)
+		if quick != null:
+			sl = quick
+		else:
+			sl.sort_custom(func(i: int, j: int) -> bool: return Vector2(slots[i].x, slots[i].y).dot(s) < Vector2(slots[j].x, slots[j].y).dot(s))
 		if r == 0 and keep_strikers and _keep_strikers(at, band, sl, slots, f, s, order):
 			r += 1
 			continue
@@ -3069,6 +3096,30 @@ func _regrid_men(u, keep_strikers := true) -> void:
 		r += 1
 	bodies.crowd.permute(u.id, order)
 	bodies.keep_place(u)
+
+
+
+## `idx` in the order of `keys` (one key each, in the same order), largest first if `down`: worked
+## out by the engine's own sort when no two keys are equal, for then there is one such order only
+## and sort_custom gives it too (a speed-up that leaves the battle the same, 3.6). Null when two are
+## equal: sort as before.
+static func _order_by(keys: PackedFloat64Array, idx: Array, down: bool):
+	var at := {}
+	for k in keys.size():
+		var key: float = keys[k] + 0.0   # (-0 and 0 are one key)
+		if at.has(key):
+			return null
+		at[key] = idx[k]
+	var s := keys.duplicate()
+	for k in s.size():
+		s[k] = s[k] + 0.0
+	s.sort()
+	var out: Array = []
+	out.resize(s.size())
+	var m := s.size()
+	for k in m:
+		out[m - 1 - k if down else k] = at[s[k]]
+	return out
 
 
 ## The front rank as the line widens: the riders at the enemy now (within 2 m of the foremost) keep

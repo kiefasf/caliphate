@@ -269,8 +269,19 @@ static func _slots_of(kind: String, men: int, ranks: int) -> PackedVector2Array:
 			p += Vector2((_band_hash(i, 4.0) - 0.5) * 2.0 * BAND_LOOSE.x, (_band_hash(i, 5.0) - 0.5) * 2.0 * BAND_LOOSE.y)
 		out[i] = p
 	if banded_now:
-		_keep_clear(out, files)
+		if native_clear and ClassDB.class_exists("Crowd"):
+			if _calc == null:
+				_calc = ClassDB.instantiate("Crowd")
+			out = (_calc.keep_clear(out.to_byte_array().to_float32_array(), files) as PackedFloat32Array).to_byte_array().to_vector2_array()
+		else:
+			_keep_clear(out, files)
 	return out
+
+
+## The nudging worked out by the body module (the same steps, to the last bit: tests/keep_clear_same.gd
+## checks it; 13 Dec 2026, 3.6: 14 ms each time 1,000 riders took a new shape, the frame stalled).
+static var native_clear := true
+static var _calc = null
 
 
 ## Riders off their places (BAND_LOOSE) must not stand inside each other: no touching for no
