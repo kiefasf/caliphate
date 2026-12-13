@@ -55,7 +55,10 @@ func setup(battle) -> void:
 	# the long recordings, looped under everything: the din of the fighting, the hooves
 	for name in ["fight1", "fight2", "fight3", "gallop1", "gallop2", "gallop3", "gallop4"]:
 		var e: Array = Lists.SOUNDS[name][0]
-		var s: AudioStream = _stream(e[0]).duplicate()
+		var got: AudioStream = _stream(e[0])
+		if got == null:
+			continue   # (a sound missing from the game: the battle goes on without it)
+		var s: AudioStream = got.duplicate()
 		if "loop" in s:
 			s.loop = true
 		var p := AudioStreamPlayer2D.new()
@@ -366,6 +369,8 @@ func _volley(u, target, to: Vector2) -> void:
 
 
 func _bed(name: String, at: Vector2, want: float, delta: float) -> void:
+	if not _beds.has(name):
+		return   # (its sound is missing from the game)
 	var bd: Dictionary = _beds[name]
 	bd["vol"] = move_toward(float(bd["vol"]), want, delta * 0.8)
 	var p: AudioStreamPlayer2D = bd["p"]
