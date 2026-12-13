@@ -17,6 +17,7 @@ const DangerBar = preload("res://scripts/ui/danger_bar.gd")
 const ArrowsBar = preload("res://scripts/ui/arrows_bar.gd")
 const Ride = preload("res://scripts/battle/ride.gd")
 const FootSplit = preload("res://scripts/battle/foot_split.gd")
+const FootJoin = preload("res://scripts/battle/foot_join.gd")
 const Bodies = preload("res://scripts/battle/bodies.gd")
 const Speech = preload("res://scripts/battle/speech.gd")
 const BattleAudio = preload("res://scripts/battle/battle_audio.gd")
@@ -360,6 +361,8 @@ func _apply_order(u, o: Dictionary) -> void:
 		u.last_order = o["kind"]
 		u.before = {"ranks": u.ranks, "shield": u.shield, "both": u.both, "engage": u.engage}
 	match o["kind"]:
+		"join_foot":
+			_join_foot(u, o)   # (foot join, 6.6c)
 		"arrange":
 			_arrange(u, int(o["ranks"]))
 		"shield":
@@ -716,6 +719,8 @@ var dbg_adv_us := 0.0
 func _process(delta: float) -> void:
 	if splitting():
 		_split_frame(delta)
+	if joining() and _join_view != null:
+		_join_view.queue_redraw()   # (the groups move on while you choose)
 	if not remote and winner == -1 and not paused:
 		var t0 := Time.get_ticks_usec()
 		# what the frames cost apart from the steps, and so what the steps may have this frame
@@ -865,6 +870,7 @@ func _step_second() -> void:
 	var dt := Rules.STEP
 	_resolve_combat(dt)
 	_ranged(dt)
+	_check_joins()   # (a join on its way that can no longer be carried out is called off, 6.6c)
 	_update_bars(dt)
 	_update_running(dt)
 	_update_visibility()
@@ -5510,6 +5516,13 @@ func _split_foot(u, o: Dictionary) -> void:
 	var made: Array = []
 	var parts: Array = []
 	var own := PackedInt32Array()
+	# each part's share of the whole group's strength, dead and wounded, from the whole group as it was
+	# (found 13 Dec 2026: worked out from what the earlier parts had left, a third or fourth part was
+	# shown on the map as having lost men it never lost)
+	var whole_max: float = u.max_men
+	var whole_dead: float = u.dead
+	var whole_wounded: float = u.wounded
+	var whole_crushed: float = u.crushed
 	var own_at: Vector2 = u.pos
 	var own_w := 1
 	for i in blocks.size():
@@ -5533,11 +5546,11 @@ func _split_foot(u, o: Dictionary) -> void:
 		p.pos = centre
 		p.move_target = centre
 		p.angle = u.angle
-		p.max_men = u.max_men * share
+		p.max_men = whole_max * share
 		p.men = float(idx.size())
-		p.dead = u.dead * share
-		p.wounded = u.wounded * share
-		p.crushed = u.crushed * share
+		p.dead = whole_dead * share
+		p.wounded = whole_wounded * share
+		p.crushed = whole_crushed * share
 		for f in ["engage", "shield", "cover", "arrow_quiet", "halted", "fought_at", "bar", "clear_for", "fight_time",
 				"ammo", "ammo_lock", "spotted", "identified", "gen_pos", "gen_back", "order_seq", "can_rally", "last_order", "speed_now", "pace", "free_time", "ratio"]:
 			p.set(f, u.get(f))
@@ -5585,6 +5598,283 @@ func _split_foot(u, o: Dictionary) -> void:
 	_add_event_for(u.side, "%s split into %d groups where they stand: %s." % [u.name, made.size() + 1, ", ".join(names)])
 
 
+# ---------------------------------------------------------------- foot join (6.6c)
+
+var join_bar = null          # join_bar.gd, made by battle_main.gd
+var _join_view: Node2D = null
+
+
+## Joining from the pop-up: the groups that can join u are lit on the field; click them.
+func begin_join(u) -> void:
+	if u == null or not mine(u) or FootJoin.why_not(self, u) != "":
+		return
+	order_mode = {"kind": "join_pick", "unit": u, "chosen": [], "final": false, "at": Vector2.ZERO}
+	if _join_view == null:
+		_join_view = Node2D.new()
+		_join_view.name = "JoinBoxes"
+		add_child(_join_view)
+		_join_view.draw.connect(_draw_join)
+	move_child(_join_view, get_child_count() - 1)   # (over the men)
+	_join_view.visible = true
+	_join_changed()
+
+
+func joining() -> bool:
+	return not order_mode.is_empty() and order_mode["kind"] == "join_pick"
+
+
+## A click on a lit box adds that group; on a chosen one, takes it (and any chained only through
+## it) out again. A right click or Esc ends the picking.
+func _join_input(event: InputEvent) -> bool:
+	var m: Dictionary = order_mode
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				var p := _order_mouse()
+				var hit = null
+				for x in m["chosen"] + FootJoin.choosable(self, m["unit"], m["chosen"]):
+					if Geometry2D.is_point_in_polygon(p, FootJoin.corners(x)):
+						hit = x
+						break
+				if hit != null:
+					if m["chosen"].has(hit):
+						m["chosen"].erase(hit)
+						# (a group chosen only because it touched this one can't stay chosen on its own)
+						while not FootJoin.still_chained(m["unit"], m["chosen"]):
+							m["chosen"].pop_back()
+					else:
+						m["chosen"].append(hit)
+					m["final"] = false
+					m["at"] = mb.position
+					_join_changed()
+			return true
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if mb.pressed:
+				cancel_join()
+			return true
+		return false   # (the wheel zooms)
+	if event is InputEventKey and event.pressed and not event.echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			cancel_join()
+			return true
+	return false
+
+
+## "Finalize selection": the groups chosen are fixed; then "Join groups" sends the order.
+func finalize_join() -> void:
+	if joining() and not order_mode["chosen"].is_empty():
+		order_mode["final"] = true
+		_join_changed()
+
+
+## "Cancel selection": nothing chosen; the lit boxes stay to choose again.
+func clear_join() -> void:
+	if joining():
+		order_mode["chosen"] = []
+		order_mode["final"] = false
+		_join_changed()
+
+
+func cancel_join() -> void:
+	if joining():
+		order_mode = {}
+	if _join_view != null:
+		_join_view.visible = false
+	_join_changed()
+
+
+## "Join groups": through the general and his messengers, as every order.
+func send_join() -> void:
+	if not joining() or not order_mode["final"]:
+		return
+	var u = order_mode["unit"]
+	var ids: Array = []
+	for x in order_mode["chosen"]:
+		ids.append(x.id)
+	cancel_join()
+	command({"kind": "join_foot", "unit": u.id, "with": ids})
+
+
+func _join_changed() -> void:
+	if join_bar != null:
+		join_bar.refresh()
+	if _join_view != null:
+		_join_view.queue_redraw()
+
+
+## The boxes: the group you opened Join on, the groups chosen (filled), and the groups that can be
+## chosen now (outlined): standing on the ground over the men, as the split's boxes do.
+func _draw_join() -> void:
+	if not joining():
+		return
+	var m: Dictionary = order_mode
+	var u = m["unit"]
+	if not u.is_active():
+		cancel_join()
+		return
+	var v := _join_view
+	var z := _zoom()
+	var t := _tilt()
+	var lift := Vector2(0.0, -(sqrt(maxf(1.0 - t * t, 0.0)) / t if t < 0.999 else 0.0) * _flip())
+	var total: float = u.men
+	for x in m["chosen"]:
+		total += x.men
+	_split_box(v, FootJoin.corners(u), lift * (SPLIT_HEIGHT_WALL if u.shield else SPLIT_HEIGHT), SPLIT_COLOURS[0], 0.38, z)
+	_split_label(v, FootJoin.corners(u), lift * SPLIT_HEIGHT, "%s · %d men" % [u.name, u.count()], Color.WHITE, z, t)
+	for x in m["chosen"]:
+		var c := FootJoin.corners(x)
+		_split_box(v, c, lift * (SPLIT_HEIGHT_WALL if x.shield else SPLIT_HEIGHT), SPLIT_COLOURS[1], 0.38, z)
+		_split_label(v, c, lift * SPLIT_HEIGHT, "%s · %d men" % [x.name, x.count()], Color.WHITE, z, t)
+	if not m["final"]:
+		for x in FootJoin.choosable(self, u, m["chosen"]):
+			_split_box(v, FootJoin.corners(x), lift * (SPLIT_HEIGHT_WALL if x.shield else SPLIT_HEIGHT), Color(1, 1, 1, 0.85), 0.0, z)
+
+
+## Why a join on its way to u can no longer be carried out ("" if it still can): a group gone,
+## fighting, falling back or fleeing, or moved apart ("automatically cancel the pending join
+## cleanly").
+func _join_broken(u, o: Dictionary) -> String:
+	var others: Array = []
+	for id in o["with"]:
+		var x = unit_by_id(int(id))
+		if x == null or not x.is_active():
+			return "a group to join is gone"
+		others.append(x)
+	for x in [u] + others:
+		if x.state == "routing":
+			return "%s are %s" % [x.name, "fleeing" if x.fleeing else "falling back"]
+		if not x.touches.is_empty() or x.state == "fighting":
+			return "%s are fighting" % x.name
+	if not FootJoin.still_chained(u, others):
+		return "the groups no longer touch"
+	return ""
+
+
+## Each step: a join on its way that can no longer be carried out is called off at once.
+func _check_joins() -> void:
+	for u in units:
+		if not u.is_active():
+			continue
+		var o = order_on_way(u, "join_foot")
+		if o == null or o.get("dropped", false):
+			continue
+		var why := _join_broken(u, o)
+		if why != "":
+			o["dropped"] = true
+			_add_event_for(u.side, "The join to %s is called off: %s." % [u.name, why])
+
+
+## The join arrives (6.6c): the groups become one, u: its name, general, settings and facing. The
+## grid: as many files as their men stand across the facing, as many ranks as the men need, where
+## their men's middle is; each man walks from where he stands to his place in it (the men nearest
+## the front to the front ranks, left to right as they stand, so nobody crosses the block).
+func _join_foot(u, o: Dictionary) -> void:
+	if o.get("dropped", false):
+		return
+	var why := _join_broken(u, o)
+	if why != "":
+		_add_event_for(u.side, "The join to %s is called off: %s." % [u.name, why])
+		return
+	var others: Array = []
+	for id in o["with"]:
+		others.append(unit_by_id(int(id)))
+	var all: Array = [u] + others
+	if bodies == null:
+		bodies = Bodies.new(self)
+	var f: Vector2 = u.facing()
+	var s := Vector2(-f.y, f.x)
+	# every man, where he stands
+	var men: Array = []
+	for x in all:
+		var at: PackedFloat32Array = bodies.men_now(x)
+		for i in at.size() / 3:
+			men.append(Vector2(at[i * 3], at[i * 3 + 1]))
+	var lo := Vector2(INF, INF)
+	var hi := Vector2(-INF, -INF)
+	for p in men:
+		var l := Vector2((p - u.pos).dot(s), (p - u.pos).dot(f))
+		lo = Vector2(minf(lo.x, l.x), minf(lo.y, l.y))
+		hi = Vector2(maxf(hi.x, l.x), maxf(hi.y, l.y))
+	var k: Dictionary = Rules.KINDS[u.type]
+	var fr := float(k["frontage"])
+	var total := 0.0
+	var max_m := 0.0
+	var dead := 0.0
+	var wounded := 0.0
+	var crushed := 0.0
+	var n0 := 0.0
+	var in_fight := false
+	var ammo := 0.0
+	var locked := false
+	for x in all:
+		total += x.men
+		max_m += x.max_men
+		dead += x.dead
+		wounded += x.wounded
+		crushed += x.crushed
+		n0 += x.fight_n0 if x.fight_n0 > 0.0 else x.men
+		in_fight = in_fight or x.fight_n0 > 0.0
+		ammo += x.men * x.ammo
+		locked = locked or x.ammo_lock
+		u.spotted = u.spotted or x.spotted
+		u.identified = u.identified or x.identified
+	var n: int = men.size()
+	var files: int = clampi(roundi((hi.x - lo.x) / fr) + 1, 1, n)
+	u.men = total
+	u.max_men = max_m
+	u.dead = dead
+	u.wounded = wounded
+	u.crushed = crushed
+	# the danger bar goes on from all their men at the start of their fights, the men lost still lost
+	# ("Merged_Starting_Men = Sum of all joined groups' starting men")
+	u.fight_n0 = n0 if in_fight else 0.0
+	# the arrows: shared out by headcount ("Sum(GroupMen × GroupAmmo) ÷ TotalMergedMen")
+	if float(u.stats["range"]) > 0.0:
+		u.ammo = ammo / maxf(total, 1.0)
+		u.ammo_lock = locked and u.ammo < Rules.AMMO_LOCK
+	u.wide = files
+	u.ranks = ceili(float(n) / files)
+	u.pos += s * (lo.x + hi.x) * 0.5 + f * (lo.y + hi.y) * 0.5
+	u.move_target = u.pos
+	u.has_move = false
+	u.attack_target = null
+	u.chasing = false
+	u.state = "idle"
+	u.w = u.width()
+	u.d = u.depth()
+	# each man to a place: front to back in ranks of `files`, left to right in each rank
+	var slots := Ride.line_men(u.type, n, u.shape(), u.pos, u.angle)
+	men.sort_custom(func(a: Vector2, b: Vector2) -> bool: return a.dot(f) > b.dot(f))
+	var order := PackedFloat32Array()
+	order.resize(n * 3)
+	var r := 0
+	while r * files < n:
+		var band: Array = men.slice(r * files, mini((r + 1) * files, n))
+		var sl: Array = []
+		for i in range(r * files, mini((r + 1) * files, n)):
+			sl.append(i)
+		band.sort_custom(func(a: Vector2, b: Vector2) -> bool: return a.dot(s) < b.dot(s))
+		sl.sort_custom(func(i: int, j: int) -> bool: return Vector2(slots[i].x, slots[i].y).dot(s) < Vector2(slots[j].x, slots[j].y).dot(s))
+		for j in band.size():
+			var i: int = sl[j]
+			order[i * 3] = band[j].x
+			order[i * 3 + 1] = band[j].y
+			order[i * 3 + 2] = u.angle
+		r += 1
+	for x in others:
+		x.men = 0.0
+		x.max_men = 0.0
+		x.state = "gone"
+		x.selected = false
+		x.fire_box = {}
+	bodies.join_men(u, order)
+	var names: Array = []
+	for x in others:
+		names.append(x.name)
+	_add_event_for(u.side, "%s join %s: one group of %d men, %d deep." % [", ".join(names), u.name, u.count(), u.ranks])
+
+
 ## Join from the pop-up (6.6): u rides to the other part and they become one.
 func order_join(u, other) -> void:
 	if u != null and other != null and u.is_active() and mine(u) and mine(other):
@@ -5622,6 +5912,8 @@ func _order_mode_input(event: InputEvent) -> bool:
 	var u = order_mode["unit"]
 	if order_mode["kind"] == "split_pick":
 		return _split_input(event)
+	if order_mode["kind"] == "join_pick":
+		return _join_input(event)
 	if not u.is_active():
 		order_mode = {}
 		return false
@@ -5772,8 +6064,8 @@ func _move_ghost(u) -> Dictionary:
 ## with how far it is and about how long it will take.
 func _draw_order_mode(z: float) -> void:
 	var u = order_mode["unit"]
-	if order_mode["kind"] == "split_pick":
-		return   # (drawn over the men: _draw_split)
+	if order_mode["kind"] in ["split_pick", "join_pick"]:
+		return   # (drawn over the men: _draw_split, _draw_join)
 	if not u.is_active():
 		return
 	if order_mode["kind"] == "route":

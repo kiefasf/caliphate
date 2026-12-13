@@ -63,6 +63,7 @@ func _run() -> void:
 		{"kind": "split", "unit": u.id, "men": 300},
 		{"kind": "split", "unit": u.id, "parts": [[0, 4, 0, 50], [0, 4, 50, 100]], "grid": [100, 4]},
 		{"kind": "join", "unit": u.id, "with": other.id},
+		{"kind": "join_foot", "unit": u.id, "with": [other.id]},
 		{"kind": "general", "unit": u.id, "back": 150.0},
 		{"kind": "fire_box", "unit": u.id, "pos": p, "angle": 1.0, "w": 40.0, "d": 12.0},
 		{"kind": "stop_fire", "unit": u.id},

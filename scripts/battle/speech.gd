@@ -70,6 +70,8 @@ static func words(u, o: Dictionary, battle) -> String:
 		"join":
 			var other = battle.unit_by_id(int(o.get("with", -1)))
 			return "Ride back and join %s!" % (other.name if other != null else "the others")
+		"join_foot":
+			return "Close up with the men beside you: one line, one banner!"
 	return "New orders!"
 
 

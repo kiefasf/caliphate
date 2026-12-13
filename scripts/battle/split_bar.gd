@@ -99,7 +99,7 @@ func refresh() -> void:
 	# under where you let go of the mouse, just clear of the group (never over its men); else at the
 	# top of the screen
 	var vs := get_viewport_rect().size
-	var at := Vector2((vs.x - size.x) * 0.5, 12.0)
+	var at := Vector2((vs.x - size.x) * 0.5, 72.0)   # (under the top bar)
 	if has and not dragging:
 		var ct: Transform2D = battle.get_viewport().get_canvas_transform()
 		var r := Rect2(ct * (m["snap"]["pos"] as Vector2), Vector2.ZERO)

@@ -102,6 +102,9 @@ func _split_and_check(b, u, parts: Array, label: String, march := false) -> Arra
 	print("    before: %s off its places %.2f m on average, %.2f m at most" % [u.name, o0.x, o0.y])
 	var had: int = b.units.size()
 	var men0: float = u.men
+	var max0: float = u.max_men
+	var dead0: float = u.dead
+	var wounded0: float = u.wounded
 	b._apply_order(u, {"kind": "split", "unit": u.id, "parts": parts, "grid": [g.x, g.y], "seq": 100000 + b.step_count})
 	var groups: Array = [u]
 	for i in range(had, b.units.size()):
@@ -111,6 +114,19 @@ func _split_and_check(b, u, parts: Array, label: String, march := false) -> Arra
 	for x in groups:
 		total += x.men
 	_check(absf(total - men0) < 0.01, "%s: no man lost or made (%.1f of %.1f)" % [label, total, men0])
+	# your words (13 Dec 2026): "Splitting into groups must not cause this. Only men who have died."
+	# Each part is as whole as the group was: its full strength, dead and wounded its share of the
+	# group's, by its men; so on the map no part looks bitten more than the group did.
+	var fair := true
+	var lines := []
+	var bodies_all := 0
+	for x in groups:
+		bodies_all += b.bodies.crowd.bodies(x.id).size() / 3
+	for x in groups:
+		var share: float = float(b.bodies.crowd.bodies(x.id).size() / 3) / float(bodies_all)   # (by its men, each one a body)
+		fair = fair and absf(x.max_men - max0 * share) < 0.01 and absf(x.dead - dead0 * share) < 0.01 and absf(x.wounded - wounded0 * share) < 0.01
+		lines.append("%s %.1f of %.1f, %.2f dead, %.2f wounded" % [x.name, x.men, x.max_men, x.dead, x.wounded])
+	_check(fair, "%s: each part's full strength, dead and wounded are its share of the group's (%s; the group %.1f of %.1f, %.2f dead, %.2f wounded)" % [label, ", ".join(lines), men0, max0, dead0, wounded0])
 	# each man is the same body, where he stood: part by part, by the rows and columns chosen
 	var worst := 0.0
 	var keep: int = 0

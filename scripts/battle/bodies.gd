@@ -368,6 +368,22 @@ func split_men(old, at: PackedFloat32Array, own: PackedInt32Array, parts: Array)
 	_layout.erase(old.id)
 
 
+## Foot join (6.6c): the men of all the groups, `at` ([x, y, face] flat, in the joined group's
+## order: man i takes place i of its grid), become `t`'s men, each where he stands; from there
+## each walks to his place.
+func join_men(t, at: PackedFloat32Array) -> void:
+	var k := kind_of(t)
+	var b: Vector2 = RIDER_BODY if k == 2 else (ARCHER_BODY if k == 1 else FOOT_BODY)
+	var n: int = at.size() / 3
+	crowd.group(t.id, t.side, k, n, b.x, b.y, 1.0)
+	crowd.place(t.id, at)
+	_sizes[t.id] = [n, k]
+	_was[t.id] = t.pos
+	_ranks_seen[t.id] = t.ranks
+	_layout.erase(t.id)
+	# (the other groups, gone, are taken off the field at the next step: begin)
+
+
 ## Still riding to their places in a new shape (a column formed or broken, a split, a join)?
 func _shifting(u) -> bool:
 	if u.shift_from.is_empty():

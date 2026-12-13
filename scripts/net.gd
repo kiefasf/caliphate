@@ -13,7 +13,7 @@ const BATTLE_SCENE := "res://scenes/battle.tscn"
 const START_SCENE := "res://scenes/start.tscn"
 const SEND_EVERY := 50     # ms between pictures of the battle sent to the others
 const KEEP_ALIVE := 300    # ms: sent this often even when nothing moves (pause, speed)
-const ORDERS := ["move", "attack", "halt", "arrange", "shield", "both", "engage", "feign", "backstep", "wings", "feign_end", "cancel", "route", "split", "join", "general", "fire_box", "stop_fire"]
+const ORDERS := ["move", "attack", "halt", "arrange", "shield", "both", "engage", "feign", "backstep", "wings", "feign_end", "cancel", "route", "split", "join", "join_foot", "general", "fire_box", "stop_fire"]
 
 signal changed(text: String)   # for the Start screen: what the connection is doing
 signal roster_changed          # for the Start screen: who is in, on which side
@@ -490,6 +490,17 @@ func clean_order(order: Dictionary, side: int, seat: int) -> Dictionary:
 		if other == null or battle.commander(other) != seat or other.side != u.side:
 			return {}
 		clean["with"] = other.id
+	if clean["kind"] == "join_foot":
+		# the groups to join (6.6c): their own, each checked again where it is carried out
+		var ids: Array = []
+		for id in Array(order.get("with", [])).slice(0, 64):
+			var g = battle.unit_by_id(int(id))
+			if g == null or battle.commander(g) != seat or g.side != u.side:
+				return {}
+			ids.append(g.id)
+		if ids.is_empty():
+			return {}
+		clean["with"] = ids
 	if clean["kind"] == "general":
 		clean["back"] = float(order.get("back", 100.0))   # (kept within its limits where it is carried out)
 	return clean

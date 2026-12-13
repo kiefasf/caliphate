@@ -138,8 +138,11 @@ static func pages() -> Array:
 	]})
 	p.append({"head": "Moving the Line", "blocks": [
 		["h2", "Splitting foot"],
-		["p", "Infantry and archers split under [i]Manoeuvres[/i]. Type into how many groups, or leave it empty, then drag across the men: whole rows or whole columns, always from an edge. Let go, then [i]Finalize selection[/i] or [i]Re-select[/i]. Each part chosen takes its own colour."],
+		["p", "Infantry and archers split under their own [i]Split[/i] tab. Type into how many groups, or leave it empty, then drag across the men: whole rows or whole columns, always from an edge. Let go, then [i]Finalize selection[/i] or [i]Re-select[/i]. Each part chosen takes its own colour."],
 		["p", "With a number typed, the men left over become the last group by themselves. With none, choose as many parts as you like, then [i]Confirm split[/i]. Every man stays where he stands; each part is a group of its own with its own general. Not while falling back or fleeing."],
+		["h2", "Joining foot"],
+		["p", "Under the [i]Join[/i] tab, [i]Choose the groups[/i] lights every group of the same kind whose ranks touch this one's, 2 m apart at most, or touch one already chosen. Click them, then [i]Finalize selection[/i] and [i]Join groups[/i]. When the order arrives they become one group in one grid, under this group's name and general; each man walks to his place."],
+		["p", "Not while fighting, falling back or fleeing. If a group moves apart or is caught in a fight before the order arrives, the join is called off."],
 	]})
 
 	# ---- V. How men fight

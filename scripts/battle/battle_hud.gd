@@ -135,7 +135,7 @@ func _process(_delta: float) -> void:
 		_sel_panel.reset_size()
 
 	var h = battle.hovered
-	_hover_panel.visible = h != null and not h.selected and not battle.splitting()   # (choosing a split's parts: nothing over the men)
+	_hover_panel.visible = h != null and not h.selected and not battle.splitting() and not battle.joining()   # (choosing a split's parts or the groups to join: nothing over the men)
 	if _hover_panel.visible:
 		_hover.text = battle.unit_status(h)
 		_hover_panel.reset_size()

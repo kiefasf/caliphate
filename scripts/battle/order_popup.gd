@@ -10,6 +10,7 @@ const Rules = preload("res://scripts/rules/rules.gd")
 const DangerBar = preload("res://scripts/ui/danger_bar.gd")
 const ArrowsBar = preload("res://scripts/ui/arrows_bar.gd")
 const FootSplit = preload("res://scripts/battle/foot_split.gd")
+const FootJoin = preload("res://scripts/battle/foot_join.gd")
 const INK := Color("3b2611")
 
 signal chosen(kind: String, unit)
@@ -35,9 +36,9 @@ const ORDERS := {
 
 ## The tabs of each kind of group (6.2). Split has a tab of its own (your words, 13 Dec 2026).
 const TABS := {
-	"infantry": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["backstep", "wings"]], ["Split", ["split"]], ["Arrangement", ["rect", "shield", "both"]], ["Engagement", ["slider"]]],
+	"infantry": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["backstep", "wings"]], ["Split", ["split"]], ["Join", ["join_foot"]], ["Arrangement", ["rect", "shield", "both"]], ["Engagement", ["slider"]]],
 	"mobile": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["route", "feign", "join"]], ["Split", ["split"]], ["Arrangement", ["rect"]], ["Engagement", ["slider"]]],
-	"archers": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["fire_box", "stop_fire"]], ["Split", ["split"]]],
+	"archers": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["fire_box", "stop_fire"]], ["Split", ["split"]], ["Join", ["join_foot"]]],
 }
 
 var battle
@@ -209,6 +210,8 @@ func _fill() -> void:
 			_list.add_child(_split_box())
 		elif key == "join":
 			_list.add_child(_join_box())
+		elif key == "join_foot":
+			_list.add_child(_foot_join_box())
 		elif key == "general":
 			_list.add_child(_general_box())
 		else:
@@ -839,6 +842,30 @@ func _split_box() -> Control:
 		close()
 		battle.order_split(u, m))
 	box.add_child(give)
+	return box
+
+
+## Join for infantry and archers (6.6c): click the groups whose ranks touch this one's.
+func _foot_join_box() -> Control:
+	var box := _head("Join", "Join groups of the same kind whose ranks touch this one's, or touch one you have chosen. They become one group in one grid, under this group's name and general.")
+	var why: String = FootJoin.why_not(battle, unit)
+	if why == "" and FootJoin.choosable(battle, unit, []).is_empty():
+		why = "no group of the same kind stands with its ranks touching theirs"
+	if why != "":
+		var l := _label("Not now: %s." % why)
+		l.add_theme_font_size_override("font_size", 14)
+		l.add_theme_color_override("font_color", Color(0.55, 0.16, 0.08, 0.9))
+		box.add_child(l)
+		return box
+	var go := Button.new()
+	go.text = "Choose the groups"
+	go.custom_minimum_size = Vector2(0, 38)
+	go.focus_mode = Control.FOCUS_NONE
+	go.pressed.connect(func() -> void:
+		var u = unit
+		close()
+		battle.begin_join(u))
+	box.add_child(go)
 	return box
 
 
