@@ -973,7 +973,7 @@ static int flee_seed_gap(Group *G, int *heap, int nc, int q) {
 	}
 	return hn;
 }
-static void flee_run(Group *G, int *heap, int hn, int nc) {
+static void flee_run_heap(Group *G, int *heap, int hn, int nc) {
 	static const int ddx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, ddy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
 	while (hn > 0) {
 		int q = heap[0]; heap[0] = heap[--hn];
@@ -989,6 +989,74 @@ static void flee_run(Group *G, int *heap, int hn, int nc) {
 			if (nd < G->fd[nq]) { G->fd[nq] = nd; if (hn < nc * 2) flee_push(G, heap, &hn, nq); }
 		}
 	}
+}
+/* The same shortest ways, found by rings of half a square (13 Dec 2026, 3.6: the heap took 13 ms of the
+ * frame a group broke in). Squares within half a square of each other cannot shorten each other's way
+ * (every step is at least a square), so each ring is done in any order; every square ends with the one
+ * shortest way the heap found, to the last bit (checked square by square over whole battles). */
+static int *fr_b[8]; static int fr_n[8], fr_cap[8];
+static float *fr_seed; static int fr_seed_cap;
+static void fr_add(int k, int q) {
+	if (fr_n[k] == fr_cap[k]) { fr_cap[k] = fr_cap[k] ? fr_cap[k] * 2 : 4096; fr_b[k] = (int *)realloc(fr_b[k], sizeof(int) * (size_t)fr_cap[k]); }
+	fr_b[k][fr_n[k]++] = q;
+}
+static float *fr_key;
+static int fr_cmp(const void *a, const void *b) { float x = fr_key[*(const int *)a], y = fr_key[*(const int *)b]; return (x > y) - (x < y); }
+static void flee_run_rings(Group *G, int *heap, int hn, int nc) {
+	static const int ddx[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, ddy[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+	(void)nc;
+	if (hn <= 0) return;
+	float bw = G->fcs * 0.5f;
+	if (hn > fr_seed_cap) { fr_seed_cap = hn; fr_seed = (float *)realloc(fr_seed, sizeof(float) * (size_t)hn); }
+	fr_key = G->fd; qsort(heap, (size_t)hn, sizeof(int), fr_cmp);
+	for (int i = 0; i < hn; i++) fr_seed[i] = G->fd[heap[i]];
+	for (int k = 0; k < 8; k++) fr_n[k] = 0;
+	int si = 0, live = 0;
+	long cur = (long)floorf(fr_seed[0] / bw);
+	for (;;) {
+		while (si < hn && (long)floorf(fr_seed[si] / bw) <= cur) {
+			int q = heap[si++];
+			if ((long)floorf(G->fd[q] / bw) == cur) { fr_add((int)(cur & 7), q); live++; }
+		}
+		int k = (int)(cur & 7);
+		for (int i = 0; i < fr_n[k]; i++) {
+			int q = fr_b[k][i]; live--;
+			float dq = G->fd[q];
+			if ((long)floorf(dq / bw) != cur) continue;   /* (since put nearer: done already) */
+			int x = q % G->fw, y = q / G->fw;
+			for (int d = 0; d < 8; d++) {
+				int nx = x + ddx[d], ny = y + ddy[d];
+				if (nx < 0 || ny < 0 || nx >= G->fw || ny >= G->fh) continue;
+				int nq = ny * G->fw + nx;
+				if (G->fd[nq] < 0.0f) continue;
+				if (d >= 4 && (G->fd[y * G->fw + nx] < 0.0f || G->fd[ny * G->fw + x] < 0.0f)) continue;
+				float nd = dq + G->fcs * (d < 4 ? 1.0f : 1.41421356f);
+				if (nd < G->fd[nq]) { G->fd[nq] = nd; fr_add((int)(((long)floorf(nd / bw)) & 7), nq); live++; }
+			}
+		}
+		fr_n[k] = 0;
+		if (live == 0) { if (si >= hn) break; cur = (long)floorf(fr_seed[si] / bw); }
+		else cur++;
+	}
+}
+#ifdef FLEE_CHECK
+static long fr_checked, fr_differ;
+#endif
+static void flee_run(Group *G, int *heap, int hn, int nc) {
+#ifdef FLEE_CHECK
+	float *s0 = (float *)malloc(sizeof(float) * (size_t)nc), *s1 = (float *)malloc(sizeof(float) * (size_t)nc);
+	int *h2 = (int *)malloc(sizeof(int) * (size_t)nc * 2);
+	memcpy(s0, G->fd, sizeof(float) * (size_t)nc); memcpy(h2, heap, sizeof(int) * (size_t)hn);
+	flee_run_heap(G, h2, hn, nc);
+	memcpy(s1, G->fd, sizeof(float) * (size_t)nc); memcpy(G->fd, s0, sizeof(float) * (size_t)nc);
+	flee_run_rings(G, heap, hn, nc);
+	fr_checked++;
+	if (memcmp(s1, G->fd, sizeof(float) * (size_t)nc) != 0) { fr_differ++; int m = 0; for (int q = 0; q < nc; q++) if (s1[q] != G->fd[q]) m++; fprintf(stderr, "FLEE_DIFFER %d squares of %d\n", m, nc); }
+	if (fr_checked % 20 == 0) fprintf(stderr, "FLEE_CHECKED %ld differ %ld\n", fr_checked, fr_differ);
+	free(s0); free(s1); free(h2);
+#else
+	flee_run_rings(G, heap, hn, nc);
+#endif
 }
 static void flee_map(Crowd *c, Group *G) {
 	if (G->n <= 0) return;
@@ -2357,6 +2425,44 @@ static void m_keep_clear(Crowd *c, Args *a, void *r) {
 	}
 }
 #pragma float_control(pop)
+/* nearest_bend(trail and men, bends) -> for each man, the first bend of the trail nearest him: the same
+ * sums as bodies.gd _trail_places makes, in the same single and double precision, so the same bend to
+ * the last bit (13 Dec 2026, 3.6: in script, 10 ms the step a column struck). The array: the trail's
+ * `bends` points [x, y], then the men [x, y, face] flat. */
+#pragma float_control(precise, on, push)
+#pragma fp_contract(off)
+static void m_nearest_bend(Crowd *c, Args *a, void *r) {
+	(void)c;
+	int64_t m = a->i[1];
+	if (m < 2 || a->an < m * 2) { pfa_out(r, 0); return; }
+	const float *t = a->a, *pt = a->a + m * 2;
+	int64_t n = (a->an - m * 2) / 3;
+	float *o = pfa_out(r, n);
+	if (!o) return;
+	for (int64_t i = 0; i < n; i++) {
+		float px = pt[i * 3], py = pt[i * 3 + 1];
+		double best = (double)INFINITY;
+		int64_t bj = 0;
+		for (int64_t j = 0; j < m - 1; j++) {
+			float ax = t[j * 2], ay = t[j * 2 + 1];
+			float svx = t[j * 2 + 2] - ax, svy = t[j * 2 + 3] - ay;
+			float l2 = svx * svx + svy * svy;
+			double f = 0.0;
+			if ((double)l2 > 0.0) {
+				float dt = (px - ax) * svx + (py - ay) * svy;
+				f = (double)dt / (double)l2;
+				f = f < 0.0 ? 0.0 : (f > 1.0 ? 1.0 : f);
+			}
+			float ff = (float)f;
+			float qx = ax + svx * ff, qy = ay + svy * ff;
+			float dx = px - qx, dy = py - qy;
+			float dd = dx * dx + dy * dy;
+			if ((double)dd < best) { best = (double)dd; bj = j; }
+		}
+		o[i] = (float)bj;
+	}
+}
+#pragma float_control(pop)
 
 typedef void (*Impl)(Crowd *, Args *, void *ret);
 typedef struct { const char *name, *sig; int ret; Impl fn; const char *argn[12]; } Meth;
@@ -2935,6 +3041,7 @@ static Meth METHODS[] = {
 	{ "world_line", "iafff", 0, m_world_line, { "g", "slots", "x", "y", "angle" } },
 	{ "column", "iaffff", 1, m_column, { "men", "trail", "frontage", "rank_depth", "t", "seed" } },
 	{ "keep_clear", "ai", 1, m_keep_clear, { "points", "files" } },
+	{ "nearest_bend", "ai", 1, m_nearest_bend, { "points", "bends" } },
 };
 #define NMETH (int)(sizeof(METHODS) / sizeof(METHODS[0]))
 

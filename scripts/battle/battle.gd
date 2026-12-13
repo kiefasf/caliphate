@@ -2596,6 +2596,7 @@ func safe_place(u, from: Vector2 = Vector2.INF, outward: Vector2 = Vector2.ZERO)
 	var best_score := INF
 	var roomiest := Vector2.INF
 	var most := -INF
+	var foes := _foes_near(u)   # (each enemy group's reach worked out once, not at every place looked at: the same sums)
 	for k in SAFE_DIRS:
 		var d := Vector2.from_angle(TAU * k / SAFE_DIRS)
 		if outward != Vector2.ZERO and d.dot(outward) < 0.0:
@@ -2605,7 +2606,7 @@ func safe_place(u, from: Vector2 = Vector2.INF, outward: Vector2 = Vector2.ZERO)
 			var p: Vector2 = o + d * dist
 			if not field.in_bounds(p) or (p - camp_front[u.side]).dot(home) > 0.0:
 				continue
-			var m: float = reach_margin(u, p, o)
+			var m: float = _margin_of(u, p, o, foes)
 			if m >= 0.0:
 				var score: float = dist * (1.0 - 0.25 * d.dot(home))
 				if score < best_score:
@@ -2622,19 +2623,36 @@ func safe_place(u, from: Vector2 = Vector2.INF, outward: Vector2 = Vector2.ZERO)
 ## Room to spare (m) at p before the nearest enemy group could reach them there: < 0, it can.
 ## (via: the way they go, through the gap's far side)
 func reach_margin(u, p: Vector2, via: Vector2 = Vector2.INF) -> float:
-	var spd: float = Rules.RUN_SPEED * (4.0 if u.is_cav() else 1.0)
-	var run: float = u.pos.distance_to(p) if via == Vector2.INF else u.pos.distance_to(via) + via.distance_to(p)
-	var t: float = run / spd + Rules.REFORM_TIME
-	var react: float = 6.0 / WORDS_PER_SEC + Rules.ORDER_DELAY
-	var least := INF
+	return _margin_of(u, p, via, _foes_near(u))
+
+
+## The enemy groups free to come at u: [where, its radius, its charge, on the move already], with u's own
+## radius last. Worked out once for many places (13 Dec 2026, 3.6: each group's size worked out again at
+## every place looked at took 10 ms the step a group fell back).
+func _foes_near(u) -> Array:
+	var out: Array = []
 	for e in units:
 		if e.side == u.side or not e.is_active() or e.state == "routing":
 			continue
 		if not e.engaged.is_empty() and not (u in e.engaged):
 			continue   # fighting another of ours: not free to come
 		var on_move: bool = e.has_move or e.attack_target != null or e.feign or e.col or e.join_with != null or e.chasing or e in u.engaged
-		var reach: float = Rules.pace_speed(e.type, "charge") * maxf(t - (0.0 if on_move else react), 0.0)
-		least = minf(least, e.pos.distance_to(p) - e.radius() - u.radius() - CONTACT_REACH - reach)
+		out.append([e.pos, e.radius(), Rules.pace_speed(e.type, "charge"), on_move])
+	out.append(u.radius())
+	return out
+
+
+func _margin_of(u, p: Vector2, via: Vector2, foes: Array) -> float:
+	var spd: float = Rules.RUN_SPEED * (4.0 if u.is_cav() else 1.0)
+	var run: float = u.pos.distance_to(p) if via == Vector2.INF else u.pos.distance_to(via) + via.distance_to(p)
+	var t: float = run / spd + Rules.REFORM_TIME
+	var react: float = 6.0 / WORDS_PER_SEC + Rules.ORDER_DELAY
+	var least := INF
+	var ur: float = foes[foes.size() - 1]
+	for k in foes.size() - 1:
+		var f: Array = foes[k]
+		var reach: float = f[2] * maxf(t - (0.0 if f[3] else react), 0.0)
+		least = minf(least, (f[0] as Vector2).distance_to(p) - f[1] - ur - CONTACT_REACH - reach)
 	return least
 
 

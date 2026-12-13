@@ -447,6 +447,9 @@ func _trail_places(u, sl: PackedVector2Array) -> bool:
 	var hd: float = u.depth() * 0.5 + 10.0
 	var hw: float = u.width() * 0.5 + 10.0
 	var rot: float = u.angle + PI * 0.5
+	# (the bend nearest each rider found by the engine, by the same sums: the same bend. 13 Dec 2026, 3.6:
+	# looking through every bend in script took 10 ms the step the column struck)
+	var near_bend: PackedFloat32Array = crowd.nearest_bend(tl.to_byte_array().to_float32_array() + at, tl.size())
 	var a := PackedFloat32Array()
 	a.resize(n * 3)
 	var any := false
@@ -463,7 +466,7 @@ func _trail_places(u, sl: PackedVector2Array) -> bool:
 		var best := INF
 		var back := 0.0
 		var side := 0.0   # (how far to the side of it: he keeps it, so the column keeps its width)
-		for j in range(tl.size() - 1):
+		for j in ([int(near_bend[i])] if near_bend.size() == n else range(tl.size() - 1)):
 			var s0: Vector2 = tl[j]
 			var sv: Vector2 = tl[j + 1] - s0
 			var l2: float = sv.length_squared()
