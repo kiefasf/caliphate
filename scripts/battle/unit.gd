@@ -128,6 +128,7 @@ var form_at := {}         # forming line at a route's end: per edge ("front", "s
                           # of its riders reaches his place there (sorted battle times); empty when formed
 var form_end := 0.0       # when the last of them is in place
 var deep_col := false     # a route ended in a column gone straight in (6.5): once it touches the enemy it spreads along his line
+var trail_ride := false   # its column ended at the enemy: the riders still back along its way ride on along it to the front, then to their places (6.5)
 var spread_t := 0.0       # time since its line last grew a file each side
 var spread_end := -1.0e9  # till then its riders ride to their new places at a canter (6.5, 13 Dec 2026)
 var reform_d := {}        # foot re-forming: per edge, how far each man there has to walk (sorted)

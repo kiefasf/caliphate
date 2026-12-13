@@ -67,19 +67,30 @@ func _run() -> void:
 	var t0: float = b.time
 	var went_in := false
 	var at_touch := -1   # (how many abreast as they first touched him)
-	while b.time - t0 < Rules.ORDER_DELAY + 300.0 and not (m in foe.engaged and m.attack_target == null and not m.col):
+	var before := 0
+	while b.time - t0 < Rules.ORDER_DELAY + 300.0 and at_touch < 0:
+		before = Rules.files_of(m.count(), m.shape())
 		b._step()
 		if not m.col and b.time - t0 > 5.0 and m.attack_target == foe:
 			went_in = true
 		if at_touch < 0 and m in foe.engaged:
-			at_touch = Rules.files_of(m.count(), m.shape())
+			at_touch = before   # (as they rode in, the step they touched)
+		if OS.get_cmdline_user_args().has("why") and at_touch >= 0 and int(round(b.time * 10.0)) % 5 == 0:
+			var sm0 := 0.0
+			for t in m.touches:
+				sm0 += t["foe_men"]
+			print("  pre t=%.1f riders %s men %d files %d w %.0f col %s target %s, touches %d (%.0f men), bar %.0f%%, his men %d state %s" % [b.time - t0, m.state, m.count(), Rules.files_of(m.count(), m.shape()), m.width(), m.col, m.attack_target != null, m.touches.size(), sm0, m.bar * 100.0, foe.count(), foe.state])
 	var files: int = mini(10, m.count())
 	# (changed 13 Dec 2026, 6.5: "they should attack as a column, touch as a column and then spread out")
 	_check(went_in and at_touch == files, "at the end of the route they go straight at him and touch him as a column, %d abreast (%d; charging: %s)" % [files, at_touch, went_in])
 	var t1: float = b.time
-	while b.time - t1 < 20.0:
+	# (till the tail has come up the way at the charge: the column's length at the charge, and the spread)
+	var up: float = ceilf(float(m.count()) / files) * float(Rules.KINDS[m.type]["rank_depth"]) * 1.4 / float(Rules.KINDS[m.type]["charge"]) + 20.0
+	while b.time - t1 < up:
 		b._step()
 		if OS.get_cmdline_user_args().has("why") and int(round((b.time - t1) * 10.0)) % 10 == 0:
+			var bq: PackedFloat32Array = b.bodies.crowd.bodies(m.id)
+			print("  rider 945 at %s, trail_ride %s, trail %d points from %s to %s, shifting %s" % [str(Vector2(bq[945 * 3], bq[945 * 3 + 1]).round()), m.trail_ride, m.trail.size(), str(m.trail[0].round()), str(m.trail[m.trail.size() - 1].round()), b.bodies._shifting(m)])
 			var sm := 0.0
 			for t in m.touches:
 				sm += t["foe_men"]
@@ -98,8 +109,16 @@ func _run() -> void:
 	for i in range(0, bm.size(), 3):
 		if Vector2(bm[i], bm[i + 1]).distance_to(m.pos) > reach:
 			out += 1
+			if OS.get_cmdline_user_args().has("why"):
+				var lp: Vector2 = (Vector2(bm[i], bm[i + 1]) - m.pos).rotated(-m.angle)
+				print("  out: rider %d at %.1f m ahead, %.1f m to the side (block %.0f x %.0f), his slot %s" % [i / 3, lp.x, lp.y, m.depth(), m.width(), str(b.bodies.crowd.has_method("slot"))])
+				var wp := Vector2(bm[i], bm[i + 1])
+				for x in b.units:
+					if x != m and x.state != "gone" and x.pos.distance_to(wp) < 0.5 * Vector2(x.width(), x.depth()).length() + 20.0:
+						print("    near %s side %d %s, %.1f m from its block, rider in it: %s" % [x.type, x.side, x.state, b._dist_to_block(wp, x), str(b._dist_to_block(wp, x) <= 0.0)])
+				print("    route corner %s, rider %s, the way they rode from %s" % [str(p0 + right * 400.0), str(wp), str(p0)])
 	print("  in the fight: %.0f enemy men strike the riders, %.0f riders strike back; %d riders outside their block" % [on_m, on_foe, out])
 	var now_files: int = Rules.files_of(m.count(), m.shape())
 	print("  %d abreast now, %.0f m wide; his line %.0f m" % [now_files, m.width(), foe.width()])
-	_check(m in foe.engaged and on_foe >= 3.0 and on_m >= 3.0 and out == 0 and now_files > files and m.width() <= foe.width() + 0.5, "then they spread along his line, %d abreast, %.0f m wide, no wider than his %.0f m, the rest in ranks behind them" % [now_files, m.width(), foe.width()])
+	_check(m in foe.engaged and on_foe >= 3.0 and on_m >= 3.0 and out == 0 and now_files > files and m.width() <= foe.width() + 0.5 and m.state != "routing", "then they spread along his line, %d abreast, %.0f m wide, no wider than his %.0f m, the rest in ranks behind them" % [now_files, m.width(), foe.width()])
 	quit()

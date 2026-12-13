@@ -348,6 +348,7 @@ func _apply_order(u, o: Dictionary) -> void:
 		u.join_with = null
 	if o["kind"] in ["move", "arrange", "halt", "route", "split", "join", "feign", "backstep", "wings"]:
 		u.deep_col = false   # (another order than attack: no more spreading along the enemy's line)
+		u.trail_ride = false
 	if u.shield and o["kind"] in ["move", "attack", "feign", "backstep", "wings"]:
 		# a group in shield wall can't move: it must leave the shield wall first (4.3)
 		_add_event_for(u.side, "%s are in shield wall: they must leave it before they can move." % u.name)
@@ -2838,6 +2839,10 @@ func _form_line(u, deep := false) -> bool:
 	u.w = u.width()
 	u.d = u.depth()
 	_begin_shift(u, from, "fan", u.facing(), u.pos)
+	# (the riders still back along its way ride on along it, at the canter, to the front, and only then to
+	# their places: found 13 Dec 2026, riding straight there the tail cut the corner of the route and
+	# stuck against our own foot on the way; 6.5, "the rest follow behind it")
+	u.trail_ride = deep
 	# (its middle moved on purpose, a column's length at once: each man rides to his place from where he
 	# is, none put there; found 13 Dec 2026, every rider of a column that stopped at the enemy jumped
 	# up to 80 m in one frame)

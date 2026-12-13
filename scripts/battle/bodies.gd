@@ -121,10 +121,10 @@ func begin(dt: float, later: bool) -> void:
 		# crosses the block (found 11 Dec 2026, 3.4e: without it a man's place began up to 34 m off,
 		# across the block, and the men walking across met head-on)
 		var seen = _ranks_seen.get(u.id)
-		if seen != null and seen != u.ranks and u.reform_t < 1.0 and u.reform_from > 0 and u.state != "routing" and not (u.col or _shifting(u)):
+		if seen != null and seen != u.ranks and u.reform_t < 1.0 and u.reform_from > 0 and u.state != "routing" and not (u.col or _shifting(u) or u.trail_ride):
 			crowd.permute(u.id, Ride.reform_order(u.type, n, seen, u.ranks))
 		_ranks_seen[u.id] = u.ranks
-		if u.state == "routing" or not (u.col or _shifting(u)):
+		if u.state == "routing" or not (u.col or _shifting(u) or u.trail_ride):
 			_send_layout(u, n)   # (where a new man stands, and where they re-form)
 		if _goals.has(u.id) and not (u.state == "routing" and not u.run_stop and u.run_to != Vector2.INF):
 			crowd.flee_to(u.id, NAN, NAN)
@@ -139,7 +139,7 @@ func begin(dt: float, later: bool) -> void:
 					dir = (u.run_to - u.pos).normalized()
 				crowd.flee_to(u.id, u.run_to.x, u.run_to.y)
 				_goals[u.id] = true
-		elif u.state != "routing" and (u.col or _shifting(u)):
+		elif u.state != "routing" and (u.col or _shifting(u) or u.trail_ride):
 			mode = M_WORLD
 			if _shift.get(u.id, -1.0) != u.shift_start:
 				# a new shape: each man rides to the place the rule pairs him with, the short
@@ -180,6 +180,8 @@ func begin(dt: float, later: bool) -> void:
 				_world_places(u)   # (after the pairing: a man waiting for his place in a column waits from the first step)
 			if not u.col:
 				speed = battle.form_speed(u)   # riders at a canter to their new places (6.5), foot at their pace
+				if u.trail_ride:
+					speed = float(Rules.KINDS[u.type]["charge"])   # (the tail still coming on at the charge it came in at, 6.5)
 		else:
 			if ((u.state == "fighting" and not u.withdrawing and u.push >= 0.0) or (k == 2 and u.chasing)):   # (riders chasing ride in on the runners they reach, 10. Giving ground, pushed or of its own will, the men step back with their places: 3.4e rule 10, "the slider decides who gives ground; the men's wants follow it")
 				press = PRESS
@@ -314,7 +316,7 @@ func _take_fallen(u) -> void:
 	if sz != null and sz[1] == k and n < sz[0] and u.fallen > 0:
 		# men put out: the men struck fall, each as likely as the blows on him; the man behind
 		# steps into a fallen man's place (8.1, 4.2)
-		var files: int = 0 if (u.col or u.loose or u.state == "routing" or _shifting(u)) else Rules.files_of(sz[0], u.shape())
+		var files: int = 0 if (u.col or u.loose or u.state == "routing" or _shifting(u) or u.trail_ride) else Rules.files_of(sz[0], u.shape())
 		crowd.kill(u.id, mini(u.fallen, sz[0] - n), files, battle._kill(u, "front", false), battle._kill(u, "side", false), battle._kill(u, "rear", false))   # (plain rates: the crowd weighs each man by the pressure on him)
 	u.fallen = 0
 	if sz == null or sz[0] != n or sz[1] != k:
@@ -415,7 +417,81 @@ func _world_places(u) -> void:
 		_col_waiting(u, a)
 		crowd.world(u.id, a)
 	else:
-		crowd.world_line(u.id, Rules.slots_of(u.type, u.count(), u.shape()).to_byte_array().to_float32_array(), u.pos.x, u.pos.y, u.angle)
+		var sl := Rules.slots_of(u.type, u.count(), u.shape())
+		if u.trail_ride:
+			if _trail_places(u, sl):
+				return
+			u.trail_ride = false   # (all of them up at the front: each to his place)
+		crowd.world_line(u.id, sl.to_byte_array().to_float32_array(), u.pos.x, u.pos.y, u.angle)
+
+
+## A column that ended at the enemy (6.5): a rider still back along its way rides on along it, a few
+## metres ahead of where he is, till he is up at the front; from there to his place. False when every
+## rider is up. Only the riders outside the block are looked at on the way.
+const TRAIL_LEAD := 8.0
+func _trail_places(u, sl: PackedVector2Array) -> bool:
+	var n: int = u.count()
+	var tl: PackedVector2Array = u.trail
+	var at: PackedFloat32Array = crowd.bodies(u.id)
+	if tl.size() < 2 or sl.size() != n or at.size() != n * 3:
+		return false
+	var near: float = u.depth() + 10.0   # (up at the front: from within this of its head, each to his place)
+	var cum := PackedFloat32Array()   # each trail point's way back from the head
+	cum.resize(tl.size())
+	cum[tl.size() - 1] = 0.0
+	for j in range(tl.size() - 2, -1, -1):
+		cum[j] = cum[j + 1] + tl[j].distance_to(tl[j + 1])
+	var fw: Vector2 = u.facing()
+	var rt := Vector2(-fw.y, fw.x)
+	var hd: float = u.depth() * 0.5 + 10.0
+	var hw: float = u.width() * 0.5 + 10.0
+	var rot: float = u.angle + PI * 0.5
+	var a := PackedFloat32Array()
+	a.resize(n * 3)
+	var any := false
+	for i in n:
+		var s: Vector2 = sl[i].rotated(rot) + u.pos
+		a[i * 3] = s.x
+		a[i * 3 + 1] = s.y
+		a[i * 3 + 2] = u.angle
+		var p := Vector2(at[i * 3], at[i * 3 + 1])
+		var d: Vector2 = p - u.pos
+		if absf(d.dot(fw)) <= hd and absf(d.dot(rt)) <= hw:
+			continue   # (at the block already)
+		# where along the way he is: the nearest point of it
+		var best := INF
+		var back := 0.0
+		var side := 0.0   # (how far to the side of it: he keeps it, so the column keeps its width)
+		for j in range(tl.size() - 1):
+			var s0: Vector2 = tl[j]
+			var sv: Vector2 = tl[j + 1] - s0
+			var l2: float = sv.length_squared()
+			var f: float = clampf((p - s0).dot(sv) / l2, 0.0, 1.0) if l2 > 0.0 else 0.0
+			var q: Vector2 = s0 + sv * f
+			var dd: float = p.distance_squared_to(q)
+			if dd < best:
+				best = dd
+				back = lerpf(cum[j], cum[j + 1], f)
+				var sn: Vector2 = sv.normalized().orthogonal() if l2 > 0.0 else Vector2.ZERO
+				side = clampf((p - q).dot(sn), -6.0, 6.0)
+		if back <= near:
+			continue   # (up at the front: to his place)
+		any = true
+		var want: float = back - TRAIL_LEAD
+		var k := tl.size() - 2
+		while k > 0 and cum[k] < want:
+			k -= 1
+		var seg: float = cum[k] - cum[k + 1]
+		var g: Vector2 = tl[k].lerp(tl[k + 1], clampf((cum[k] - want) / seg, 0.0, 1.0) if seg > 0.0 else 0.0)
+		var gs: Vector2 = tl[k + 1] - tl[k]
+		if gs.length_squared() > 0.0:
+			g += gs.normalized().orthogonal() * side
+		a[i * 3] = g.x
+		a[i * 3 + 1] = g.y
+		a[i * 3 + 2] = (tl[k + 1] - tl[k]).angle()
+	if any:
+		crowd.world(u.id, a)
+	return any
 
 
 ## A column filing off (6.5): the rows whose places are not yet on the trail the head has ridden
