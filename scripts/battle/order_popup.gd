@@ -57,6 +57,9 @@ var _tab_of := {}   # kind of group -> the tab last used for it
 var _at := Vector2.ZERO   # where it was opened (screen)
 var _clear := Rect2()     # the group on the screen: the pop-up opens beside it, not over it
 var _placed_size := Vector2.ZERO
+var _moved := false          # dragged by you: it stays where you put it until it closes
+var _grab := Vector2.ZERO    # where on the pop-up it was taken hold of
+var _grabbing := false
 
 
 func _ready() -> void:
@@ -65,6 +68,7 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	draw.connect(func() -> void: Parchment.draw_edges(self))
 	visible = false
+	gui_input.connect(_drag)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 0)
 	add_child(box)
@@ -154,6 +158,8 @@ func open(u, at: Vector2, keep_clear := Rect2()) -> void:
 	visible = true
 	_at = at
 	_clear = keep_clear
+	_moved = false
+	_grabbing = false
 	_place()
 
 
@@ -308,11 +314,29 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+## Dragged by its frame: anywhere on it but its buttons, tabs and boxes (your words, 13 Dec 2026:
+## "should be able to drag this tab."). It stays where you let go, on the screen, until it closes.
+func _drag(event: InputEvent) -> void:
+	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+		_grabbing = event.pressed
+		_grab = (event as InputEventMouseButton).position
+		accept_event()
+	elif event is InputEventMouseMotion and _grabbing:
+		_moved = true
+		position += (event as InputEventMouseMotion).position - _grab
+		_place()
+		accept_event()
+
+
 ## Beside where it was opened, fitted to its contents and kept on the screen.
 func _place() -> void:
 	reset_size()
 	var vp := get_viewport().get_visible_rect().size
 	var room := Rect2(Vector2(8, 70), vp - Vector2(16, 78))
+	if _moved:
+		position = position.clamp(room.position, room.end - size)   # (where you put it, still on the screen)
+		_placed_size = size
+		return
 	var p := _at + Vector2(28, -size.y * 0.35)
 	if _clear.size != Vector2.ZERO:
 		# beside the group: right of it, left of it, above it or below it, whichever fits first
