@@ -294,6 +294,33 @@ func _make_settings() -> void:
 		if battle != null:
 			battle.preview_speech())
 	box.add_child(pb)
+	# how loud (your words, 13 Dec 2026: "also add settings where you can change volume of sounds"): the
+	# same three as on the main menu's Settings page, kept in the same store
+	for row in [["master", "Sound"], ["ui", "Menu sounds"], ["battle", "Battle sounds"]]:
+		var line := HBoxContainer.new()
+		line.add_theme_constant_override("separation", 8)
+		var name_l := _label(15)
+		name_l.text = row[1]
+		name_l.custom_minimum_size = Vector2(120, 0)
+		line.add_child(name_l)
+		var sl := HSlider.new()
+		sl.min_value = 0
+		sl.max_value = 100
+		sl.step = 10
+		sl.focus_mode = Control.FOCUS_NONE
+		sl.custom_minimum_size = Vector2(170, 22)
+		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		line.add_child(sl)
+		var pct := _label(15)
+		pct.custom_minimum_size = Vector2(46, 0)
+		line.add_child(pct)
+		var key: String = row[0]
+		sl.value_changed.connect(func(v: float):
+			pct.text = "%d%%" % roundi(v)
+			Rules.Settings.put("sound", key, roundi(v))
+			apply_volumes())
+		box.add_child(line)
+		_volumes[key] = [sl, pct]
 	# leaving the battle for the main menu: asked twice, as the battle is lost (no saves yet)
 	var gap := Control.new()
 	gap.custom_minimum_size = Vector2(0, 6)
@@ -312,6 +339,20 @@ func _make_settings() -> void:
 	_set_panel.visibility_changed.connect(func(): quit.text = "Quit to main menu")
 	box.add_child(quit)
 	add_child(_set_panel)
+
+
+var _volumes := {}   # sound key -> [its slider, its percent label]
+
+
+## Each sound bus as loud as its setting (as the main menu does).
+static func apply_volumes() -> void:
+	for pair in [["Master", "master"], ["UI", "ui"], ["Battle", "battle"]]:
+		var i := AudioServer.get_bus_index(pair[0])
+		if i == -1:
+			continue
+		var v: float = float(Rules.Settings.get_v("sound", pair[1])) / 100.0
+		AudioServer.set_bus_mute(i, v <= 0.0)
+		AudioServer.set_bus_volume_db(i, linear_to_db(maxf(v, 0.0001)))
 
 
 func _apply_setting(what: String, on: bool) -> void:
@@ -373,6 +414,10 @@ func _place_settings(top_panel: Control) -> void:
 		_checks["enemy_bars"].visible = battle.net == null   # (against a friend: always hidden, for both)
 		for what in _checks:
 			_checks[what].set_pressed_no_signal(_now(what))
+		for key in _volumes:
+			var v: int = int(Rules.Settings.get_v("sound", key))
+			_volumes[key][0].set_value_no_signal(v)
+			_volumes[key][1].text = "%d%%" % v
 		_set_panel.reset_size()
 
 

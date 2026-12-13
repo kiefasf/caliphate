@@ -304,7 +304,7 @@ func _process(_delta: float) -> void:
 	# (fire orders grey out while the archers are empty, and come back once they can shoot: 9.2)
 	if visible and unit != null and bool(unit.ammo_lock) != _lock_seen:
 		_fill()
-	if visible and (unit == null or not unit.is_active()):
+	if visible and (unit == null or not unit.takes_orders()):
 		close()
 
 

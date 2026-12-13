@@ -76,6 +76,8 @@ var reform_len := 0.0     # seconds the walk to the new places takes
 var run_clear := 0.0      # running and stopped: seconds spent re-forming
 var run_from := Vector2.ZERO   # where it broke and began to run
 var run_stop := false     # has run back far enough: standing, re-forming
+var run_best := 0.0       # how far on its way it has got at best (8.6): no headway for RUN_STALL and it stops
+var run_stall := 0.0      # seconds without headway
 var can_rally := true
 var fight_n0 := 0.0       # men it had when its present fight began (0: not in a fight)
 var clear_for := 0.0      # seconds with nobody touching or shooting it
@@ -125,6 +127,9 @@ var shift_serial := 0     # counts the changes (the men's pieces work each one o
 var form_at := {}         # forming line at a route's end: per edge ("front", "side", "rear"), when each
                           # of its riders reaches his place there (sorted battle times); empty when formed
 var form_end := 0.0       # when the last of them is in place
+var deep_col := false     # a route ended in a column gone straight in (6.5): once it touches the enemy it spreads along his line
+var spread_t := 0.0       # time since its line last grew a file each side
+var spread_end := -1.0e9  # till then its riders ride to their new places at a canter (6.5, 13 Dec 2026)
 var reform_d := {}        # foot re-forming: per edge, how far each man there has to walk (sorted)
 var join_with = null      # riding up to join this part of the same unit
 var heading := 0.0        # riders on the move: the way they ride (each faces it: 4.5)
@@ -159,6 +164,17 @@ func is_cav() -> bool:
 
 func is_active() -> bool:
 	return state != "gone" and state != "routing"
+
+
+## Re-forming after falling back (8.6): standing still, its men walking to their places.
+func reforming() -> bool:
+	return state == "routing" and run_stop and not fleeing
+
+
+## Takes orders: an active group, or one re-forming (an order cuts the re-forming short: 8.6, decided
+## 13 Dec 2026, "Player Issues a New Move Order Mid-Re-Form ... cancel the re-form timer").
+func takes_orders() -> bool:
+	return is_active() or reforming()
 
 
 func facing() -> Vector2:

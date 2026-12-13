@@ -197,8 +197,12 @@ func begin(dt: float, later: bool) -> void:
 		if k == 2 and (u.state == "fighting" or u.chasing):
 			foe_id = u.attack_target.id if u.attack_target != null and u.attack_target.state != "gone" else (u.engaged[0].id if not u.engaged.is_empty() else -1)
 		var catchup := 0.8 if k != 2 else 2.5
+		if battle.time < u.spread_end:
+			catchup = float(Rules.KINDS[u.type]["charge"])   # (a column spreading along an enemy's line: each rides on to his new place at the charge he came in at, 6.5; at a canter the riders 100 m back took 15 s to reach his line, found 13 Dec 2026)
 		if u.state == "routing":
 			catchup = 0.6   # re-forming: they walk back into their ranks
+			if u.run_stop:
+				catchup = float(Rules.KINDS[u.type]["walk"])   # (stopped to re-form: each walks to his place at a walk, 8.6; at 0.6 m/s a man 40 m out took over a minute, found 13 Dec 2026)
 		an.append_array([u.id, u.pos.x, u.pos.y, u.angle, speed, mode, foe_id, dir.x, dir.y, press, catchup, Rules.files_of(n, u.shape()), 1.0 if flow else 0.0, 1.0 if u.loose and u.state != "routing" else 0.0, 1.0 if press == 0.0 and mode == M_SLOTS and _steps_up(u) else 0.0])
 		var ok := _step_up_foes(u)
 		for j in 6:
@@ -382,6 +386,13 @@ func join_men(t, at: PackedFloat32Array) -> void:
 	_ranks_seen[t.id] = t.ranks
 	_layout.erase(t.id)
 	# (the other groups, gone, are taken off the field at the next step: begin)
+
+
+## The group was moved on purpose (a column spreading along an enemy's line): its men keep
+## where they stand and go to their new places, nothing put right as a jump.
+func keep_place(u) -> void:
+	_was[u.id] = u.pos
+	_layout.erase(u.id)
 
 
 ## Still riding to their places in a new shape (a column formed or broken, a split, a join)?

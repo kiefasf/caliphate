@@ -12,6 +12,8 @@ var battle
 var men_zoom := 3.2
 var _puff: Texture2D
 var _last := {}   # group id -> [last place, way it is going]
+var _prev := {}   # group id -> [battle time, where its men were]
+var _pace := {}   # group id -> each man's pace, m/s
 var drawn := 0   # puffs drawn last frame (for the tests)
 
 
@@ -60,48 +62,69 @@ func _draw() -> void:
 			continue
 		var moving: bool = (u.state == "moving" and u.speed_now > 0.05) or u.state == "routing"
 		var fighting: bool = not u.engaged.is_empty()
-		if not moving and not fighting:
+		if not moving and not fighting and not _prev.has(u.id):
 			continue
 		var cav: bool = Rules.KINDS[u.type]["cav"]
-		if u.col and moving and u.trail.size() >= 2:
-			_draw_column_dust(u, tm)
+		# The dust rises from the men's own bodies, wherever they are, so it takes the shape they take
+		# (your words, 13 Dec 2026: "dust lines are not accurate, It's going across, rather than the
+		# shape they're taking": drawn from the group's outline, a band as wide as its line stood across
+		# empty ground while its riders were still coming up as a stream).
+		var at: PackedFloat32Array = battle.bodies.crowd.bodies(u.id) if battle.bodies != null else PackedFloat32Array()
+		var men: int = at.size() / 3
+		# each man's own pace since the battle last moved on: a man riding raises dust whatever his group
+		# is doing (riders riding up to their places along an enemy's line while the group fights)
+		var pv = _prev.get(u.id)
+		var pace := PackedFloat32Array()
+		if pv != null and (pv[1] as PackedFloat32Array).size() == at.size() and tm > float(pv[0]):
+			var was_at: PackedFloat32Array = pv[1]
+			var dtm: float = tm - float(pv[0])
+			var n0 := clampi(men / 11, 4, 90)
+			var ev0 := maxi(men / n0, 1)
+			pace.resize(n0)
+			for i in n0:
+				var k: int = mini(i * ev0 + (i * 7) % ev0, men - 1)
+				pace[i] = Vector2(at[k * 3] - was_at[k * 3], at[k * 3 + 1] - was_at[k * 3 + 1]).length() / dtm
+			_pace[u.id] = pace
+		elif pv != null and (pv[1] as PackedFloat32Array).size() == at.size() and _pace.has(u.id):
+			pace = _pace[u.id]   # (paused, or no step since the last frame: as they were going)
+		if pv == null or tm > float(pv[0]) or (pv[1] as PackedFloat32Array).size() != at.size():
+			_prev[u.id] = [tm, at]
+		if men == 0 or (not moving and not fighting and pace.is_empty()):
 			continue
-		var s: Vector2 = Rules.size_of(u.type, u.count(), u.shape())
-		var across: Vector2 = u.facing().orthogonal()
-		var n := clampi(int(s.x / 3.0), 4, 70)
-		if moving:
-			var back: Vector2 = -way.normalized() if way.length() > 0.05 else -u.facing()
-			var strength: float = clampf(u.speed_now / (3.0 if cav else 1.5), 0.35, 1.0) * (1.0 if cav else 0.6)
+		var n := clampi(men / 11, 4, 90)
+		var every := maxi(men / n, 1)
+		if moving or not pace.is_empty():
 			for i in n:
+				var k: int = mini(i * every + (i * 7) % every, men - 1)
+				var sp: float = pace[i] if i < pace.size() else u.speed_now
+				if sp < 0.3:
+					continue   # (standing: no dust)
+				var strength: float = clampf(sp / (3.0 if cav else 1.5), 0.35, 1.0) * (1.0 if cav else 0.6)
 				var h := fposmod(sin(float(i * 7 + u.id * 13) * 12.9898) * 43758.5453, 1.0)
 				var ph := fposmod(tm * 0.25 + h, 1.0)
-				var lat: float = (-0.5 + (i + h * 0.8) / n) * s.x
-				var p: Vector2 = u.pos + across * lat + back * (s.y * 0.3 + ph * (8.0 if cav else 5.0))
-				_draw_puff(p, 2.5 + ph * 5.0 + h * 1.5, (1.0 - ph) * 0.55 * strength)
+				var dir := Vector2.from_angle(at[k * 3 + 2])
+				var p: Vector2 = Vector2(at[k * 3], at[k * 3 + 1]) - dir * (1.5 + ph * (6.0 if cav else 4.0))   # rising behind him, drifting back
+				_draw_puff(p, 2.5 + ph * 4.5 + h * 1.5, (1.0 - ph) * 0.5 * strength)
 		if fighting:
-			var front: Vector2 = u.facing()
-			for i in n:
-				var h := fposmod(sin(float(i * 5 + u.id * 31) * 78.233) * 43758.5453, 1.0)
+			# where the men meet the enemy: only those within a few paces of an enemy group
+			var drawn_here := 0
+			for k in range(0, men, maxi(men / 300, 1)):
+				if drawn_here >= 70:
+					break
+				var b := Vector2(at[k * 3], at[k * 3 + 1])
+				var near := false
+				for e in u.engaged:
+					if battle._dist_to_block(b, e) < 3.0:
+						near = true
+						break
+				if not near:
+					continue
+				var h := fposmod(sin(float(k * 5 + u.id * 31) * 78.233) * 43758.5453, 1.0)
 				var ph := fposmod(tm * 0.18 + h, 1.0)
-				var lat: float = (-0.5 + (i + h) / n) * s.x
-				var p: Vector2 = u.pos + across * lat + front * (s.y * 0.5 + 0.5 - ph * 2.0)
+				var p: Vector2 = b + Vector2.from_angle(at[k * 3 + 2]) * (1.0 - ph * 2.0)
 				_draw_puff(p, 2.0 + ph * 4.0, (1.0 - ph) * 0.4)
+				drawn_here += 1
 
-
-## A column riding a route (6.5): the dust rises from under the riders all along the stream,
-## each puff drifting back along the ground they have ridden over.
-func _draw_column_dust(u, tm: float) -> void:
-	var men := Ride.men_of(u, tm)   # where the riders are this moment (the loose stream)
-	var n := clampi(men.size() / 11, 6, 90)
-	var every := maxi(men.size() / n, 1)
-	var strength: float = clampf(u.speed_now / 3.0, 0.35, 1.0)
-	for i in n:
-		var m: Vector3 = men[mini(i * every + (i * 7) % every, men.size() - 1)]
-		var h := fposmod(sin(float(i * 7 + u.id * 13) * 12.9898) * 43758.5453, 1.0)
-		var ph := fposmod(tm * 0.25 + h, 1.0)
-		var dir := Vector2.from_angle(m.z)
-		var p: Vector2 = Vector2(m.x, m.y) - dir * (1.5 + ph * 6.0)   # rising behind him, drifting back
-		_draw_puff(p, 2.5 + ph * 4.5 + h * 1.5, (1.0 - ph) * 0.45 * strength)
 
 
 func _draw_puff(p: Vector2, r: float, a: float) -> void:

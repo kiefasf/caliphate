@@ -212,13 +212,13 @@ func command(order: Dictionary) -> void:
 	if remote:
 		# (the friend's screen: the general's words show here; the host's battle carries it out)
 		var ru = unit_by_id(int(order.get("unit", -1)))
-		if ru != null and ru.is_active() and order.get("kind", "") != "general":
+		if ru != null and ru.takes_orders() and order.get("kind", "") != "general":
 			var near: bool = not messengers or _dist_to_block(ru.gen_pos, ru) <= Rules.SHOUT_DIST
 			_say(ru, Speech.general_says(ru, order, self, near))
 		net.send_order(order)
 		return
 	var u = unit_by_id(int(order.get("unit", -1)))
-	if u == null or not u.is_active():
+	if u == null or not u.takes_orders():
 		return
 	_seq += 1
 	order["seq"] = _seq
@@ -298,8 +298,10 @@ func unit_by_id(id: int):
 
 
 func _apply_order(u, o: Dictionary) -> void:
-	if not u.is_active() or int(o["seq"]) < u.order_seq:
+	if not u.takes_orders() or int(o["seq"]) < u.order_seq:
 		return
+	if u.reforming() and o["kind"] != "general":
+		_end_reform(u, "%s stop re-forming for a new order.")
 	u.order_seq = o["seq"]
 	if audio != null:
 		audio.order_heard(u, o["kind"])
@@ -344,6 +346,8 @@ func _apply_order(u, o: Dictionary) -> void:
 		_form_line(u, o["kind"] == "attack")
 	if o["kind"] in ["move", "attack", "arrange", "halt", "route", "split", "feign", "backstep", "wings"]:
 		u.join_with = null
+	if o["kind"] in ["move", "arrange", "halt", "route", "split", "join", "feign", "backstep", "wings"]:
+		u.deep_col = false   # (another order than attack: no more spreading along the enemy's line)
 	if u.shield and o["kind"] in ["move", "attack", "feign", "backstep", "wings"]:
 		# a group in shield wall can't move: it must leave the shield wall first (4.3)
 		_add_event_for(u.side, "%s are in shield wall: they must leave it before they can move." % u.name)
@@ -693,7 +697,7 @@ func _update_couriers(dt: float) -> void:
 			if to.length() <= step:
 				couriers.erase(c)
 				u.msg_free += 1
-				if not u.msg_queue.is_empty() and u.is_active():
+				if not u.msg_queue.is_empty() and u.takes_orders():
 					_send_messenger(u, u.msg_queue.pop_front())
 			else:
 				c["pos"] = c["pos"] + to.normalized() * step
@@ -861,6 +865,9 @@ func _step_first() -> void:
 	_update_push()
 	for u in units:
 		_update_unit_solid(u, dt)
+	_spread_columns(dt)
+	if floori(time / REGRID_EVERY) != floori((time - dt) / REGRID_EVERY):
+		_mend_ranks()
 	if bodies == null:
 		bodies = Bodies.new(self)
 
@@ -1607,6 +1614,32 @@ func _update_unit_solid(u, dt: float) -> void:
 	u.speed_now = 0.0
 
 
+## Falling back, would this step take its block off the field, or nearer than RUN_ROOM to one of its own groups?
+func _run_blocked(u, was_at: Vector2, was_angle: float) -> bool:
+	var f: Vector2 = u.facing()
+	var r := Vector2(-f.y, f.x)
+	for sx in [-0.5, 0.5]:
+		for sy in [-0.5, 0.5]:
+			if not field.in_bounds(u.pos + r * u.width() * sx + f * u.depth() * sy):
+				return true
+	var now_at: Vector2 = u.pos
+	var now_angle: float = u.angle
+	for o in units:
+		if o == u or o.side != u.side or not o.is_active() or now_at.distance_to(o.pos) > Vector2(u.w, u.d).length() + Vector2(o.w, o.d).length():
+			continue
+		var deep: float = _depth(u, o)
+		if deep <= -RUN_ROOM:
+			continue
+		u.pos = was_at
+		u.angle = was_angle
+		var before: float = _depth(u, o)
+		u.pos = now_at
+		u.angle = now_angle
+		if deep > before + 0.001:
+			return true
+	return false
+
+
 func _update_unit(u, dt: float) -> void:
 	if u.state == "gone":
 		return
@@ -1635,7 +1668,16 @@ func _update_unit(u, dt: float) -> void:
 				way = u.run_dir
 		if u.fleeing and u.run_to == Vector2.INF:
 			way = (camp_back[u.side] * 2.0 + way).normalized()
+		var was_at: Vector2 = u.pos
+		var was_angle: float = u.angle
 		_move_to(u, u.pos + way * 200.0, "charge", dt, true, Rules.RUN_SPEED)
+		if not u.fleeing and _run_blocked(u, was_at, was_angle):
+			# (8.6, decided 13 Dec 2026: at the edge of the field or one of their own groups they stop, "rather
+			# than pushing soldiers off the map or overlapping into friendly grids"; stopped long enough, they re-form there)
+			u.pos = was_at
+			u.angle = was_angle
+			u.speed_now = 0.0
+			u.run_stall = RUN_STALL   # (they stop now: pressing on, their men would squeeze in among the friends' ranks)
 		if not field.in_bounds(u.pos):
 			u.state = "gone"
 			_add_event_about(u, "%s have fled the field.")
@@ -1731,7 +1773,7 @@ func _update_unit(u, dt: float) -> void:
 		u.chasing = false   # he has stopped running: now it is a plain attack, or over
 	if u.attack_target != null:
 		var t = u.attack_target
-		if t.state == "gone" or (t.state == "routing" and not u.chasing):   # (riders too let a rout go: never chase, 12 Dec 2026)
+		if t.state == "gone" or (t.state == "routing" and not t.reforming() and not u.chasing):   # (riders too let a rout go: never chase, 12 Dec 2026; a group standing to re-form is no rout, 8.6)
 			u.attack_target = null
 			u.chasing = false
 		else:
@@ -2205,6 +2247,10 @@ func fit_box(u, a: Vector2, b: Vector2) -> Dictionary:
 ## Arrows reaching a group on foot with shields: up go the shields, on their own (9.1); they go
 ## on with their orders under them (9.2). Riders and archers raise none.
 func _under_arrows(u) -> void:
+	if u.reforming():
+		# shot at while re-forming: they stop re-forming and stand to (8.6, decided 13 Dec 2026: "or arrows
+		# hit it before the 30-second re-form timer finishes, immediately abort the re-form walk")
+		_end_reform(u, "%s are shot at while re-forming and stand to.")
 	if u.is_cav() or u.type == "archers" or u.state == "routing" or not u.touches.is_empty():
 		return
 	u.arrow_quiet = 0.0
@@ -2251,6 +2297,47 @@ func _lose(u, n: float, dead_share: float) -> void:
 ## A group runs, out of its player's control, when the enemy men touching it reach a ratio
 ## of its own (R: front 3, side 2, rear 1.5, by the worst edge touched), or when its losses
 ## reach the setting. A running group rallies after 2 minutes with no enemy within 300 m.
+const REGRID_EVERY := 2.0   # s: how often a group re-forming after falling back pairs its men with places again
+const RUN_STALL := 4.0     # s without headway falling back: the way back is blocked (estimate)
+const RUN_HEADWAY := 1.0   # m: headway that counts
+const RUN_ROOM := 1.5      # m: running back, they stop this short of one of their own groups
+
+## Run back far enough (or blocked): they stop and re-form (8.6). The block is laid clear of their own
+## groups (decided 13 Dec 2026: re-forming "rather than ... overlapping into friendly grids"): a running crowd
+## follows its men, and men pressed up against friends would otherwise draw places inside them that nobody
+## can reach. Only the places move; each man then walks to the place nearest him (no man jumps).
+func _stop_running(u) -> void:
+	u.run_stop = true
+	u.run_clear = 0.0
+	if _overlaps_friend(u):
+		var at: Vector2 = u.pos
+		var f: Vector2 = u.facing()
+		var ways: Array = [f, -f, Vector2(-f.y, f.x), Vector2(f.y, -f.x)]
+		var best := INF
+		var best_at: Vector2 = at
+		for w in ways:
+			var s := 0.25
+			while s < minf(best, 60.0):
+				u.pos = at + w * s
+				if not _overlaps_friend(u) and not _run_blocked(u, u.pos, u.angle):
+					best = s
+					best_at = u.pos
+					break
+				s += 0.25
+		u.pos = best_at
+		if bodies != null:
+			bodies.keep_place(u)
+	_regrid_men(u, false)   # (each man to the place nearest him: 8.6, 13 Dec 2026)
+
+
+## Does u stand in (or against) one of its own groups?
+func _overlaps_friend(u) -> bool:
+	for o in units:
+		if o != u and o.side == u.side and o.is_active() and u.pos.distance_to(o.pos) < Vector2(u.w, u.d).length() + Vector2(o.w, o.d).length() and _depth(u, o) > -0.5:
+			return true
+	return false
+
+
 func _update_running(dt: float) -> void:
 	for u in units:
 		if u.state == "gone":
@@ -2265,6 +2352,21 @@ func _update_running(dt: float) -> void:
 			# past their camp; then they stop, re-form, and take orders again
 			if not u.can_rally or u.fleeing:
 				continue
+			if not u.run_stop and u.bar < Rules.BAR_FLEE:
+				# the way back blocked (the edge of the field, or one of their own groups behind them): no
+				# headway for RUN_STALL and they stop there and re-form (8.6, decided 13 Dec 2026: "stop the
+				# backward movement at the obstacle and immediately start the 30-second re-form in place")
+				var way: float = -u.pos.distance_to(u.run_to) if u.run_to != Vector2.INF else u.pos.distance_to(u.run_from)
+				if u.run_stall < RUN_STALL:   # (at the edge of the field or a group of their own, it is RUN_STALL at once: _update_unit)
+					if way > u.run_best + RUN_HEADWAY:
+						u.run_best = way
+						u.run_stall = 0.0
+					else:
+						u.run_stall += dt
+				if u.run_stall >= RUN_STALL:
+					_stop_running(u)
+					_add_event_about(u, "%s can go back no further: they stop and re-form.")
+					continue
 			if u.bar >= Rules.BAR_FLEE:
 				# cut down as they go back: past the end of the bar, they flee the field
 				u.fleeing = true
@@ -2287,8 +2389,7 @@ func _update_running(dt: float) -> void:
 				var at_camp2: bool = (u.pos - camp_front[u.side]).dot(camp_back[u.side]) >= -u.depth() * 0.5
 				var inside: float = bodies.crowd.near(u.id, u.run_to.x, u.run_to.y, GATHER_R + sqrt(u.count() * 2.0))[0] if bodies != null else 0.0
 				if at_camp2 or inside >= GATHERED * u.count():
-					u.run_stop = true
-					u.run_clear = 0.0
+					_stop_running(u)
 					_add_event_about(u, "%%s stop %d m back and re-form." % roundi(u.pos.distance_to(u.run_from)))
 			elif not u.run_stop:
 				var run: float = u.pos.distance_to(u.run_from)
@@ -2299,11 +2400,22 @@ func _update_running(dt: float) -> void:
 						break
 				var at_camp: bool = (u.pos - camp_front[u.side]).dot(camp_back[u.side]) >= -u.depth() * 0.5
 				if at_camp or run >= Rules.RUN_BACK_MAX or (run >= Rules.RUN_BACK and not heels):
-					u.run_stop = true
-					u.run_clear = 0.0
+					_stop_running(u)
 					_add_event_about(u, "%%s stop %d m back and re-form." % roundi(run))
 			else:
+				if not u.touches.is_empty():
+					# touched while re-forming: they stop re-forming where they stand and fight (8.6, decided 13 Dec
+					# 2026: "If an enemy unit touches the group ... immediately abort the re-form walk")
+					_end_reform(u, "%s are attacked while re-forming and turn to fight.")
+					continue
 				u.run_clear += dt
+				# every 2 s while they re-form, and as it ends, each man is paired again with the place nearest
+				# him, rank by rank, left to right (found 13 Dec 2026: a man one file off with a neighbour already
+				# standing on his own place between him and his place could never get round him, the ranks before
+				# and behind being full; your pictures, "some of them end up staying like this"). Paired again, he
+				# takes the place where he stands and the neighbour steps a pace into the empty one.
+				if floori(u.run_clear / REGRID_EVERY) != floori((u.run_clear - dt) / REGRID_EVERY) or u.run_clear >= Rules.REFORM_TIME:
+					_regrid_men(u, false)
 				if u.run_clear >= Rules.REFORM_TIME:
 					u.run_clear = 0.0
 					u.run_stop = false
@@ -2640,6 +2752,17 @@ func _start_route(u, path: Array) -> void:
 	if not u.engaged.is_empty():
 		_add_event_for(u.side, "%s are fighting: they must get clear before they can ride a route." % u.name)
 		return
+	# A route drawn from the riders starts among them: its points inside their own block don't count,
+	# the column leaves toward the first one outside it (found 13 Dec 2026: drawn from their middle, the
+	# way out pointed back into their own ranks, the back rank led and stood boxed in behind the ranks
+	# waiting before it, and the column never drew out; your words: "Why can't the men on the rows
+	# closest to the direction route you've drawn start first and the other behind follow?")
+	if not u.col:
+		while path.size() > 2 and _dist_to_block(path[0], u) < 1.0:
+			path = path.slice(1)
+		if _dist_to_block(path[0], u) < 1.0 and _dist_to_block(path[1], u) >= 1.0:
+			path = path.slice(1)
+			path.push_front(u.pos)   # (one point left inside: the way out runs from their middle toward the next)
 	var from := Ride.men_of(u, time)
 	var start: Vector2 = u.pos + u.facing() * u.depth() * 0.5 if not u.col else u.pos + u.facing() * u.d * 0.5
 	if not u.col:
@@ -2647,7 +2770,7 @@ func _start_route(u, path: Array) -> void:
 		# front for a route ahead, of the rear for one behind, the end for one to the side (play,
 		# 9 Dec: always from the front, a route behind them took the head back through its own
 		# men while the rest rode out past the front to wait)
-		var to0: Vector2 = path[0] - u.pos
+		var to0: Vector2 = (path[0] if path[0].distance_to(u.pos) > 1.0 else path[1]) - u.pos
 		if to0.length() > 1.0:
 			to0 = to0.normalized()
 			var af := absf(to0.dot(u.facing()))
@@ -2655,9 +2778,11 @@ func _start_route(u, path: Array) -> void:
 			var reach := minf(u.width() * 0.5 / aside if aside > 0.001 else INF, u.depth() * 0.5 / af if af > 0.001 else INF)
 			start = u.pos + to0 * reach
 	var dir: Vector2 = path[0] - start
-	if dir.length() < 1.0:
+	if dir.length() < 1.0 or (not u.col and _dist_to_block(path[0], u) < 1.0):
 		dir = path[1] - path[0]
 	dir = dir.normalized()
+	if path.size() > 1 and _dist_to_block(path[0], u) < 1.0 and not u.col:
+		path = path.slice(1)   # (the head doesn't ride back into its own ranks for it)
 	u.col = true
 	u.col_stopped = false
 	u.route = path.duplicate()
@@ -2697,6 +2822,8 @@ func _form_line(u, deep := false) -> bool:
 	if deep:
 		u.ranks = ceili(float(u.count()) / mini(Ride.COL_FILES, u.count()))
 		u.wide = 0
+		u.deep_col = true   # (once it touches the enemy it spreads along his line: 13 Dec 2026)
+		u.spread_t = 0.0
 	u.col = false
 	u.col_stopped = false
 	u.pos = head - u.facing() * u.depth() * 0.5
@@ -2711,6 +2838,11 @@ func _form_line(u, deep := false) -> bool:
 	u.w = u.width()
 	u.d = u.depth()
 	_begin_shift(u, from, "fan", u.facing(), u.pos)
+	# (its middle moved on purpose, a column's length at once: each man rides to his place from where he
+	# is, none put there; found 13 Dec 2026, every rider of a column that stopped at the enemy jumped
+	# up to 80 m in one frame)
+	if bodies != null:
+		bodies.keep_place(u)
 	_add_event_for(u.side, ("%s keep their column, facing the way they rode." if deep else "%s form line, facing the way they rode.") % u.name)
 	return true
 
@@ -2757,6 +2889,217 @@ func _face_target(u, t) -> void:
 	u.d = u.depth()
 	_begin_shift(u, from, "face", u.facing(), u.pos)
 	_add_event_for(u.side, "%s turn to face %s." % [u.name, t.name])
+
+
+## A column gone straight in spreads along the enemy's line once it touches him (decided 13 Dec 2026,
+## 6.5). Your words: "they should attack as a column, touch as a column and then spread out", "use
+## existing grid logic to make it as smooth as possible", and on your picture of a column touching
+## a back line: "from here they must spread across the backline, not going further than the width
+## of the backline, the extra men arranging themselves in ranks behind one after the other."
+## Its grid grows a file on each side of the head as fast as a rider rides out to it at the charge he came in at, along his edge, never past
+## it; ranks as many as its men need; each rider goes to the place of his rank, front first, and
+## of his file, left to right (_regrid_men), so they come up from the column and out to the sides
+## without crossing, riding up to the enemy the moment they are near (3.4c).
+func _spread_columns(dt: float) -> void:
+	for u in units:
+		if not u.deep_col or u.col or not u.is_active() or u.state == "routing":
+			continue
+		var e = null
+		for t in u.touches:
+			if t["foe"].is_active() and t["foe"].state != "routing":   # (its front met his line: touching, or within the step up)
+				e = t["foe"]
+				break
+		if e == null:
+			continue   # (not touching yet: in it goes as a column)
+		# (as fast as a rider rides out to the side at the charge: a file each side every frontage / charge)
+		u.spread_t += dt * float(Rules.KINDS[u.type]["charge"]) / float(Rules.KINDS[u.type]["frontage"])
+		var add := int(u.spread_t)
+		if add < 1:
+			continue
+		u.spread_t -= add
+		if not _widen(u, e, add):
+			u.deep_col = false   # (as wide as his edge, or no room to grow: done)
+
+
+## The column's grid a file wider each side along e's edge that its front touches; false if it
+## can't grow (as wide as that edge already, or another group in the way).
+func _widen(u, e, add := 1) -> bool:
+	var head: Vector2 = u.pos + u.facing() * u.depth() * 0.5
+	var ef: Vector2 = e.facing()
+	var es := Vector2(-ef.y, ef.x)
+	var l := Vector2((head - e.pos).dot(es), (head - e.pos).dot(ef))
+	var hw: float = e.width() * 0.5
+	var hd: float = e.depth() * 0.5
+	var out: Vector2
+	var along: Vector2
+	var half: float
+	var off: float
+	var mid: Vector2
+	if absf(l.y) / maxf(hd, 0.1) >= absf(l.x) / maxf(hw, 0.1):
+		out = ef if l.y > 0.0 else -ef   # (his front or his back)
+		along = es
+		half = hw
+		off = l.x
+		mid = e.pos + out * hd
+	else:
+		out = es if l.x > 0.0 else -es   # (one of his sides)
+		along = ef
+		half = hd
+		off = l.y
+		mid = e.pos + out * hw
+	var n: int = u.count()
+	var now_files: int = Rules.files_of(n, u.shape())
+	var most: int = clampi(int(2.0 * half / float(Rules.KINDS[u.type]["frontage"])), 1, n)
+	if now_files >= most:
+		return false
+	var others: Array = []
+	var was := {}
+	for o in units:
+		if o != u and o != e and o.state != "gone" and o.state != "routing":
+			others.append(o)
+			was[o.id] = _depth(u, o)
+	var old := [u.pos, u.angle, u.ranks, u.wide]
+	var gap := maxf((head - mid).dot(out), 0.0)   # (its front stays as near his edge as it is)
+	u.angle = (-out).angle()
+	var f: int = mini(now_files + 2 * add, most)
+	while true:
+		u.wide = f
+		u.ranks = ceili(float(n) / f)
+		if f <= now_files or u.width() <= 2.0 * half + 0.01:
+			break
+		f -= 1
+	var w: float = u.width()
+	var c: float = clampf(off, -half + w * 0.5, half - w * 0.5) if w < 2.0 * half else 0.0
+	u.pos = mid + along * c + out * (gap + u.depth() * 0.5)
+	if f <= now_files or not _clear(u, others, was):
+		u.pos = old[0]
+		u.angle = old[1]
+		u.ranks = old[2]
+		u.wide = old[3]
+		return false
+	u.w = u.width()
+	u.d = u.depth()
+	# men of the line from now on (no change of shape that holds every rider back till the last is
+	# in place): each rides to his place in the grid and up to his enemy as soon as he is near
+	u.shift_from = PackedVector3Array()
+	u.form_at.clear()
+	_regrid_men(u)
+	u.spread_end = time + 1.0
+	return true
+
+
+## Men left off their places in a group on foot out of any fight, standing or marching in a plain block
+## (found 13 Dec 2026: re-forming cut short by a march, or men pressed against a friendly group, left a
+## few two to a place with a gap beside them): every 2 s each man is paired again with the place nearest
+## him, rank by rank, left to right, as while re-forming (your spec, 4.1: "if steering around a friend
+## puts Man A closer to Man B's assigned place than Man B is ... swap their assigned places"). Men on
+## their places keep them.
+func _mend_ranks() -> void:
+	if bodies == null:
+		return
+	for u in units:
+		if u.is_cav() or not (u.state == "idle" or u.state == "moving") or not u.touches.is_empty() or not u.engaged.is_empty():
+			continue
+		if u.col or u.deep_col or u.feign or u.bend != 0.0 or u.join_with != null or u.loose or u.regroup or u.reform_t < 1.0 or not u.shift_from.is_empty():
+			continue
+		var n: int = u.count()
+		var at: PackedFloat32Array = bodies.men_now(u)
+		if at.size() != n * 3 or n == 0:
+			continue
+		var slots := Ride.line_men(u.type, n, u.shape(), u.pos, u.angle)
+		var off := false
+		for i in n:
+			if Vector2(at[i * 3], at[i * 3 + 1]).distance_squared_to(Vector2(slots[i].x, slots[i].y)) > 0.25:
+				off = true
+				break
+		if off:
+			_regrid_men(u, false)
+
+
+## Re-forming cut short (8.6, decided 13 Dec 2026): by an enemy touching them, arrows, or a new order.
+## The men stand in their ranks as far as they have got, each paired with the place nearest him, and
+## the group takes orders again; nobody jumps to his place.
+func _end_reform(u, why: String) -> void:
+	u.run_clear = 0.0
+	u.run_stop = false
+	u.state = "idle"
+	u.run_check = 0.0
+	u.fight_n0 = 0.0   # (as at the end of re-forming: their next fight counts from the men they have then)
+	_regrid_men(u, false)
+	_add_event_about(u, why)
+
+
+## Each man of u to a place in its grid as it stands now: the men furthest forward to the front
+## rank, the next to the rank behind, and so on; in each rank left to right as they stand. Nobody
+## crosses another.
+## Also when a group stops falling back and re-forms (8.6; your words, 13 Dec 2026: "they fall back and
+## arrange themselves but some of them end up staying like this"): each man had run out his own way, and
+## the place with his number could be across the block, so the men walked across each other and jammed.
+func _regrid_men(u, keep_strikers := true) -> void:
+	if bodies == null:
+		return
+	var n: int = u.count()
+	var at: PackedFloat32Array = bodies.men_now(u)
+	if at.size() != n * 3:
+		return
+	var slots := Ride.line_men(u.type, n, u.shape(), u.pos, u.angle)
+	var f: Vector2 = u.facing()
+	var s := Vector2(-f.y, f.x)
+	var files: int = Rules.files_of(n, u.shape())
+	var men: Array = range(n)
+	men.sort_custom(func(a: int, b: int) -> bool: return Vector2(at[a * 3], at[a * 3 + 1]).dot(f) > Vector2(at[b * 3], at[b * 3 + 1]).dot(f))
+	var order := PackedFloat32Array()
+	order.resize(n)
+	var r := 0
+	while r * files < n:
+		var band: Array = men.slice(r * files, mini((r + 1) * files, n))
+		var sl: Array = range(r * files, mini((r + 1) * files, n))
+		band.sort_custom(func(a: int, b: int) -> bool: return Vector2(at[a * 3], at[a * 3 + 1]).dot(s) < Vector2(at[b * 3], at[b * 3 + 1]).dot(s))
+		sl.sort_custom(func(i: int, j: int) -> bool: return Vector2(slots[i].x, slots[i].y).dot(s) < Vector2(slots[j].x, slots[j].y).dot(s))
+		if r == 0 and keep_strikers and _keep_strikers(at, band, sl, slots, f, s, order):
+			r += 1
+			continue
+		for j in band.size():
+			order[sl[j]] = band[j]
+		r += 1
+	bodies.crowd.permute(u.id, order)
+	bodies.keep_place(u)
+
+
+## The front rank as the line widens: the riders at the enemy now (within 2 m of the foremost) keep
+## the places beside them, in their order across; the new places either side go to the riders
+## coming up behind, those on the left to the left. So nobody striking is sent away along his line
+## (found 13 Dec 2026: each widening gave the outer places to the men at the enemy, and only 2 to 9
+## ever struck). `band`, `sl`: the rank's men and places, both left to right. False if there is
+## nobody to keep or nobody coming up.
+func _keep_strikers(at: PackedFloat32Array, band: Array, sl: Array, slots: PackedVector3Array, f: Vector2, s: Vector2, order: PackedFloat32Array) -> bool:
+	var top := -INF
+	for m in band:
+		top = maxf(top, Vector2(at[m * 3], at[m * 3 + 1]).dot(f))
+	var front: Array = []
+	var rest: Array = []
+	for m in band:
+		if Vector2(at[m * 3], at[m * 3 + 1]).dot(f) > top - 2.0:
+			front.append(m)
+		else:
+			rest.append(m)
+	var k := front.size()
+	if k == 0 or rest.is_empty():
+		return false
+	var best_o := 0
+	var best_c := INF
+	for o in range(0, sl.size() - k + 1):
+		var c := 0.0
+		for j in k:
+			c += absf(Vector2(at[front[j] * 3], at[front[j] * 3 + 1]).dot(s) - Vector2(slots[sl[o + j]].x, slots[sl[o + j]].y).dot(s))
+		if c < best_c:
+			best_c = c
+			best_o = o
+	for j in k:
+		order[sl[best_o + j]] = front[j]
+	for j in rest.size():
+		order[sl[j if j < best_o else j + k]] = rest[j]
+	return true
 
 
 ## At the end of a route the riders charge whatever enemy stands before them, near enough.
@@ -2977,6 +3320,8 @@ func _start_rout(u, why: String) -> void:
 	u.run_from = u.pos
 	u.run_stop = false
 	u.run_to = Vector2.INF
+	u.run_best = -INF
+	u.run_stall = 0.0
 	u.run_check = 0.0
 	u.run_out = Vector2.INF
 	u.run_dir = Vector2.ZERO
@@ -3294,7 +3639,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_right_down = false
 				# a right-click on one of your groups (or its general) opens its orders (6.1)
 				var own = _own_at(get_global_mouse_position())
-				if popup != null and own != null and own.is_active() and (get_global_mouse_position() - _right_start).length() * _zoom() < 20.0:
+				if popup != null and own != null and own.takes_orders() and (get_global_mouse_position() - _right_start).length() * _zoom() < 20.0:
 					for o in units:
 						o.selected = o == own
 					popup.open(own, mb.position, _screen_rect(own))
@@ -3332,7 +3677,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_A:
 				if key.ctrl_pressed:
 					for u in units:
-						u.selected = mine(u) and u.is_active()
+						u.selected = mine(u) and u.takes_orders()
 
 
 func _finish_select(end_screen: Vector2, add: bool) -> void:
@@ -3421,7 +3766,7 @@ func _draw_all() -> void:
 				if bk != Vector2.ZERO:
 					# (a plain triangle: one so small, so far out on the map, fails to triangulate as a polygon)
 					draw_primitive(PackedVector2Array([tip, tip + bk.rotated(0.45), tip + bk.rotated(-0.45)]), PackedColorArray([Color(0.95, 0.82, 0.45, 0.6)]), PackedVector2Array())
-		if not u.selected or not u.is_active():
+		if not u.selected or not u.takes_orders():
 			continue
 		if u.attack_target != null:
 			draw_line(u.pos, u.attack_target.pos, Color(1, 0.3, 0.2, 0.7), 2.0 / z)
@@ -3818,7 +4163,13 @@ func _draw_unit(u, z: float) -> void:
 	var under := 1.0 - _map_amount(u, z)
 	if u.col and not routing and not pieces:
 		# a column on a route (6.5): a band along the ground it rides over, the head marked
-		var s := Ride.samples(u.trail, 0.0, 3.0, int(Ride.column_length(u) / 3.0) + 1)
+		# no longer than the way its head has ridden: the rows behind are still standing where they were,
+		# let go one by one as the head goes on (found 13 Dec 2026: the band was the whole column the moment
+		# the order came, reaching back past the riders still in their block)
+		var ridden := 0.0
+		for i in range(1, u.trail.size()):
+			ridden += u.trail[i].distance_to(u.trail[i - 1])
+		var s := Ride.samples(u.trail, 0.0, 3.0, int(minf(Ride.column_length(u), ridden) / 3.0) + 1)
 		var line := PackedVector2Array()
 		for i in range(0, s.size(), 2):
 			line.append(s[i])
@@ -4104,16 +4455,19 @@ func _settle_symbols(z: float) -> void:
 	for u in units:
 		sig.append_array([u.pos.x, u.pos.y, u.angle, u.men, 1.0 if u.spotted else 0.0, float(u.state.hash()), 1.0 if u.col else 0.0, u.ranks])
 	if sig == _settled_sig:
+		if _circles_at != time and _map_amount(null, z) > 0.0:
+			_settle_circles(z)   # (the men drawn as circles move on while their group stands: only they, once a step)
 		return
 	_settled_sig = sig
 	map_off.clear()
 	map_shapes.clear()
+	map_circles.clear()
 	if _map_amount(null, z) <= 0.0:
 		return
 	var tilt := _tilt()
 	var list: Array = []   # [group, shape, its box round it]
 	for u in units:
-		if u.state != "gone" and u.spotted and not u.col and not _standing_column(u):   # (running groups too: an enemy is never drawn inside one. A column is drawn at its true size: nothing to nudge)
+		if u.state != "gone" and u.spotted and not u.col and not _standing_column(u) and not _riders_strung_out(u):   # (riders drawn where their men are, a circle a small group, are not nudged either: their circles meet the enemy's symbol and stop at its edge, so they touch at every zoom; 13 Dec 2026. Running groups too: an enemy is never drawn inside one. A column is drawn at its true size: nothing to nudge)
 			var lift := 0.0
 			if tilt < 0.999:
 				lift = float(_boxes(u, z)["s"]) * 0.45 / tilt
@@ -4172,6 +4526,64 @@ func _settle_symbols(z: float) -> void:
 	for e in list:
 		var o: Vector2 = map_off.get(e[0].id, Vector2.ZERO)
 		map_shapes.append([_moved(e[1], o), Rect2(e[2].position + o, e[2].size), e[0]])
+	_settle_circles(z)
+
+
+## Riders drawn where their men are (a circle a small group of 50) are kept clear of every other group's
+## drawing, as the symbols are of each other: a circle that would lie on another group's symbol or circle
+## goes back the way its group came till it is right up against it (your words, 13 Dec 2026: "add
+## invisible barriers every scale consistently so drawings don't overlap ... These barriers are for drawings
+## only"; "it must seem like they are touching the enemy but not phasing over them"). Only the drawing moves.
+var map_circles := {}   # group id -> [its circles, their radius]
+var _circles_at := -1.0   # the battle time they were placed at
+func _settle_circles(z: float) -> void:
+	map_circles.clear()
+	_circles_at = time
+	if bodies == null:
+		return
+	for u in units:
+		if u.state == "gone" or u.state == "routing" or not u.spotted or not (u.col or _standing_column(u) or _riders_strung_out(u)):
+			continue
+		var n: int = u.count()
+		var men: PackedFloat32Array = bodies.men_now(u)
+		if n == 0 or men.size() != n * 3:
+			continue
+		var s: float = float(_boxes(u, z)["s"]) if u.col else maxf(MAP_PX / minf(z, 1.2), Ride.HEAD_ROWS * float(Rules.KINDS[u.type]["rank_depth"]))
+		var rad: float = s * 0.5 * 0.46
+		var back: Vector2 = -u.facing()   # (the way it came)
+		var placed := PackedVector2Array()
+		for c0 in _mark_spots(u, men, n):
+			var c: Vector2 = c0
+			var tries := 0
+			while tries < 100 and _circle_blocked(c, rad, u.id):
+				c += back * rad
+				tries += 1
+			if tries > 0:
+				var on: Vector2 = c - back * rad
+				var off: Vector2 = c
+				for it in 8:
+					var mid: Vector2 = (on + off) * 0.5
+					if _circle_blocked(mid, rad, u.id):
+						on = mid
+					else:
+						off = mid
+				c = off
+			placed.append(c)
+		map_circles[u.id] = [placed, rad]
+
+
+## Would a circle here lie on another group's symbol or circle?
+func _circle_blocked(c: Vector2, rad: float, own: int) -> bool:
+	if _on_any_symbol(c, rad):
+		return true
+	for id in map_circles:
+		if id == own:
+			continue
+		var r2: float = map_circles[id][1]
+		for q in map_circles[id][0]:
+			if c.distance_squared_to(q) < (rad + r2) * (rad + r2):
+				return true
+	return false
 
 
 func _moved(poly: PackedVector2Array, by: Vector2) -> PackedVector2Array:
@@ -4208,7 +4620,7 @@ func _draw_symbol(u, z: float, shadow: bool) -> void:
 	if u.col and not routing:
 		_draw_column_symbol(u, shadow, s, col, a, px)
 		return
-	if _standing_column(u) and not routing:
+	if (_standing_column(u) or _riders_strung_out(u)) and not routing:
 		# riders standing as a column (the end of a route, Cancel, Halt): the same stream of rider
 		# marks as when they ride, along their true length, straight back from the head (found
 		# 12 Dec 2026: drawn by their depth, a column 100 m long became one drum 100 m across)
@@ -4705,6 +5117,28 @@ func _draw_sign(type: String, r: Rect2, a: float, px: float) -> void:
 const MEN_PER_DOT := 25
 
 ## Riders standing as a column, not riding: narrower than deep (a line of riders is never so).
+## Riders many of whom are still well outside their block (a column stopped at the enemy, the men behind
+## still riding up; a line widening along his): on the map they are drawn where their men are, a circle a
+## small group, not as one symbol at the block (found 13 Dec 2026: the moment the column stopped, the map
+## snapped to one rider symbol at the enemy with 150 m of riders still coming). Worked out once a step.
+var _strung := {}   # group id -> [battle time, strung out]
+func _riders_strung_out(u) -> bool:
+	if not u.is_cav() or u.col or bodies == null:
+		return false
+	var had = _strung.get(u.id)
+	if had != null and had[0] == time:
+		return had[1]
+	var men: PackedFloat32Array = bodies.men_now(u)
+	var n: int = men.size() / 3
+	var out := 0
+	for i in range(0, n, 4):
+		if _dist_to_block(Vector2(men[i * 3], men[i * 3 + 1]), u) > 5.0:
+			out += 1
+	var strung: bool = n > 0 and out * 4 > n * 0.05
+	_strung[u.id] = [time, strung]
+	return strung
+
+
 func _standing_column(u) -> bool:
 	return not u.col and not u.loose and Rules.KINDS[u.type]["cav"] and u.depth() > u.width() * 2.0
 
@@ -4715,7 +5149,37 @@ func _draw_column_symbol(u, shadow: bool, s: float, col: Color, a: float, px: fl
 	var count := maxi(ceili(u.men / MEN_PER_DOT), 1)
 	var dot := s * 0.5
 	var step := maxf(dot * 0.32, length / count)   # three abreast, a little out of step
-	var pts := Ride.samples(u.trail if trail.is_empty() else trail, dot * 0.5, step, count)
+	var n: int = u.count()
+	var men: PackedFloat32Array = bodies.men_now(u) if bodies != null else PackedFloat32Array()
+	if n > 0 and men.size() == n * 3:
+		# one mark for each small group of men standing together, at its middle: it goes where they go (your
+		# words, 13 Dec 2026: "it snaps into this look. these green circles must slowly form a column based
+		# on the how the men are moving"; "One circle per small group of soldiers"). Drawn along the route,
+		# the column stood finished the moment the order came, while its men were still forming it.
+		# (each circle placed once a step clear of every other group's drawing, right up against it where
+		# they meet: _settle_circles. Found 13 Dec 2026: put at the nearest edge of a symbol it lay on, the
+		# head was drawn through the enemy and past him)
+		var settled = map_circles.get(u.id)
+		var spots: PackedVector2Array = settled[0] if settled != null else _mark_spots(u, men, n)
+		for c0 in spots:
+			var c: Vector2 = c0
+			if shadow:
+				_cv.draw_circle(c + Vector2(3.0, 4.0) * px * _flip(), dot * 0.46, Color(0, 0, 0, 0.3 * a))
+				continue
+			_cv.draw_circle(c, dot * 0.46, Color(col, a))
+			_cv.draw_arc(c, dot * 0.46, 0.0, TAU, 14, Color(INK, a), 1.5 * px)
+		return
+	var way: PackedVector2Array = u.trail if trail.is_empty() else trail
+	# the stream begins where its head comes out of any other symbol, back along its own way (found 13 Dec
+	# 2026: at the enemy, the head lay deep in his symbol, drawn larger than life, and its marks were put at
+	# the nearest edge of it, his far side: the column was drawn reaching through him and past)
+	var first := dot * 0.5
+	while first < dot * 0.5 + 400.0:
+		var hp := Ride.samples(way, first, 1.0, 1)
+		if hp.is_empty() or not _on_any_symbol(hp[0], dot * 0.46):
+			break
+		first += dot * 0.25
+	var pts := Ride.samples(way, first, step, count)
 	var seed: float = u.id * 1.618
 	for i in count:
 		var p: Vector2 = pts[i * 2]
@@ -4735,6 +5199,58 @@ func _draw_column_symbol(u, shadow: bool, s: float, col: Color, a: float, px: fl
 ## with the group over the group"; as for the boxes: "touching each other but not fusing or getting
 ## on top of each other"). The symbols are drawn larger than life in map view, so without this a
 ## column riding past a group a few metres off was drawn across it.
+const MEN_PER_MARK := 50   # men to a circle where riders are drawn where they stand (your words, 13 Dec 2026: "increase number of men per circle so it reduces number of circles, while keeping it look good")
+## The middles of the small groups of men standing together, MEN_PER_MARK each: the men are cut in
+## two across the longer way they spread, again and again, till each part is small enough. Worked out
+## once a step.
+var _spots := {}   # group id -> [battle time, spots]
+func _mark_spots(u, men: PackedFloat32Array, n: int) -> PackedVector2Array:
+	var had = _spots.get(u.id)
+	if had != null and had[0] == time and (had[1] as PackedVector2Array).size() > 0:
+		return had[1]
+	var f: Vector2 = u.facing()
+	var r := Vector2(-f.y, f.x)
+	var pf := PackedFloat32Array()
+	var pr := PackedFloat32Array()
+	pf.resize(n)
+	pr.resize(n)
+	for i in n:
+		var p := Vector2(men[i * 3], men[i * 3 + 1])
+		pf[i] = p.dot(f)
+		pr[i] = p.dot(r)
+	var out := PackedVector2Array()
+	var todo: Array = [range(n)]
+	while not todo.is_empty():
+		var part: Array = todo.pop_back()
+		if part.size() <= MEN_PER_MARK:
+			var sum := Vector2.ZERO
+			for i in part:
+				sum += Vector2(men[i * 3], men[i * 3 + 1])
+			out.append(sum / part.size())
+			continue
+		var lo_f := INF
+		var hi_f := -INF
+		var lo_r := INF
+		var hi_r := -INF
+		for i in part:
+			lo_f = minf(lo_f, pf[i]); hi_f = maxf(hi_f, pf[i])
+			lo_r = minf(lo_r, pr[i]); hi_r = maxf(hi_r, pr[i])
+		var key: PackedFloat32Array = pf if hi_f - lo_f >= hi_r - lo_r else pr
+		part.sort_custom(func(a: int, b: int) -> bool: return key[a] < key[b])
+		var half: int = clampi(roundi(part.size() * 0.5 / MEN_PER_MARK) * MEN_PER_MARK, MEN_PER_MARK, part.size() - 1)   # (cut at a whole number of marks: every mark MEN_PER_MARK men, but one)
+		todo.append(part.slice(0, half))
+		todo.append(part.slice(half))
+	_spots[u.id] = [time, out]
+	return out
+
+
+func _on_any_symbol(c: Vector2, rad: float) -> bool:
+	for e in map_shapes:
+		if (e[1] as Rect2).grow(rad).has_point(c) and _on_shape(c, rad, e[0]):
+			return true
+	return false
+
+
 func _clear_of_symbols(c: Vector2, rad: float) -> Vector2:
 	var hit: Array = []
 	for e in map_shapes:
