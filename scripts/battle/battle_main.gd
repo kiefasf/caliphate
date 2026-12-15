@@ -138,6 +138,10 @@ func _ready() -> void:
 	split_bar.battle = battle
 	hud.add_child(split_bar)
 	battle.split_bar = split_bar
+	var shell_bar := preload("res://scripts/battle/shell_bar.gd").new()   # (drawing a shield shell, 7.4)
+	shell_bar.battle = battle
+	hud.add_child(shell_bar)
+	battle.shell_bar = shell_bar
 	var join_bar := preload("res://scripts/battle/join_bar.gd").new()   # (choosing the groups to join, 6.6c)
 	join_bar.battle = battle
 	hud.add_child(join_bar)

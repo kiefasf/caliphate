@@ -18,6 +18,7 @@ const ArrowsBar = preload("res://scripts/ui/arrows_bar.gd")
 const Ride = preload("res://scripts/battle/ride.gd")
 const FootSplit = preload("res://scripts/battle/foot_split.gd")
 const FootJoin = preload("res://scripts/battle/foot_join.gd")
+const Shell = preload("res://scripts/battle/shell.gd")
 const Bodies = preload("res://scripts/battle/bodies.gd")
 const Speech = preload("res://scripts/battle/speech.gd")
 const BattleAudio = preload("res://scripts/battle/battle_audio.gd")
@@ -86,6 +87,8 @@ var _right_start := Vector2.ZERO
 
 func start(seed_value: int) -> void:
 	rng.seed = seed_value
+	_volley_rng.seed = seed_value   # (the arrows' picture its own dice: the battle stays the same, 7.5)
+	flights = []
 	field.generate(seed_value)
 	units.clear()
 	couriers.clear()
@@ -367,7 +370,7 @@ func _apply_order(u, o: Dictionary) -> void:
 		# remember the formation it has now, to go back to if this order is cancelled (6.7);
 		# a switch to another order starts from where the group stands then
 		u.last_order = o["kind"]
-		u.before = {"ranks": u.ranks, "shield": u.shield, "both": u.both, "engage": u.engage}
+		u.before = {"ranks": u.ranks, "shield": u.shield, "both": u.both}
 	match o["kind"]:
 		"join_foot":
 			_join_foot(u, o)   # (foot join, 6.6c)
@@ -379,18 +382,37 @@ func _apply_order(u, o: Dictionary) -> void:
 				u.has_move = false
 				u.attack_target = null
 				u.fast = false
+		"shell":
+			# the shield shell (7.4, Part 4): its legs, and the enemy it faces or -1 (out); no legs: lowered
+			var legs: Array = Shell.unpack(o.get("legs", []))
+			var why: String = Shell.why_not(u)
+			var tg = unit_by_id(int(o.get("target", -1))) if int(o.get("target", -1)) >= 0 else null
+			if legs.is_empty():
+				_shell_off(u, "")
+			elif why != "":
+				_add_event_for(u.side, "%s can't make the shell: %s." % [u.name, why])
+			elif not Shell.core_left(u, legs):
+				_add_event_for(u.side, "%s can't make the shell: no men would be left inside it." % u.name)
+			elif tg != null and (tg.side == u.side or not tg.is_active() or tg.state == "routing"):
+				_add_event_for(u.side, "%s can't face that group with the shell: it is gone or running." % u.name)
+			else:
+				u.shell = legs
+				u.shell_target = tg.id if tg != null else -1
 		"both":
 			u.both = bool(o["on"])
-		"engage":
-			# the slider (7.3): push only when we outnumber them, hold when at least even
-			var want: String = o["setting"]
-			var r: float = front_ratio(u)
-			if want == "push" and r <= 1.0:
-				_add_event_for(u.side, "%s can't push: they don't outnumber the enemy before them." % u.name)
-			elif want == "hold" and r < 1.0:
-				_add_event_for(u.side, "%s can't hold: the enemy outnumbers them, they can only give ground." % u.name)
+		"stance":
+			# HOLD, PUSH or neither, and PUSH's Force (7.3): only while an enemy touches them; in shield wall they can't push
+			var want: String = o["stance"]
+			if not in_contact(u):
+				_add_event_for(u.side, "%s are no longer touching the enemy: the order is dropped." % u.name)
+			elif want == "push" and u.shield:
+				_add_event_for(u.side, "%s are in shield wall: they can't push." % u.name)
 			else:
-				u.engage = want
+				if want != u.stance:
+					u.cleared.clear()
+					u.push_owed = 0.0
+				u.stance = want
+				u.force = clampf(float(o.get("force", 1.0)), 0.0, 1.0) if want == "push" else 1.0
 		"wings":
 			# the Roman way (Ilipa): the centre holds, the ends march forward file by file to
 			# the place clicked, a U open toward the enemy (6.4c). Foot only.
@@ -643,7 +665,12 @@ func _kill(u, edge: String, pressed := true, foe = null, forecast := false, ride
 ## Row depth (13 Dec 2026, the next update, Part 1): a group's rows as a decimal, its men over its files, so
 ## it drains smoothly as men fall.
 func eff_rows(u) -> float:
-	return u.men / float(maxi(Rules.files_of(u.count(), u.shape()), 1))
+	var files: int = maxi(Rules.files_of(u.count(), u.shape()), 1)
+	if u.shell.is_empty():
+		return u.men / float(files)
+	# (your words: "excludes any outer rows/columns turned sideways or backward by Dynamic Shielding")
+	var c: Vector3i = Shell.counts(u, shell_target_of(u))
+	return maxf(u.men - c.y, 0.0) / float(maxi(files - c.z, 1))
 
 
 ## The stances (Part 2): what HOLD and PUSH do to the front blows a group gives (out) and takes (in).
@@ -668,6 +695,12 @@ func stance_in(u) -> float:
 func front_factor(u, foe, t: Dictionary) -> float:
 	if t["edge"] != "front" or t["foe_edge"] != "front" or _edge_for(u, "front") != "front":
 		return 1.0
+	# shell men (7.4, Part 4): struck on their front while the group's edge toward him is not its front, they are men of
+	# the shell turned to him; they fight at HOLD, and no rows stand behind them
+	var u_shell: bool = not u.shell.is_empty() and String(t.get("my_block", "front")) != "front"
+	var f_shell: bool = not foe.shell.is_empty() and String(t.get("foe_block", "front")) != "front"
+	if u_shell or f_shell:
+		return (Rules.HOLD_OUT if f_shell else stance_out(foe)) * (Rules.HOLD_IN if u_shell else stance_in(u))
 	return eff_rows(foe) / maxf(eff_rows(u), 0.01) * stance_out(foe) * stance_in(u)
 
 
@@ -758,8 +791,11 @@ func _update_generals(dt: float) -> void:
 
 var dbg_adv_us := 0.0
 func _process(delta: float) -> void:
+	_volley_frame()
 	if splitting():
 		_split_frame(delta)
+	if shelling():
+		_shell_frame(delta)
 	if joining() and _join_view != null:
 		_join_view.queue_redraw()   # (the groups move on while you choose)
 	if winner != -1 and _end_t < END_SLOW:
@@ -915,6 +951,7 @@ func _step_first() -> void:
 		u.w = u.width()
 		u.d = u.depth()
 	_find_contacts()
+	_update_shells()
 	_update_push()
 	for u in units:
 		_update_unit_solid(u, dt)
@@ -1089,6 +1126,9 @@ func _touch_list(u, foe, ea: String, eb: String, ha: Array, hb: Array) -> Array:
 			if not by.has(k):
 				by[k] = {"foe": foe, "edge": k.get_slice("|", 0), "foe_edge": k.get_slice("|", 1), "foe_men": 0.0, "my_men": 0.0, "block": false}
 			by[k]["my_men"] += hb[e]
+	for t in by.values():
+		t["my_block"] = ea   # (the groups' own edges toward each other, for the shell: front_factor)
+		t["foe_block"] = eb
 	return by.values()
 
 
@@ -1416,6 +1456,8 @@ func _clear(u, others: Array, was: Dictionary) -> bool:
 	for o in others:
 		# not touching it before: it may not touch it now; touching it: no deeper than it was
 		var limit: float = maxf(float(was[o.id]), 0.0) + 0.001 if was.has(o.id) else 0.0
+		if o.dent > 0.0 and o.side != u.side and u.state == "fighting":
+			limit = maxf(limit, o.dent + 0.05)   # (into the files of his it has pushed back, as far as they stand back: the stair-step seam, 7.3 Part 3)
 		if _depth(u, o) > limit:
 			return false
 	return true
@@ -1842,7 +1884,7 @@ func _update_unit(u, dt: float) -> void:
 		# (giving ground is yielding when pushed: a group not pushed back closes a gap the enemy opens, as
 		# a whole block, so it follows a U's centre in. Found 12 Dec 2026: it followed only by its men
 		# walking off their places, loose, which the grid forbids, 3.4f)
-		if not u.shield and not u.halted and (u.engage != "give" or u.push > -0.01) and u.bend <= 0.0:
+		if not u.shield and not u.halted and u.stance != "hold" and u.push > -0.01 and u.bend <= 0.0:   # (HOLD is locked on its line and never steps forward, 7.3, 15 Dec 2026; the others close the last few metres to stand shield to shield)
 			# met at a few metres: the front ranks close until they stand shield to shield
 			# (each side half the gap, on top of any pushing)
 			var gap := _front_gap(u)
@@ -1988,110 +2030,237 @@ func _threatens(t: Dictionary) -> bool:
 	return t["foe"].state != "routing" and _faces(t["foe"], t["foe_edge"])
 
 
-## Pushing (7.3). r = his men in the front ÷ ours (front_ratio, below). Above 1 the enemy pushes it back at v = 0.1 x (r - 1) m/s, at most
-## 0.3, and the pushers follow. A group on "hold" doesn't push; on "give" it steps back at
-## 0.1 m/s. Nothing moves during a pause. (The slider itself comes with the pop-up, step 4.)
-## Pushing and the slider (7.3). Your words, 9 Dec 2026: "the slider should grey out when another
-## enemy touches you from behind because you have no way of pushing or doing anything. Should
-## only be available during one group facing another." So a group may push, hold or give ground
-## only while it touches one enemy group alone, block front to block front (the groups' own
-## edges, not where a few men have curled round a corner), and that enemy touches no one else of
-## ours either. r counts only the men where the two fronts meet (decided 8 Dec 2026, built 9 Dec):
-## the men in the files of each group that stand along the stretch its front touches the other's
-## (your words, 9 Dec: "build it"); men out at the ends of a line, facing nobody, add nothing.
-## r = ours there ÷ his there. Any other enemy touching it anywhere, and its slider is greyed: it
-## can't push, hold or give ground. The enemy before it keeps his own slider while it is the only
-## group he fights, so he can still push it (10 Dec 2026: greying both, a group struck in the rear
-## was no longer pushed by the enemy before it, and that was not the rule). Only one of the two can
-## have r above 1, so both never push at once.
-## -1: not one against one (the slider is then not in use). Pauses count: the two lines still
-## face each other.
-func front_ratio(u) -> float:
-	var a = _only_foe(u)
-	if a == null or not (a in _front_foes(u)):
-		return -1.0
-	# (to a ten-thousandth: two groups of the same men and width are even, 1 to 1. Found 11 Dec 2026,
-	# 3.4e step b: the two blocks' corners, turned to their facings, gave 0.9999999 one way and
-	# 1.0000001 the other, so at even numbers one slider jumped to Push by itself and the other was
-	# forced to Give ground, and giving ground of one's own will was refused)
-	return snappedf(_men_at_front(u, a) / maxf(_men_at_front(a, u), 1.0), 0.0001)
+## HOLD and PUSH (7.3; your specification of 13 Dec 2026, Part 2, built 15 Dec 2026). Neutral (no button lit), a group
+## in contact stands on its line, fighting, its men stepping up into the places of the fallen, and never advances.
+## HOLD: the same, and its front kills both ways at 0.5. PUSH (with its Force, 0 to 1): its front kills out at
+## 1 + 0.25 Force and in at 1 + 0.15 Force (front_factor), and every time it has put out of the fight as many of
+## the enemy before it as stand in one rank of the files it touches, it steps forward a rank into the ranks it has
+## cleared and shoves those files back a rank, or, if they can't go back, presses into them (the squeeze, 3.4d).
+## (A rank: the struck group's own rank depth, 1.5 m on foot, 2.4 m riders; your figure "~1.1 m". At a whole rank the
+## files pushed back stand level with the next row of the rest, so the ties can shift onto it, Part 3.)
+## Both buttons can be lit only while an enemy touches the group, on any edge; when none does any more, or it falls
+## back or flees, both go dark and Force goes back to 100%. A group in shield wall can't push (4.3).
+const PUSH_PACE := 0.6   # m/s: a cleared rank is stepped into, and shoved back, at about this pace (estimate)
+const WHOLE_FRONT := 0.95   # the pusher covers this much of the front or more: the whole group is shoved back
 
 
-## The men of u in the files along the stretch of its front that a's block covers (every file
-## of a group holds the same men, so it is that share of the group).
-func _men_at_front(u, a) -> float:
-	return u.men * clampf(_overlap_len(u, a, "front") / maxf(u.w, 0.01), 0.0, 1.0)
+func rank_step(u) -> float:
+	return float(Rules.KINDS[u.type]["rank_depth"])
 
 
-## The one enemy group u is in contact with, if only one (men running away don't count).
-func _only_foe(u):
+## Touched by an enemy who is not running, on any edge.
+func in_contact(u) -> bool:
 	if u.state == "gone" or u.state == "routing":
-		return null
-	var one = null
-	for e in u.engaged:
-		if e.state == "routing" or e == one:
-			continue
-		if one != null:
-			return null
-		one = e
-	return one
-
-
-## The enemy groups u stands block front to block front with (still standing, not running).
-func _front_foes(u) -> Array:
-	var out: Array = []
+		return false
 	for t in u.touches:
-		if t.get("block", false) and t["edge"] == "front" and t["foe_edge"] == "front" and t["foe"].state != "routing" and not (t["foe"] in out):
-			out.append(t["foe"])
-	return out
+		if t["foe"].state != "routing":
+			return true
+	return false
 
 
-## Where the slider may stand (7.3): Push above 1 to 1 (and it moves there by itself when the
-## ratio rises above 1), Hold at 1 to 1 or more, below that only Give ground.
-func _update_engage() -> void:
+func _stance_off(u) -> void:
+	u.stance = ""
+	u.force = 1.0
+	u.cleared.clear()
+	u.push_owed = 0.0
+
+
+## The shield shell lowered (7.4, Part 4): its men turn back to the group's facing, back into its Effective Rows.
+## `why`: said in the log, or "" (you lowered it).
+func _shell_off(u, why: String) -> void:
+	if u.shell.is_empty():
+		return
+	u.shell = []
+	u.shell_target = -1
+	if why != "":
+		_add_event_for(u.side, "%s lower the shell: %s." % [u.name, why])
+
+
+## Each step (Part 6 guards): falling back or fleeing drops the shell; the enemy it faces gone or running, it is
+## dropped too, its men turning back.
+func _update_shells() -> void:
 	for u in units:
-		if u.state == "gone" or u.state == "routing":
-			u.ratio = -1.0
+		if u.shell.is_empty():
 			continue
-		var r: float = front_ratio(u)
-		if r >= 0.0:
-			if r > 1.0 and u.ratio <= 1.0:
-				u.engage = "push"
-			elif r < 1.0:
-				u.engage = "give"
-			elif r <= 1.0 and u.engage == "push":
-				u.engage = "hold"
-		u.ratio = r
+		if u.state == "gone" or u.state == "routing":
+			_shell_off(u, "")
+			continue
+		if u.shell_target >= 0:
+			var t = unit_by_id(u.shell_target)
+			if t == null or t.state == "gone" or t.state == "routing":
+				_shell_off(u, "the enemy they faced is gone")
+			continue
+		if Shell.why_not(u) != "" or not Shell.core_left(u, u.shell):
+			_shell_off(u, "too few men are left for it")
+
+
+func shell_target_of(u):
+	return unit_by_id(u.shell_target) if u.shell_target >= 0 else null
 
 
 func _update_push() -> void:
-	_update_engage()
 	for u in units:
 		u.push = 0.0
-	for b in units:
-		if b.state == "gone" or b.state == "routing":
+		if not in_contact(u):
+			if u.stance != "" or u.force != 1.0 or not u.cleared.is_empty() or u.push_owed > 0.0:
+				_stance_off(u)
+			if u.state == "gone" or u.state == "routing":
+				u.pushed_owed = 0.0
+				u.dent_owed = 0.0
+		elif u.shield and u.stance == "push":
+			_stance_off(u)
+	var v := PUSH_PACE * Rules.STEP
+	for u in units:
+		if u.state == "gone":
 			continue
-		var facing := false
-		var pushers: Array = []
-		for a in _front_foes(b):
-			facing = true
-			if a.engage == "push" and not a.shield and not a.feign:   # in shield wall it holds; stepping back into a U it pushes no one
-				pushers.append(a)
-		# giving ground of its own will (when outnumbered it is only pushed: below)
-		if b.engage == "give" and not b.shield and facing and b.ratio >= 1.0:
-			b.push = minf(b.push, -Rules.GIVE_GROUND)
-		# each pusher by his own count where the fronts meet (front_ratio), whether or not b's slider is
-		# greyed: the fastest sets the pace
-		var r := 0.0
-		for a in pushers:
-			r = maxf(r, a.ratio)
-		if r <= 1.0 or pushers.is_empty() or b.feign or b.bend > 0.0:   # (stepping back on purpose, or standing in a U, it is not shoved back as one block: a U's ends hold their ground and its centre gives way by stepping back; his men press in on their own (3.4b). Found 9 Dec 2026: counting the men where the fronts meet, the enemy before a thin U outnumbered its centre and shoved the whole U back, ends and all, so they never closed behind him)
+		# the stair-step seam (Part 3): the pushed files step back; out of the fight they walk back up into line
+		if u.dent_owed > 0.0 and u.state != "routing":
+			var back: float = minf(v, u.dent_owed)
+			u.dent_owed -= back
+			u.dent += back
+			if u.dent >= u.depth() - 0.01:
+				_seam_break(u)
+				continue
+		elif u.dent > 0.0 and (not in_contact(u) or u.state == "routing"):
+			u.dent = maxf(u.dent - Rules.walk_speed(u.type) * Rules.STEP, 0.0)   # (seam recovery, Part 3.5)
+		if u.state == "routing" or u.feign or u.bend > 0.0:
 			continue
-		var v: float = minf(Rules.PUSH_K * (r - 1.0), Rules.PUSH_MAX)
-		b.push = minf(b.push, -v)
-		for a in pushers:
-			if a.ratio > 1.0:
-				a.push = maxf(a.push, v)
+		if u.pushed_owed > 0.0:
+			var back: float = minf(v, u.pushed_owed)
+			u.pushed_owed -= back
+			u.push = -back / Rules.STEP
+		elif u.push_owed > 0.0 and u.stance == "push" and not u.shield:
+			var on: float = minf(v, u.push_owed)
+			u.push_owed -= on
+			u.push = on / Rules.STEP
+
+
+## The men of a pusher put some of b's men out at b's front: one rank of the files of b it touches cleared, it steps
+## in and shoves them back (above). Covering (nearly) all b's front, the whole group goes back; covering a part, only
+## those files, as one block: the stair-step seam (Part 3).
+func _clearing(b, a, out: float) -> void:
+	if a.stance != "push" or a.shield or out <= 0.0:
+		return
+	var span: Vector2 = _front_span(b, a)
+	var files: float = Rules.files_of(int(ceil(b.men)), b.shape()) * clampf((span.y - span.x) / maxf(b.w, 0.01), 0.0, 1.0)
+	if files < 0.5:
+		return
+	var whole: bool = span.y - span.x >= b.w * WHOLE_FRONT
+	var c: float = float(a.cleared.get(b.id, 0.0)) + out
+	while c >= files:
+		c -= files
+		var step: float = rank_step(b)
+		a.push_owed += step
+		if whole:
+			if not _blocked_behind(b, a, 0.0):
+				b.pushed_owed += step
+		else:
+			if b.dent + b.dent_owed <= 0.0:
+				b.dent_x0 = span.x
+				b.dent_x1 = span.y
+			else:
+				b.dent_x0 = minf(b.dent_x0, span.x)
+				b.dent_x1 = maxf(b.dent_x1, span.y)
+			if not _blocked_behind(b, a, b.dent + b.dent_owed):
+				b.dent_owed += step
+	a.cleared[b.id] = c
+
+
+## The stretch of b's front (across it, in b's own frame, from its centre) that a's block stands before, snapped
+## out to b's whole files.
+func _front_span(b, a) -> Vector2:
+	var rot: float = b.angle + PI / 2.0
+	var lo := INF
+	var hi := -INF
+	for c in [Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(0.5, 0.5), Vector2(-0.5, 0.5)]:
+		var p: Vector2 = a.pos + Vector2(c.x * a.w, c.y * a.d).rotated(a.angle + PI / 2.0)
+		var x: float = (p - b.pos).rotated(-rot).x
+		lo = minf(lo, x)
+		hi = maxf(hi, x)
+	var half: float = b.w * 0.5
+	var fr := float(Rules.KINDS[b.type]["frontage"])
+	lo = clampf(lo, -half, half)
+	hi = clampf(hi, -half, half)
+	lo = -half + floorf((lo + half) / fr + 0.001) * fr
+	hi = -half + ceilf((hi + half) / fr - 0.001) * fr
+	return Vector2(lo, minf(hi, half))
+
+
+## Something stands close behind b (one of its own, or another enemy, or the field's edge), so that shoved back a
+## rank it would walk into it: then it isn't shoved, it is pressed (the squeeze, 3.4d). `already`: metres it (or its
+## pushed files) stand back already.
+func _blocked_behind(b, by, already: float) -> bool:
+	var back: Vector2 = -b.facing()
+	var to: Vector2 = b.pos + back * (already + rank_step(b))
+	if not field.in_bounds(to + back * b.d * 0.5):
+		return true
+	var was: Vector2 = b.pos
+	for o in units:
+		if o == b or o == by or o.state == "gone" or o.state == "routing":
+			continue
+		if o.pos.distance_to(b.pos) > Vector2(b.w, b.d).length() + Vector2(o.w, o.d).length() + already:
+			continue
+		b.pos = to
+		var deep: float = _depth(b, o)
+		b.pos = was
+		if deep > -0.3 and deep > _depth(b, o) + 0.001:
+			return true
+	return false
+
+
+## Pushed past its last row (Part 3.4): the files pushed back have no row of the rest left to hold on to; the ties
+## snap and the group breaks in two (three, if the push went into its middle), each its own group with its own grid,
+## banner, colour, name, general and danger bar. Each part keeps its share of the men it had when the fight began
+## and of those lost since, so no part's danger bar starts afresh. They can join again (6.6c).
+func _seam_break(u) -> void:
+	var g := FootSplit.grid(u)
+	var fr := float(Rules.KINDS[u.type]["frontage"])
+	var half: float = u.w * 0.5
+	var f0: int = clampi(roundi((u.dent_x0 + half) / fr), 0, g.x)
+	var f1: int = clampi(roundi((u.dent_x1 + half) / fr), 0, g.x)
+	u.dent_owed = 0.0
+	if f1 <= f0 or (f0 == 0 and f1 == g.x):
+		u.dent = 0.0
+		return
+	var dent: float = u.dent
+	var parts: Array = []
+	for r in [[0, f0], [f0, f1], [f1, g.x]]:
+		if r[1] > r[0]:
+			parts.append([r[0], r[1], 0, g.y])
+	var n0: float = u.fight_n0
+	var men0: float = u.men
+	var bar0: float = u.bar
+	var at0: Vector2 = u.pos
+	var rot0: float = u.angle + PI / 2.0
+	var back: Vector2 = -u.facing()
+	var before: Array = units.duplicate()
+	u.dent = 0.0
+	_split_foot(u, {"grid": [g.x, g.y], "parts": parts, "forced": true})
+	var made: Array = [u]
+	for x in units:
+		if not (x in before):
+			made.append(x)
+	if made.size() < 2:
+		u.dent = dent
+		return
+	for x in made:
+		var share: float = x.men / maxf(men0, 1.0)
+		x.fight_n0 = n0 * share
+		x.bar = bar0
+		x.stance = ""
+		x.force = 1.0
+		x.cleared.clear()
+		x.push_owed = 0.0
+		x.pushed_owed = 0.0
+		x.dent = 0.0
+		x.dent_x0 = 0.0
+		x.dent_x1 = 0.0
+		# (the part pushed back stands where its files were pushed to)
+		var c: float = (x.pos - at0).rotated(-rot0).x
+		if c > -half + f0 * fr + 0.01 and c < -half + f1 * fr - 0.01:
+			x.pos += back * dent
+			x.move_target = x.pos
+	_add_event_for(u.side, "%s are pushed through: the files pushed back are cut off from the rest, and the group breaks apart into %s." % [made[0].name, ", ".join(made.map(func(x): return x.name))])
 
 
 ## Men put out of the fight (8.2, 8.3). Each enemy man in contact puts out k of ours a minute,
@@ -2118,7 +2287,10 @@ func _resolve_combat(dt: float) -> void:
 				var edge := _edge_for(u, t["edge"])
 				k = _kill(u, edge, true, foe, false, false, front_factor(u, foe, t))
 				dead = Rules.DEAD_FRONT if edge == "front" else Rules.DEAD_OTHER
-			_lose(u, float(t["foe_men"]) * k * dt / 60.0, dead)
+			var out: float = float(t["foe_men"]) * k * dt / 60.0
+			_lose(u, out, dead)
+			if u.state != "routing" and t["edge"] == "front" and t["foe_edge"] == "front":
+				_clearing(u, foe, out)   # (PUSH: a rank cleared, they step in, 7.3)
 
 
 ## Arrows (Game Design 9, 9.1, 9.2). Archers shoot only where they were ordered: at one group, or
@@ -2147,6 +2319,7 @@ func _ranged(dt: float) -> void:
 			if not u.fire_box.is_empty():
 				_shoot_box(u, dt)
 		_arrows_left(u, dt)
+	_spawn_volleys(dt)   # (the arrows you see, 7.5)
 
 
 ## Into their fire box (9.2): every group with men inside it, friend or enemy, takes the arrows,
@@ -2199,6 +2372,150 @@ func _arrows_left(u, dt: float) -> void:
 				_add_event_about(u, "%s have arrows again.")
 
 
+# ---------------------------------------------------------------- arrows you can see (7.5, Part 5)
+# Your words (13 Dec 2026): "spawn Live Archers × 0.10 visual arrow streaks per second ... flying from the live archers'
+# positions to random landing points inside the target group's grid or active fire-box boundaries"; within 133 m the
+# front 3 rows "launch low, fast, flat-arcing arrow streaks", rows 4+ "high-arcing arrows overhead"; 133-300 m all
+# "tall, parabolic arcing"; they "stick briefly into the grass/shields for 3 to 5 seconds before fading out"; they show
+# when shot by groups you see or landing where you see, "without revealing hidden enemy groups"; all on the battle's
+# own clock. Only a picture: the arrows that put men out are worked out as before (_shoot_box), each fraction of a man
+# carried over step to step, so none is lost on a short step. Their own dice, so the battle stays the same.
+
+const FLAT_SPEED := 60.0     # m/s, an arrow shot straight (estimate)
+const GRAVITY := 9.8
+const STICK := Vector2(3.0, 5.0)   # seconds an arrow stays stuck, then fades
+const FLIGHTS_MAX := 12000   # (a picture only: past this many in the air or stuck, the oldest go)
+var flights: Array = []      # each: [from, to, t0, flight time, apex height, gone at, seen whole]
+var _volley_rng := RandomNumberGenerator.new()
+var _volley_acc := {}        # group id -> arrows owed to the picture
+var _volley_view: Node2D = null
+
+
+## The arrows loosed over dt by every group shooting: Live Archers × 0.10 a second.
+func _spawn_volleys(dt: float) -> void:
+	if dt <= 0.0:
+		return
+	if not flights.is_empty() and (float(flights[0][5]) <= time or flights.size() > FLIGHTS_MAX):
+		flights = flights.filter(func(a): return float(a[5]) > time).slice(-FLIGHTS_MAX)
+	for u in units:
+		if not u.shooting or u.fire_box.is_empty() or u.state == "gone":
+			_volley_acc.erase(u.id)
+			continue
+		var owed: float = float(_volley_acc.get(u.id, 0.0)) + u.men * Rules.SHOTS_PER_MIN / 60.0 * dt
+		var n := int(owed)
+		_volley_acc[u.id] = owed - n
+		if n <= 0:
+			continue
+		var own: bool = u.side == me or u.spotted
+		var box: Dictionary = u.fire_box
+		var lands_seen: bool = own or _ground_seen(box["pos"])
+		if not own and not lands_seen:
+			continue
+		var at: PackedFloat32Array = bodies.crowd.bodies(u.id) if bodies != null else PackedFloat32Array()
+		var men: int = at.size() / 3
+		var files: int = maxi(Rules.files_of(maxi(men, 1), u.shape()), 1)
+		var f := Vector2.from_angle(float(box["angle"]))
+		var s := Vector2(-f.y, f.x)
+		var near: bool = u.pos.distance_to(box["pos"]) <= Rules.ARROW_NEAR   # (as the arrows that hit are worked out: arrow_chance)
+		for k in n:
+			var from: Vector2 = u.pos
+			var row := 0
+			if men > 0:
+				var i := _volley_rng.randi_range(0, men - 1)
+				from = Vector2(at[i * 3], at[i * 3 + 1])
+				row = i / files
+			var to: Vector2 = box["pos"] + f * (_volley_rng.randf() - 0.5) * float(box["d"]) + s * (_volley_rng.randf() - 0.5) * float(box["w"])
+			var d: float = maxf(from.distance_to(to), 1.0)
+			var tt: float
+			var h: float
+			if near and row < Rules.DIRECT_ROWS:
+				# straight: the low way at the bow's speed
+				var th := 0.5 * asin(minf(d * GRAVITY / (FLAT_SPEED * FLAT_SPEED), 1.0))
+				tt = 2.0 * FLAT_SPEED * sin(th) / GRAVITY
+				h = pow(FLAT_SPEED * sin(th), 2) / (2.0 * GRAVITY)
+			else:
+				# lobbed at 45°, falling from above
+				tt = sqrt(2.0 * d / GRAVITY)
+				h = d * 0.25
+			var t0: float = time - _volley_rng.randf() * dt   # (loosed through the step, not all at its start)
+			flights.append([from, to, t0, maxf(tt, 0.2), h, t0 + tt + _volley_rng.randf_range(STICK.x, STICK.y), own])
+	if _volley_view != null and not flights.is_empty():
+		_volley_view.queue_redraw()
+
+
+## Can any of your groups see that spot on the ground?
+func _ground_seen(p: Vector2) -> bool:
+	for g in units:
+		if g.side != me or g.state == "gone":
+			continue
+		if field == null or field.can_see(g.pos, Rules.EYE_HORSE if g.is_cav() else Rules.EYE_FOOT, p, 0.5):
+			return true
+	return false
+
+
+func _volley_frame() -> void:
+	if _volley_view == null:
+		_volley_view = Node2D.new()
+		_volley_view.name = "Arrows"
+		add_child(_volley_view)
+		_volley_view.draw.connect(_draw_volleys)
+	if not flights.is_empty():
+		_volley_view.queue_redraw()
+
+
+## Each arrow a short dark streak along its way, lifted by its height in the tilted view; landed, a short shaft standing
+## up from the ground, fading in its last second. From a group you can't see, only its fall is drawn, from its top.
+func _draw_volleys() -> void:
+	if flights.is_empty():
+		return
+	var v := _volley_view
+	var z := _zoom()
+	var t := _tilt()
+	var lift: float = (sqrt(maxf(1.0 - t * t, 0.0)) / t if t < 0.999 else 0.0) * _flip()
+	var view := get_viewport().get_canvas_transform().affine_inverse() * get_viewport().get_visible_rect()
+	view = view.grow(60.0)
+	var pts := PackedVector2Array()
+	var cols := PackedColorArray()
+	var ink := Color(0.12, 0.09, 0.06)
+	var len_m := maxf(2.5, 16.0 / z)   # (an arrow is 0.8 m; drawn as the streak it makes in flight, longer when far off, so it shows)
+	var wood := Color(0.93, 0.86, 0.66)
+	for a in flights:
+		var to: Vector2 = a[1]
+		if not view.has_point(to) and not view.has_point(a[0]):
+			continue
+		var k: float = (time - float(a[2])) / float(a[3])
+		if k < 0.0:
+			continue
+		if k < 1.0:
+			if not a[6] and k < 0.5:
+				continue   # (from a group you can't see: only its fall)
+			var g0: Vector2 = (a[0] as Vector2).lerp(to, k)
+			var hh: float = 4.0 * float(a[4]) * k * (1.0 - k)
+			var p := Vector2(g0.x, g0.y - hh * lift)
+			var dk := minf(len_m / maxf((a[0] as Vector2).distance_to(to), 1.0), k)
+			var k1 := k - dk
+			var g1: Vector2 = (a[0] as Vector2).lerp(to, k1)
+			var q := Vector2(g1.x, g1.y - 4.0 * float(a[4]) * k1 * (1.0 - k1) * lift)
+			if q.distance_to(p) > len_m:
+				q = p + (q - p).normalized() * len_m
+			var mid: Vector2 = q.lerp(p, 0.5)
+			pts.append_array([q, mid, mid, p])   # (its tail faint, its head dark)
+			cols.append(Color(wood, 0.55))   # (the pale shaft streaking behind)
+			cols.append(Color(ink, 0.95))    # (the dark head)
+		else:
+			var left: float = float(a[5]) - time
+			if left <= 0.0:
+				continue
+			var al: float = clampf(left, 0.0, 1.0)
+			var st: float = maxf(0.6, 7.0 / z)
+			var top: Vector2 = to + Vector2(0.3 * st, -st * maxf(lift, 0.35))
+			pts.append_array([to, top.lerp(to, 0.25), top.lerp(to, 0.25), top])   # (the pale shaft standing, its fletching dark)
+			cols.append(Color(wood, 0.95 * al))
+			cols.append(Color(ink, 0.9 * al))
+	if not pts.is_empty():
+		v.draw_multiline_colors(pts, cols, maxf(1.6 / z, 0.07))
+
+
 ## Minutes till an emptied group may shoot again (9.2: a minute's worth back); 0 if it may now.
 func ammo_wait(u) -> float:
 	return maxf(Rules.AMMO_LOCK - u.ammo, 0.0) / Rules.AMMO_REFILL if u.ammo_lock else 0.0
@@ -2219,6 +2536,19 @@ func arrow_chance(u, t, d: float) -> float:
 	var near_k: float = (Rules.SHIELD_ARROWS if t.shield else Rules.SHIELD_NEAR) if shielded else 1.0
 	var far_k: float = (Rules.SHIELD_ARROWS if t.shield else Rules.SHIELD_FAR) if shielded else 1.0
 	var c: float = near_share * Rules.ARROW_HIT * near_k + (1.0 - near_share) * Rules.ARROW_HIT_FAR * far_k
+	# the shell (7.4, Part 4): its men turned toward the archers hold their shields to them, as a front (x0.10 lobbed,
+	# x0.25 straight), even while they fight; the rest as the group
+	if not t.shell.is_empty() and not t.fleeing and t.state != "routing":
+		var sm: Dictionary = Shell.men(t, t.shell, shell_target_of(t))
+		var to: float = (u.pos - t.pos).angle() - t.angle
+		var facing := 0
+		for i in sm:
+			if absf(wrapf(to - float(sm[i]), -PI, PI)) <= Shell.CONE:
+				facing += 1
+		if facing > 0:
+			var cs: float = near_share * Rules.ARROW_HIT * (Rules.SHIELD_ARROWS if t.shield else Rules.SHIELD_NEAR) + (1.0 - near_share) * Rules.ARROW_HIT_FAR * (Rules.SHIELD_ARROWS if t.shield else Rules.SHIELD_FAR)
+			var sh: float = float(facing) / maxf(float(t.count()), 1.0)
+			c = c * (1.0 - sh) + minf(cs, c) * sh
 	if t.is_cav():
 		c *= Rules.HORSE_ARROWS
 	return c * Rules.depth_arrows(t.ranks)
@@ -2829,7 +3159,6 @@ func _cancel(u) -> void:
 				_arrange(u, int(was["ranks"]))
 		u.shield = bool(was["shield"])
 		u.both = bool(was["both"])
-		u.engage = String(was["engage"])
 	u.last_order = ""
 	u.before = {}
 	_add_event_for(u.side, "%s cancel the %s and go back to the formation they had." % [u.name, String(ORDER_NAMES.get(k, k)) if k == "backstep" else String(ORDER_NAMES.get(k, k)).to_lower()])
@@ -3375,7 +3704,8 @@ func _split(u, men: int) -> void:
 	p.men = float(men)
 	p.dead = u.dead * share
 	p.wounded = u.wounded * share
-	p.engage = u.engage
+	p.stance = u.stance
+	p.force = u.force
 	p.tint = 0.18 if u.tint == 0.0 else 0.0
 	p.seen = u.seen.duplicate()
 	p.known = u.known.duplicate()
@@ -5821,6 +6151,7 @@ func apply_state(s: Dictionary) -> void:
 		bodies = Bodies.new(self)
 		bodies.step(0.0)   # (the men in their places at once, the battle still paused)
 	var gone_t: float = clampf(time - _body_time, 0.0, 1.0)
+	_spawn_volleys(gone_t)   # (the friend sees the arrows too, 7.5)
 	_body_time = time
 	var steps := ceili(gone_t / Rules.STEP - 1e-6)
 	for i in steps:
@@ -5919,10 +6250,10 @@ func order_on_way(u, kind: String):
 	return found
 
 
-## The engagement slider set (7.3): "push", "hold" or "give".
-func order_engage(u, setting: String) -> void:
-	if u != null and u.is_active() and mine(u) and setting in ["push", "hold", "give"]:
-		command({"kind": "engage", "unit": u.id, "setting": setting})
+## HOLD, PUSH or neither ("") and PUSH's Force, 0 to 1 (7.3): by messenger, like every order.
+func order_stance(u, stance: String, force := 1.0) -> void:
+	if u != null and u.is_active() and mine(u) and stance in ["", "hold", "push"]:
+		command({"kind": "stance", "unit": u.id, "stance": stance, "force": clampf(force, 0.0, 1.0)})
 
 
 func order_arrangement(u, ranks: int) -> void:
@@ -5953,6 +6284,8 @@ var _split_view: Node2D = null
 func begin_split(u, want: int) -> void:
 	if u == null or not u.is_active() or not mine(u) or FootSplit.why_not(u) != "":
 		return
+	if not u.shell.is_empty():
+		command({"kind": "shell", "unit": u.id, "legs": [], "target": -1})   # (opening Split lowers the shell, 7.4 Part 6)
 	var s := FootSplit.snap(u)
 	var g: Vector3i = s["g"]
 	order_mode = {"kind": "split_pick", "unit": u, "want": want, "snap": s,
@@ -6230,7 +6563,7 @@ func _split_foot(u, o: Dictionary) -> void:
 	for b in o["parts"]:
 		var r := FootSplit.trim(FootSplit.remap(Array(b), int(gw[0]), int(gw[1]), g.x, g.y), g.x, g.z)
 		var mn := FootSplit.men_in(r, g.x, g.z)
-		if r[1] <= r[0] or r[3] <= r[2] or mn < FootSplit.MIN_MEN:
+		if r[1] <= r[0] or r[3] <= r[2] or (mn < FootSplit.MIN_MEN and not o.get("forced", false)):   # (a forced break, Part 3.4, makes its parts whatever their size)
 			total = -1
 			break
 		blocks.append(r)
@@ -6300,8 +6633,8 @@ func _split_foot(u, o: Dictionary) -> void:
 		p.dead = whole_dead * share
 		p.wounded = whole_wounded * share
 		p.crushed = whole_crushed * share
-		for f in ["engage", "shield", "cover", "arrow_quiet", "halted", "fought_at", "bar", "clear_for", "fight_time",
-				"ammo", "ammo_lock", "spotted", "identified", "gen_pos", "gen_back", "order_seq", "can_rally", "last_order", "speed_now", "pace", "free_time", "ratio"]:
+		for f in ["stance", "force", "shield", "cover", "arrow_quiet", "halted", "fought_at", "bar", "clear_for", "fight_time",
+				"ammo", "ammo_lock", "spotted", "identified", "gen_pos", "gen_back", "order_seq", "can_rally", "last_order", "speed_now", "pace", "free_time"]:
 			p.set(f, u.get(f))
 		p.before = u.before.duplicate()
 		p.seen = u.seen.duplicate()
@@ -6344,7 +6677,229 @@ func _split_foot(u, o: Dictionary) -> void:
 	var names: Array = [u.name]
 	for p in made:
 		names.append(p.name)
-	_add_event_for(u.side, "%s split into %d groups where they stand: %s." % [u.name, made.size() + 1, ", ".join(names)])
+	if not o.get("forced", false):   # (a forced break says so itself)
+		_add_event_for(u.side, "%s split into %d groups where they stand: %s." % [u.name, made.size() + 1, ", ".join(names)])
+
+
+# ---------------------------------------------------------------- the shield shell, drawn by hand (7.4, Part 4)
+# Your words (13 Dec 2026): "Using the same frozen visual snapshot and 3D grid snapping as Split, drag along any outer
+# edge"; widened 15 Dec 2026: "you can select any soldier in the group, even the ones in the middle"; "you can turn
+# corners even within the middle of the group or anywhere in the group"; "Clicking Right-Click while still holding Left-Click pins the current leg at that corner and switches the drag
+# axis 90°" (at any man now); on release, "Click directly on an enemy group" to face it, or "Outward"; "Click Confirm to dispatch the
+# order via general and messengers."
+
+const SHELL_COLOUR := Color("f2c14e")
+var shell_bar = null         # shell_bar.gd, made by battle_main.gd
+var _shell_view: Node2D = null
+
+
+func begin_shell(u) -> void:
+	if u == null or not u.is_active() or not mine(u) or Shell.why_not(u) != "":
+		return
+	order_mode = {"kind": "shell_pick", "unit": u, "snap": FootSplit.snap(u), "legs": [], "cur": {}, "drag": false,
+		"phase": "draw", "target": -1, "why": "", "at": Vector2.ZERO, "from": Vector2i.ZERO}
+	if _shell_view == null:
+		_shell_view = Node2D.new()
+		_shell_view.name = "ShellBoxes"
+		add_child(_shell_view)
+		_shell_view.draw.connect(_draw_shell)
+	move_child(_shell_view, get_child_count() - 1)
+	_shell_view.visible = true
+	_shell_changed()
+
+
+func shelling() -> bool:
+	return not order_mode.is_empty() and order_mode["kind"] == "shell_pick"
+
+
+func cancel_shell() -> void:
+	if shelling():
+		order_mode = {}
+	if _shell_view != null:
+		_shell_view.visible = false
+	_shell_changed()
+
+
+func _shell_changed() -> void:
+	if shell_bar != null:
+		shell_bar.refresh()
+	if _shell_view != null:
+		_shell_view.queue_redraw()
+
+
+## What is wrong with the shell as drawn, or "".
+func _shell_why() -> String:
+	var m: Dictionary = order_mode
+	if m["legs"].is_empty():
+		return "draw it along the group's rows and files"
+	if not Shell.core_left(m["unit"], m["legs"]):
+		return "no men would be left out of it"
+	return Shell.why_not(m["unit"])
+
+
+## The cell under the cursor, or (-1, -1) off the men.
+func _shell_cell(g: Vector3i) -> Vector2i:
+	var c := FootSplit.cell_at(order_mode["snap"], _order_mouse())
+	if c.x >= 0 and c.y >= 0 and c.x < g.x and c.y < g.y and c.y * g.x + c.x < g.z:
+		return c
+	return Vector2i(-1, -1)
+
+
+func _shell_input(event: InputEvent) -> bool:
+	var m: Dictionary = order_mode
+	var u = m["unit"]
+	var g: Vector3i = m["snap"]["g"]
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				var c := _shell_cell(g)
+				if c.x >= 0 and not (m["phase"] == "face" and _unit_at(_order_mouse(), 1 - u.side) != null):
+					# a new stroke, from any man of the group (drawn again from the start); its way, along his row or
+					# his file, is the way the cursor first goes
+					m["legs"] = []
+					m["target"] = -1
+					m["phase"] = "draw"
+					m["drag"] = true
+					m["from"] = c
+					m["cur"] = {}
+				elif m["phase"] == "face":
+					var e = _unit_at(_order_mouse(), 1 - u.side)
+					if e != null and e.is_active() and e.state != "routing":
+						m["target"] = e.id   # (the shell will face this group)
+				m["why"] = ""
+			elif m["drag"]:
+				_shell_drag()
+				if m["cur"].is_empty():
+					m["cur"] = Shell.leg_at("row", m["from"])   # (a click on one man: him alone)
+				m["legs"].append(m["cur"])
+				m["cur"] = {}
+				m["drag"] = false
+				m["at"] = mb.position
+				m["phase"] = "face"
+				m["why"] = _shell_why()
+			_shell_changed()
+			return true
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if mb.pressed:
+				if m["drag"]:
+					# turn: this leg is pinned where it ends, the next runs the other way from that man, anywhere in
+					# the group
+					var cur: Dictionary = m["cur"]
+					if cur.is_empty():
+						cur = Shell.leg_at("row", m["from"])
+					m["legs"].append(cur)
+					m["from"] = Shell.end_cell(cur)
+					m["cur"] = {}
+					m["turn_to"] = "file" if String(cur["line"]) == "row" else "row"
+					m["why"] = ""
+					_shell_changed()
+				else:
+					cancel_shell()
+			return true
+		return false   # (the wheel zooms)
+	if event is InputEventMouseMotion and m["drag"]:
+		_shell_drag()
+		_shell_changed()
+		return true
+	if event is InputEventKey and event.pressed and not event.echo:
+		var k := (event as InputEventKey).keycode
+		if k == KEY_ESCAPE:
+			cancel_shell()
+			return true
+		if k == KEY_ENTER or k == KEY_KP_ENTER:
+			confirm_shell()
+			return true
+	return false
+
+
+## The leg being dragged follows the cursor along its row or file (a stroke takes the way the cursor first goes; after
+## a turn, the other way).
+func _shell_drag() -> void:
+	var m: Dictionary = order_mode
+	var g: Vector3i = m["snap"]["g"]
+	var c := FootSplit.cell_at(m["snap"], _order_mouse())
+	if m["cur"].is_empty():
+		var d: Vector2i = c - m["from"]
+		if d == Vector2i.ZERO:
+			return
+		var line: String = m.get("turn_to", "")
+		if line == "":
+			line = "row" if absi(d.x) >= absi(d.y) else "file"
+		m["turn_to"] = ""
+		m["cur"] = Shell.leg_at(line, m["from"])
+	m["cur"]["b"] = Shell.end_at(m["cur"], c, g)
+
+
+func shell_outward() -> void:
+	if shelling():
+		order_mode["target"] = -1
+		_shell_changed()
+
+
+func redraw_shell() -> void:
+	if shelling():
+		order_mode["legs"] = []
+		order_mode["cur"] = {}
+		order_mode["phase"] = "draw"
+		order_mode["target"] = -1
+		order_mode["why"] = ""
+		_shell_changed()
+
+
+## Confirm: the order goes by the general and his messengers, as every order.
+func confirm_shell() -> void:
+	if not shelling():
+		return
+	var m: Dictionary = order_mode
+	if m["drag"] or m["legs"].is_empty() or _shell_why() != "":
+		return
+	var u = m["unit"]
+	var legs: Array = Shell.pack(m["legs"])
+	var tg: int = m["target"]
+	cancel_shell()
+	command({"kind": "shell", "unit": u.id, "legs": legs, "target": tg})
+
+
+func _shell_frame(_delta: float) -> void:
+	if not order_mode["unit"].is_active():
+		cancel_shell()
+		return
+	if _shell_view != null:
+		_shell_view.queue_redraw()   # (the enemy it is to face moves on)
+
+
+func _draw_shell() -> void:
+	if not shelling():
+		return
+	var m: Dictionary = order_mode
+	var v := _shell_view
+	var z := _zoom()
+	var t := _tilt()
+	var u = m["unit"]
+	var hgt: float = SPLIT_HEIGHT_WALL if u.shield else SPLIT_HEIGHT
+	var up := Vector2(0.0, -hgt * (sqrt(maxf(1.0 - t * t, 0.0)) / t if t < 0.999 else 0.0) * _flip())
+	var s: Dictionary = m["snap"]
+	var g: Vector3i = s["g"]
+	_split_box(v, FootSplit.corners(s, [0, g.x, 0, g.y]), up, Color(1, 1, 1, 0.6), 0.0, z)
+	var legs: Array = m["legs"].duplicate()
+	if not m["cur"].is_empty():
+		legs.append(m["cur"])
+	var bad: bool = m["why"] != ""
+	for l in legs:
+		_split_box(v, FootSplit.corners(s, Shell.block(l)), up, Color(0.92, 0.18, 0.12) if bad else SHELL_COLOUR, 0.45, z)
+	var e = unit_by_id(m["target"]) if m["target"] >= 0 else null
+	if e != null and e.is_active():
+		var w := 2.0 / z
+		v.draw_line(s["pos"], e.pos, Color(SHELL_COLOUR, 0.9), w)
+		var outline := PackedVector2Array()
+		for c in [Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(0.5, 0.5), Vector2(-0.5, 0.5), Vector2(-0.5, -0.5)]:
+			outline.append(e.pos + Vector2(c.x * e.w, c.y * e.d).rotated(e.angle + PI / 2.0))
+		v.draw_polyline(outline, Color(SHELL_COLOUR, 0.9), w * 1.5)   # (the group the shell will face, outlined)
+	if not legs.is_empty():
+		var men: int = Shell.men(u, legs).size()
+		var txt: String = String(m["why"]) if bad else "%d men in the shell" % men
+		_split_label(v, FootSplit.corners(s, [0, g.x, 0, g.y]), up, txt, Color(1.0, 0.75, 0.7) if bad else Color.WHITE, z, t)
 
 
 # ---------------------------------------------------------------- foot join (6.6c)
@@ -6357,6 +6912,8 @@ var _join_view: Node2D = null
 func begin_join(u) -> void:
 	if u == null or not mine(u) or FootJoin.why_not(self, u) != "":
 		return
+	if not u.shell.is_empty():
+		command({"kind": "shell", "unit": u.id, "legs": [], "target": -1})   # (opening Join lowers the shell, 7.4 Part 6)
 	order_mode = {"kind": "join_pick", "unit": u, "chosen": [], "final": false, "at": Vector2.ZERO}
 	if _join_view == null:
 		_join_view = Node2D.new()
@@ -6663,6 +7220,8 @@ func _order_mode_input(event: InputEvent) -> bool:
 		return _split_input(event)
 	if order_mode["kind"] == "join_pick":
 		return _join_input(event)
+	if order_mode["kind"] == "shell_pick":
+		return _shell_input(event)
 	if not u.is_active():
 		order_mode = {}
 		return false
@@ -6813,8 +7372,8 @@ func _move_ghost(u) -> Dictionary:
 ## with how far it is and about how long it will take.
 func _draw_order_mode(z: float) -> void:
 	var u = order_mode["unit"]
-	if order_mode["kind"] in ["split_pick", "join_pick"]:
-		return   # (drawn over the men: _draw_split, _draw_join)
+	if order_mode["kind"] in ["split_pick", "join_pick", "shell_pick"]:
+		return   # (drawn over the men: _draw_split, _draw_join, _draw_shell)
 	if not u.is_active():
 		return
 	if order_mode["kind"] == "route":

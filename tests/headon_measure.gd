@@ -111,7 +111,7 @@ func _fight(out: String, name: String, men_e: int, ranks_e: int, secs: float, ev
 		var t: float = b.time - t0
 		var ta: Array = _touch(b, a, 0)
 		var te: Array = _touch(b, e, 0)
-		if ours != "" and t >= 20.0 and t < 20.1: b.command({"kind": "engage", "unit": a.id, "setting": ours})
+		if ours != "" and t >= 20.0 and t < 20.1: b.command({"kind": "stance", "unit": a.id, "stance": ours})
 		if ta[0] + te[0] > 10 and ta[0] + te[0] > tf_most / 2: print("    %.1f s: %d of ours, %d of theirs touching a friend; men %d / %d" % [t, ta[0], te[0], a.men, e.men])
 		tf_most = maxi(tf_most, ta[0] + te[0])
 		deep = maxf(deep, maxf(ta[1], te[1]))
@@ -129,7 +129,7 @@ func _fight(out: String, name: String, men_e: int, ranks_e: int, secs: float, ev
 			print("  %5.1f s  touching a friend: ours %3d theirs %3d (deepest %.3f m)  touching an enemy: ours %3d theirs %3d   ours moved %+.2f m (men %+.2f m), theirs %+.2f m   packed %.2f men/m2   pressure on ours median %.0f most %.0f N   men %d / %d   off places %d / %d   %s%s / %s" % [
 				t, ta[0], te[0], maxf(ta[1], te[1]), _foe_touch(b, a, e), _foe_touch(b, e, a),
 				(a.pos - a0).dot(along), (ma - am0).dot(along), (e.pos - e0).dot(along),
-				_pack(b, a, _front(b, a, along), along), med, top, a.men, e.men, int(b.bodies.crowd.report(a.id)[3]), int(b.bodies.crowd.report(e.id)[3]), "", a.engage, e.engage])
+				_pack(b, a, _front(b, a, along), along), med, top, a.men, e.men, int(b.bodies.crowd.report(a.id)[3]), int(b.bodies.crowd.report(e.id)[3]), "", a.stance, e.stance])
 			rows += 1
 	print("  most men touching a friend at one step: %d; deepest overlap with a friend %.3f m" % [tf_most, deep])
 	_done(fb)

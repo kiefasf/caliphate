@@ -234,14 +234,13 @@ func _run() -> void:
 	_run_for(b, 20.0)
 	print("4. 600 men fighting 600 head-on for 20 s, split into left and right halves")
 	_check(u.state == "fighting", "fighting: in the fight (%s)" % u.state)
-	u.engage = "hold"   # (set just before the order arrives: the fight moves the slider by itself, 7.3)
-	u.ratio = 1.0
+	u.stance = "hold"   # (HOLD, 7.3: the halves keep it)
 	gs = _split_and_check(b, u, [[0, 50, 0, 6], [50, u.count() / 6 if u.count() % 6 == 0 else FootSplit.grid(u).x, 0, FootSplit.grid(u).y]], "fighting")
 	for x in gs:
-		_check(x.engage == "hold", "fighting: %s holds, as the group was set (%s)" % [x.name, x.engage])
+		_check(x.stance == "hold", "fighting: %s holds, as the group was set (%s)" % [x.name, x.stance])
 	b._step()
 	for x in gs:
-		print("    a step on: %s %s (its men pressing against his: %.2f)" % [x.name, x.engage, x.ratio])
+		print("    a step on: %s %s" % [x.name, x.stance])
 	_run_for(b, 20.0)
 	for x in gs:
 		_check(x.state == "fighting" and not x.engaged.is_empty(), "fighting: %s fights on (%s, %d foes in contact)" % [x.name, x.state, x.engaged.size()])

@@ -81,7 +81,7 @@ func _run() -> void:
 	b.running_rules = false
 	r.angle = u.angle
 	r.pos = u.pos - u.facing() * (u.depth() * 0.5 + r.depth() * 0.5 + 0.3)
-	r.engage = "hold"
+	r.stance = ""
 	b.advance(1.0)
 	for x in b.units:   # (no group picked out in the picture)
 		x.selected = false

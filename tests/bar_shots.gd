@@ -72,7 +72,7 @@ func _run() -> void:
 	b.running_rules = false
 	r.angle = u.angle
 	r.pos = u.pos - u.facing() * (u.depth() * 0.5 + r.depth() * 0.5 + 0.3)
-	r.engage = "hold"
+	r.stance = ""
 	b.advance(1.0)
 	await _open(b, u)
 	await _shot(out, "d2_past_mark_popup")

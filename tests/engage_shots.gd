@@ -19,7 +19,7 @@ func _open(b, u, cam) -> void:
 		await process_frame
 	var ct: Transform2D = b.get_viewport().get_canvas_transform()
 	b.popup.open(u, ct * u.pos, b._screen_rect(u))
-	b.popup._tab = 4
+	b.popup._tab = 5   # (Engagement)
 	b.popup._fill()
 	b.popup._place()
 
@@ -61,33 +61,38 @@ func _run() -> void:
 	u.men = 1200.0
 	e.men = 800.0
 	b.advance(0.3)
+	while not b.in_contact(u) and b.time < 60.0:
+		b.advance(0.1)   # (the front men step up to each other first, 3.4c)
 	cam.position = u.pos + u.facing() * u.depth()
 	await _open(b, u, cam)
 	await _shot(out, "e1_push")
-	print("push: ", u.engage, " ", snappedf(u.ratio, 0.01))
-	b.popup._eng_slider.value = 1   # the player drags it to Hold
+	print("stance: ", u.stance)
+	b.popup._st_hold.pressed.emit()   # the player clicks HOLD
 	await _shot(out, "e2_hold_sent")
 	b.popup.close()
 
-	e.men = u.men
-	b.advance(Rules_delay(b))
+	b.advance(Rules_delay(b) + 3.0)
 	await _open(b, u, cam)
-	await _shot(out, "e3_even")
+	await _shot(out, "e3_hold")
+	b.popup._st_force.value = 60
+	b.popup._stance_pick("push", 0.6)   # the player clicks PUSH with Force at 60%
+	await _shot(out, "e4_push_sent")
+	b.popup.close()
+	b.advance(Rules_delay(b) + 3.0)
+	await _open(b, u, cam)
+	await _shot(out, "e5_push")
 	b.popup.close()
 
-	e.men = u.men * 1.5
-	b.advance(0.3)
-	await _open(b, u, cam)
-	await _shot(out, "e4_outnumbered")
-	b.popup._eng_slider.value = 2   # tries to push: refused, back to Give ground
-	await _shot(out, "e5_push_refused")
-	b.popup.close()
-
-	e.men = 800.0
-	b.advance(0.3)
 	u.shield = true
 	await _open(b, u, cam)
 	await _shot(out, "e6_shield_wall")
+	b.popup.close()
+	u.shield = false
+	e.state = "routing"
+	e.fleeing = true
+	b.advance(0.5)
+	await _open(b, u, cam)
+	await _shot(out, "e7_no_contact")
 	quit()
 
 

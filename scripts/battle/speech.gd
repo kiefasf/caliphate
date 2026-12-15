@@ -39,14 +39,18 @@ static func words(u, o: Dictionary, battle) -> String:
 			return "Shields up! Make the wall!" if o.get("on", false) else "Lower the shields!"
 		"both":
 			return "Rear ranks, about! Face both ways!" if o.get("on", false) else "Rear ranks, face the front again!"
-		"engage":
-			match String(o.get("setting", "")):
+		"shell":
+			if (o.get("legs", []) as Array).is_empty():
+				return "Shell, lower your shields! Face the front!"
+			return "Outer ranks, face them! Shields up!" if int(o.get("target", -1)) >= 0 else "Outer ranks, face outward! Shields up!"
+		"stance":
+			match String(o.get("stance", "")):
 				"push":
-					return "Push them back!"
+					return "Push them back!" if float(o.get("force", 1.0)) >= 0.75 else "Push, steady! Don't break the line!"
 				"hold":
-					return "Hold your ground!"
+					return "Hold your ground! Shields together!"
 				_:
-					return "Give ground slowly! Keep your ranks!"
+					return "Stand and fight where you are!"
 		"arrange":
 			return "Form %d deep!" % int(o.get("ranks", u.ranks))
 		"feign":

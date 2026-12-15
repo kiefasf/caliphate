@@ -11,6 +11,7 @@ const DangerBar = preload("res://scripts/ui/danger_bar.gd")
 const ArrowsBar = preload("res://scripts/ui/arrows_bar.gd")
 const FootSplit = preload("res://scripts/battle/foot_split.gd")
 const FootJoin = preload("res://scripts/battle/foot_join.gd")
+const Shell = preload("res://scripts/battle/shell.gd")
 const INK := Color("3b2611")
 
 signal chosen(kind: String, unit)
@@ -36,7 +37,7 @@ const ORDERS := {
 
 ## The tabs of each kind of group (6.2). Split has a tab of its own (your words, 13 Dec 2026).
 const TABS := {
-	"infantry": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["backstep", "wings"]], ["Split", ["split"]], ["Join", ["join_foot"]], ["Arrangement", ["rect", "shield", "both"]], ["Engagement", ["slider"]]],
+	"infantry": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["backstep", "wings"]], ["Split", ["split"]], ["Join", ["join_foot"]], ["Arrangement", ["rect", "both"]], ["Engagement", ["slider"]], ["Shield", ["shield", "shell"]]],
 	"mobile": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["route", "feign", "join"]], ["Split", ["split"]], ["Arrangement", ["rect"]], ["Engagement", ["slider"]]],
 	"archers": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["fire_box", "stop_fire"]], ["Split", ["split"]], ["Join", ["join_foot"]]],
 }
@@ -150,7 +151,6 @@ func open(u, at: Vector2, keep_clear := Rect2()) -> void:
 	_danger.unit = u
 	_arrows.unit = u
 	_arrows.visible = float(u.stats["range"]) > 0.0
-	_warn_until = 0   # an old warning belongs to the last opening
 	var doing: String = {"idle": "standing", "moving": "on the move", "fighting": "fighting"}.get(u.state, u.state)
 	_about.text = "%s men, %s" % [_thousands(int(u.men)), doing]
 	_tab = clampi(int(_tab_of.get(_kind(u), 0)), 0, TABS[_kind(u)].size() - 1)
@@ -218,6 +218,8 @@ func _fill() -> void:
 			_list.add_child(_join_box())
 		elif key == "join_foot":
 			_list.add_child(_foot_join_box())
+		elif key == "shell":
+			_list.add_child(_shell_box())
 		elif key == "general":
 			_list.add_child(_general_box())
 		else:
@@ -295,11 +297,11 @@ func _process(_delta: float) -> void:
 	# its contents settle a frame after they change: keep it beside the group and on the screen
 	if visible and (size != _placed_size or get_combined_minimum_size() != size):
 		_place()
-	# the slider follows the fight: the numbers change, and with them where it may stand
-	if visible and is_instance_valid(_eng_slider) and _eng_slider.is_inside_tree():
-		_eng_t += _delta
-		if _eng_t >= 0.2:
-			_eng_t = 0.0
+	# HOLD and PUSH follow the fight: lit while an enemy touches the group, dark again when none does
+	if visible and is_instance_valid(_st_hold) and _st_hold.is_inside_tree():
+		_st_t += _delta
+		if _st_t >= 0.2:
+			_st_t = 0.0
 			_engage_refresh()
 	# (fire orders grey out while the archers are empty, and come back once they can shoot: 9.2)
 	if visible and unit != null and bool(unit.ammo_lock) != _lock_seen:
@@ -553,97 +555,6 @@ func _small(t: String, cb: Callable) -> Button:
 	return b
 
 
-# ---------------------------------------------------------------- the engagement slider (7.3)
-
-const STOPS := ["give", "hold", "push"]
-const STOP_NAMES := ["Give ground", "Hold", "Push"]
-var _eng_slider: HSlider
-var _eng_names: Array = []
-var _eng_text: Label
-var _eng_effect: Label
-var _eng_note: Label
-var _eng_t := 0.0
-var _asked := {}   # group id -> [setting, when asked (ms)]: until it reaches them
-var _warn := ""      # why a stop could not be chosen, shown a few seconds
-var _warn_until := 0
-
-
-## How hard to press the enemy before the group: give ground, hold, or push. Where it may
-## stand follows the numbers (7.3), and it moves to Push by itself when ours rise above his.
-func _engage_box() -> Control:
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 6)
-	box.custom_minimum_size = Vector2(340, 0)
-	var head := _label("Push, hold or give", true)
-	head.add_theme_font_size_override("font_size", 18)
-	box.add_child(head)
-	var what := _label("How hard to press the enemy before the group, while face to face with him.")
-	what.add_theme_font_size_override("font_size", 14)
-	what.add_theme_color_override("font_color", Color(INK, 0.72))
-	what.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	what.custom_minimum_size = Vector2(330, 0)
-	box.add_child(what)
-	box.add_child(_gap(4))
-
-	_eng_slider = HSlider.new()
-	_eng_slider.min_value = 0
-	_eng_slider.max_value = 2
-	_eng_slider.step = 1
-	_eng_slider.tick_count = 3
-	_eng_slider.ticks_on_borders = true
-	_eng_slider.focus_mode = Control.FOCUS_NONE
-	_eng_slider.custom_minimum_size = Vector2(330, 30)
-	_eng_slider.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	var line := StyleBoxFlat.new()
-	line.bg_color = Color(INK, 0.3)
-	line.content_margin_top = 2
-	line.content_margin_bottom = 2
-	line.set_corner_radius_all(2)
-	_eng_slider.add_theme_stylebox_override("slider", line)
-	var filled := StyleBoxFlat.new()
-	filled.bg_color = Color(INK, 0.3)
-	filled.content_margin_top = 2
-	filled.content_margin_bottom = 2
-	_eng_slider.add_theme_stylebox_override("grabber_area", filled)
-	_eng_slider.add_theme_stylebox_override("grabber_area_highlight", filled)
-	_eng_slider.add_theme_icon_override("grabber", _knob(false))
-	_eng_slider.add_theme_icon_override("grabber_highlight", _knob(true))
-	_eng_slider.add_theme_icon_override("grabber_disabled", _knob(false, true))
-	_eng_slider.add_theme_icon_override("tick", _tick())
-	_eng_slider.value_changed.connect(func(v: float) -> void: _engage_pick(int(v)))
-	box.add_child(_eng_slider)
-
-	# the three stops named under the slider: left, middle, right
-	var names := HBoxContainer.new()
-	_eng_names.clear()
-	for i in 3:
-		var l := _label(STOP_NAMES[i])
-		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		l.horizontal_alignment = [HORIZONTAL_ALIGNMENT_LEFT, HORIZONTAL_ALIGNMENT_CENTER, HORIZONTAL_ALIGNMENT_RIGHT][i]
-		names.add_child(l)
-		_eng_names.append(l)
-	box.add_child(names)
-	box.add_child(_gap(4))
-
-	for k in 3:
-		var l := _label("")
-		l.add_theme_font_size_override("font_size", 15)
-		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		l.custom_minimum_size = Vector2(330, 0)
-		box.add_child(l)
-		if k == 0:
-			_eng_text = l
-		elif k == 1:
-			_eng_effect = l
-		else:
-			_eng_note = l
-			l.add_theme_color_override("font_color", Color(0.55, 0.16, 0.08, 0.9))
-	box.add_child(_gap(4))
-	_eng_t = 0.0
-	_engage_refresh()
-	return box
-
-
 ## The slider's knob: a round seal, ink-brown with a gold rim.
 func _knob(hot: bool, off := false) -> ImageTexture:
 	var n := 22
@@ -660,109 +571,188 @@ func _knob(hot: bool, off := false) -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 
-func _tick() -> ImageTexture:
-	var img := Image.create(2, 12, false, Image.FORMAT_RGBA8)
-	img.fill(Color(INK, 0.55))
-	return ImageTexture.create_from_image(img)
+# ---------------------------------------------------------------- HOLD, PUSH and Force (7.3)
+# Your specification of 13 Dec 2026 (Part 2), built 15 Dec 2026: in place of the old Give ground / Hold / Push
+# slider, two buttons and a Force slider. Greyed while no enemy touches the group; lit the moment one touches it
+# on any edge, neither chosen (neutral: it stands on its line). PUSH lights the Force slider (0 to 100%, 100%
+# at first). Each choice goes by messenger. When no enemy touches it any more, or it falls back or flees, both go
+# dark again and Force goes back to 100%.
+
+var _st_hold: Button
+var _st_push: Button
+var _st_force: HSlider
+var _st_force_l: Label
+var _st_text: Label
+var _st_t := 0.0
+var _st_seen := ""
+var _asked := {}   # group id -> [stance, force, when asked (ms)]: shown until it reaches them
 
 
-## Whether the slider may stand at this stop now (7.3).
-func _engage_allowed(setting: String, r: float) -> bool:
-	if r < 0.0 or unit.shield:
-		return false
-	match setting:
-		"push":
-			return r > 1.0
-		"hold":
-			return r >= 1.0
-	return true
+func _engage_box() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	box.custom_minimum_size = Vector2(340, 0)
+	var head := _label("Hold or push", true)
+	head.add_theme_font_size_override("font_size", 18)
+	box.add_child(head)
+	var what := _label("How the group fights the enemy touching it. Neither chosen, it stands on its line and fights.")
+	what.add_theme_font_size_override("font_size", 14)
+	what.add_theme_color_override("font_color", Color(INK, 0.72))
+	what.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	what.custom_minimum_size = Vector2(330, 0)
+	box.add_child(what)
+	box.add_child(_gap(4))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	box.add_child(row)
+	_st_hold = _stance_button("HOLD", "hold")
+	_st_push = _stance_button("PUSH", "push")
+	row.add_child(_st_hold)
+	row.add_child(_st_push)
+	var frow := HBoxContainer.new()
+	frow.add_theme_constant_override("separation", 8)
+	box.add_child(frow)
+	var fl := _label("Force")
+	fl.custom_minimum_size = Vector2(52, 0)
+	frow.add_child(fl)
+	_st_force = HSlider.new()
+	_st_force.min_value = 0
+	_st_force.max_value = 100
+	_st_force.step = 5
+	_st_force.value = 100
+	_st_force.focus_mode = Control.FOCUS_NONE
+	_st_force.custom_minimum_size = Vector2(210, 30)
+	_st_force.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_st_force.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var line := StyleBoxFlat.new()
+	line.bg_color = Color(INK, 0.3)
+	line.content_margin_top = 2
+	line.content_margin_bottom = 2
+	line.set_corner_radius_all(2)
+	_st_force.add_theme_stylebox_override("slider", line)
+	var filled := StyleBoxFlat.new()
+	filled.bg_color = Color(0.45, 0.27, 0.1, 0.8)
+	filled.content_margin_top = 2
+	filled.content_margin_bottom = 2
+	_st_force.add_theme_stylebox_override("grabber_area", filled)
+	_st_force.add_theme_stylebox_override("grabber_area_highlight", filled)
+	_st_force.add_theme_icon_override("grabber", _knob(false))
+	_st_force.add_theme_icon_override("grabber_highlight", _knob(true))
+	_st_force.add_theme_icon_override("grabber_disabled", _knob(false, true))
+	# (the new Force goes once the slider is let go, not on every notch it passes)
+	_st_force.drag_ended.connect(func(changed: bool) -> void:
+		if changed:
+			_stance_pick("push", _st_force.value / 100.0))
+	frow.add_child(_st_force)
+	_st_force_l = _label("100%")
+	_st_force_l.custom_minimum_size = Vector2(46, 0)
+	frow.add_child(_st_force_l)
+	_st_text = _label("")
+	_st_text.add_theme_font_size_override("font_size", 15)
+	_st_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_st_text.custom_minimum_size = Vector2(330, 0)
+	box.add_child(_st_text)
+	box.add_child(_gap(4))
+	_st_t = 0.0
+	_engage_refresh()
+	return box
 
 
-## Where the slider shows: the order on its way, if there is one; else where the group stands.
-func _engage_shown() -> String:
+func _stance_button(text: String, stance: String) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.toggle_mode = true
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(110, 34)
+	b.add_theme_font_size_override("font_size", 17)
+	b.add_theme_font_override("font", Parchment.TITLE_FONT)
+	for st in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
+		var sb := StyleBoxFlat.new()
+		var on: bool = st in ["pressed", "hover_pressed"]
+		sb.bg_color = Color(0.45, 0.27, 0.1, 0.92) if on else (Color(INK, 0.06) if st == "disabled" else (Color(1, 0.96, 0.84, 0.95) if st == "hover" else Color(0.96, 0.9, 0.75, 0.9)))
+		sb.border_color = Color(INK, 0.25) if st == "disabled" else INK
+		sb.set_border_width_all(2)
+		sb.set_corner_radius_all(4)
+		sb.set_content_margin_all(6)
+		b.add_theme_stylebox_override(st, sb)
+	b.add_theme_color_override("font_color", INK)
+	b.add_theme_color_override("font_hover_color", INK)
+	b.add_theme_color_override("font_pressed_color", Color(1, 0.95, 0.82))
+	b.add_theme_color_override("font_hover_pressed_color", Color(1, 0.95, 0.82))
+	b.add_theme_color_override("font_disabled_color", Color(INK, 0.35))
+	# (a lit button pressed again: back to neither)
+	b.pressed.connect(func() -> void:
+		var cur: Array = _stance_shown()
+		_stance_pick("" if cur[0] == stance else stance, 1.0 if stance != "push" else _st_force.value / 100.0))
+	return b
+
+
+## What the tab shows: the order on its way, if there is one; else what the group does now.
+func _stance_shown() -> Array:
 	var u = unit
 	if battle != null:
-		var o = battle.order_on_way(u, "engage")
+		var o = battle.order_on_way(u, "stance")
 		if o != null:
-			return o["setting"]
+			return [String(o["stance"]), float(o.get("force", 1.0))]
 	var a = _asked.get(u.id)
 	if a != null:
-		if a[0] != u.engage and Time.get_ticks_msec() - int(a[1]) < 60000:
-			return a[0]
+		if (a[0] != u.stance or not is_equal_approx(float(a[1]), u.force)) and Time.get_ticks_msec() - int(a[2]) < 60000 and battle.in_contact(u):
+			return [a[0], a[1]]
 		_asked.erase(u.id)
-	return u.engage
+	return [u.stance, u.force]
 
 
-func _engage_pick(i: int) -> void:
-	if unit == null:
-		return
-	var setting: String = STOPS[clampi(i, 0, 2)]
-	if not _engage_allowed(setting, unit.ratio):
-		_engage_refresh()   # back where it may stand
-		_warn = "%s can't be chosen now: see the numbers above." % STOP_NAMES[i]
-		_warn_until = Time.get_ticks_msec() + 3000
+func _stance_pick(stance: String, force: float) -> void:
+	if unit == null or not battle.in_contact(unit) or not battle.mine(unit):
 		_engage_refresh()
 		return
-	if setting == _engage_shown():
+	if stance == "push" and unit.shield:
+		_engage_refresh()
 		return
-	if battle != null:
-		battle.order_engage(unit, setting)
-	_asked[unit.id] = [setting, Time.get_ticks_msec()]
+	var cur: Array = _stance_shown()
+	if cur[0] == stance and (stance != "push" or is_equal_approx(float(cur[1]), force)):
+		_engage_refresh()
+		return
+	battle.order_stance(unit, stance, force)
+	_asked[unit.id] = [stance, force if stance == "push" else 1.0, Time.get_ticks_msec()]
 	_engage_refresh()
 
 
 func _engage_refresh() -> void:
-	if unit == null or not is_instance_valid(_eng_slider):
+	if unit == null or not is_instance_valid(_st_hold):
 		return
 	var u = unit
-	var r: float = u.ratio
-	var shown := _engage_shown()
-	var at := 1 if u.shield else STOPS.find(shown)   # in shield wall it holds
-	_eng_slider.set_value_no_signal(at)
-	_eng_slider.editable = r >= 0.0 and not u.shield
-	for i in 3:
-		var l: Label = _eng_names[i]
-		var ok := _engage_allowed(STOPS[i], r)
-		l.add_theme_font_override("font", Parchment.BOLD_FONT if i == at and r >= 0.0 else Parchment.BODY_FONT)
-		l.add_theme_color_override("font_color", Color(INK, 1.0 if ok else 0.35))
-	var pace := func(v: float) -> String: return ("%s m a minute" % _ratio_text(v * 60.0))
-	if u.shield:
-		_eng_text.text = "In shield wall the group holds where it stands. Leave the shield wall to push or give ground."
-		_eng_effect.text = ""
-	elif r < 0.0:
-		_eng_text.text = "Only while the group fights one enemy group alone, face to face, with no other enemy touching it (pauses in the fighting too). It isn't now."
-		_eng_effect.text = ""
+	var on: bool = battle.in_contact(u) and battle.mine(u)
+	var shown: Array = _stance_shown() if on else ["", 1.0]
+	if u.shield and shown[0] == "push":
+		shown = [u.stance if u.stance != "push" else "", 1.0]   # (a PUSH on its way is refused in shield wall: what it does now)
+	var s: String = shown[0]
+	_st_hold.disabled = not on
+	_st_push.disabled = not on or u.shield
+	_st_hold.set_pressed_no_signal(on and s == "hold")
+	_st_push.set_pressed_no_signal(on and s == "push")
+	_st_force.editable = on and s == "push"
+	if not _st_force.is_drag_in_progress() if _st_force.has_method("is_drag_in_progress") else true:
+		_st_force.set_value_no_signal(roundf(float(shown[1]) * 100.0) if s == "push" else 100.0)
+	_st_force_l.text = "%d%%" % roundi(_st_force.value)
+	_st_force_l.modulate.a = 1.0 if _st_force.editable else 0.4
+	var on_way: bool = on and (s != u.stance or (s == "push" and not is_equal_approx(float(shown[1]), u.force)))
+	var txt := ""
+	if not on:
+		txt = "No enemy touches the group: nothing to hold or push."
+	elif s == "hold":
+		txt = "HOLD: locked on its line, never stepping into the ranks it clears. Its men kill half as many at the front, and lose half as many there."
+	elif s == "push":
+		var f: float = float(shown[1])
+		txt = "PUSH at %d%%: its men at the front kill %.2f times as many, and lose %.2f times as many. Each rank of the enemy it cuts down, it steps forward a rank and shoves him back." % [roundi(f * 100.0), 1.0 + Rules.PUSH_OUT * f, 1.0 + Rules.PUSH_IN * f]
 	else:
-		if r > 1.0:
-			_eng_text.text = "Where your fronts meet you outnumber him %s to 1: you can push, hold or give ground." % _ratio_text(r)
-		elif r >= 1.0:
-			_eng_text.text = "Where your fronts meet the numbers are even, 1 to 1: you can hold or give ground, not push."
-		else:
-			_eng_text.text = "Where your fronts meet he outnumbers you %s to 1: you can only give ground." % _ratio_text(1.0 / maxf(r, 0.001))
-		match shown:
-			"push":
-				_eng_effect.text = "Pushing them back at %s while the fighting lasts." % pace.call(minf(Rules.PUSH_K * (r - 1.0), Rules.PUSH_MAX))
-			"hold":
-				_eng_effect.text = "Holding: nobody moves."
-			_:
-				if r < 1.0:
-					var them := minf(Rules.PUSH_K * (1.0 / maxf(r, 0.001) - 1.0), Rules.PUSH_MAX)
-					_eng_effect.text = "When they push, they drive you back at %s." % pace.call(them)
-				else:
-					_eng_effect.text = "Giving ground: stepping back at %s, as if pushed." % pace.call(Rules.GIVE_GROUND)
-	var on_way: bool = shown != u.engage
-	_eng_note.text = "The order is on its way to them." if on_way else ""
-	if Time.get_ticks_msec() < _warn_until:
-		_eng_note.text = _warn
-	_eng_note.visible = _eng_note.text != ""
-	_eng_effect.visible = _eng_effect.text != ""
+		txt = "Neither: standing on its line, fighting, the men behind stepping up into the places of the fallen."
+	if u.shield and on:
+		txt += " In shield wall it can't push."
+	if on_way:
+		txt += " (The order is on its way.)"
+	_st_text.text = txt
 
-
-func _ratio_text(x: float) -> String:
-	return str(snappedf(x, 0.1)) if absf(x - roundf(x)) > 0.05 else str(roundi(x))
-
-
-# ---------------------------------------------------------------- split, join, the general (5, 6.6)
 
 const MIN_SPLIT := 50   # (as ride.gd)
 
@@ -831,6 +821,44 @@ func _foot_split_box() -> Control:
 		battle.begin_split(u, want)
 	go.pressed.connect(start)
 	num.text_submitted.connect(func(_t: String) -> void: start.call())
+	box.add_child(go)
+	return box
+
+
+## The shield shell (7.4, Part 4): drawn on the group itself along any of its rows and files (battle.begin_shell); or, while
+## it has one, lowered.
+func _shell_box() -> Control:
+	var box := _head("Shield shell", "Turn chosen men to face out, shields up, while the rest stand as they are. Drag along any row or file; right-click while dragging to turn there, at any man. Then click an enemy group to face, or Outward.")
+	var why: String = Shell.why_not(unit)
+	if why == "" and battle.order_on_way(unit, "shell") != null:
+		why = "a shell order is on its way to them"
+	if not unit.shell.is_empty() and why == "":
+		var t = battle.shell_target_of(unit)
+		var l := _label("The shell is up: %d men, %s." % [Shell.men(unit, unit.shell).size(), ("facing %s" % t.name) if t != null else "facing outward"])
+		l.add_theme_font_size_override("font_size", 14)
+		box.add_child(l)
+		var low := Button.new()
+		low.text = "Lower the shell"
+		low.custom_minimum_size = Vector2(0, 38)
+		low.focus_mode = Control.FOCUS_NONE
+		low.pressed.connect(func() -> void:
+			battle.command({"kind": "shell", "unit": unit.id, "legs": [], "target": -1})
+			_fill())
+		box.add_child(low)
+	if why != "":
+		var l := _label("Not now: %s." % why)
+		l.add_theme_font_size_override("font_size", 14)
+		l.add_theme_color_override("font_color", Color(0.55, 0.16, 0.08, 0.9))
+		box.add_child(l)
+		return box
+	var go := Button.new()
+	go.text = "Draw a new shell" if not unit.shell.is_empty() else "Draw the shell"
+	go.custom_minimum_size = Vector2(0, 38)
+	go.focus_mode = Control.FOCUS_NONE
+	go.pressed.connect(func() -> void:
+		var u = unit
+		close()
+		battle.begin_shell(u))
 	box.add_child(go)
 	return box
 

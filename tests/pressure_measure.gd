@@ -118,7 +118,7 @@ func _run() -> void:
 	a = _unit(b, 0, "infantry", 1000, 8, AT, UP)
 	e = _unit(b, 1, "infantry", 1000, 8, Vector2.ZERO, DOWN)
 	_facing(a, e)
-	a.engage = "hold"
+	a.stance = ""
 	_report("foot front fight, ours hold", _measure(b, a))
 	_done(fb)
 

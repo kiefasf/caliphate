@@ -13,7 +13,7 @@ const BATTLE_SCENE := "res://scenes/battle.tscn"
 const START_SCENE := "res://scenes/start.tscn"
 const SEND_EVERY := 50     # ms between pictures of the battle sent to the others
 const KEEP_ALIVE := 300    # ms: sent this often even when nothing moves (pause, speed)
-const ORDERS := ["move", "attack", "halt", "arrange", "shield", "both", "engage", "feign", "backstep", "wings", "feign_end", "cancel", "route", "split", "join", "join_foot", "general", "fire_box", "stop_fire"]
+const ORDERS := ["move", "attack", "halt", "arrange", "shield", "both", "stance", "shell", "feign", "backstep", "wings", "feign_end", "cancel", "route", "split", "join", "join_foot", "general", "fire_box", "stop_fire"]
 
 signal changed(text: String)   # for the Start screen: what the connection is doing
 signal roster_changed          # for the Start screen: who is in, on which side
@@ -446,10 +446,23 @@ func clean_order(order: Dictionary, side: int, seat: int) -> Dictionary:
 		return {}
 	if clean["kind"] in ["shield", "both"] and not clean.has("on"):
 		return {}
-	if clean["kind"] == "engage":
-		if not str(order.get("setting", "")) in ["push", "hold", "give"]:
+	if clean["kind"] == "shell":
+		# the shield shell (7.4): its legs as [0 row / 1 file, which, from, to], at most 64, and the enemy group it faces or -1
+		var legs: Array = []
+		var raw = order.get("legs", [])
+		if not raw is Array or raw.size() > 64:
 			return {}
-		clean["setting"] = str(order["setting"])
+		for l in raw:
+			if not l is Array or l.size() != 4:
+				return {}
+			legs.append([clampi(int(l[0]), 0, 1), clampi(int(l[1]), 0, 100000), clampi(int(l[2]), 0, 100000), clampi(int(l[3]), 0, 100000)])
+		clean["legs"] = legs
+		clean["target"] = int(order.get("target", -1))
+	if clean["kind"] == "stance":
+		if not str(order.get("stance", "")) in ["", "push", "hold"]:
+			return {}
+		clean["stance"] = str(order["stance"])
+		clean["force"] = clampf(float(order.get("force", 1.0)), 0.0, 1.0)
 	if clean["kind"] in ["feign", "backstep", "wings"] and order.has("speed"):
 		clean["speed"] = float(order["speed"])   # (kept within the manoeuvre's limits where it is carried out)
 	if clean["kind"] in ["move", "feign", "backstep", "wings"] and not clean.has("pos"):

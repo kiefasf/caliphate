@@ -396,12 +396,6 @@ const FIGHT_OVER := 300.0
 ## (was 0.65, half the walk) and 0.96 at the quick step, the most they can do backwards.
 const BACK_SHARE := 0.6
 const BACKWARDS := 0.78   # infantry walking backwards: 0.6 of the 1.3 walk
-## Pushing: r = our men touching their front / their men. v = 0.1 x (r - 1) m/s (estimate), at
-## most the pace of walking backwards (your words: "once you reach the max speed of realistically
-## walking backwards, you don't go faster than that"). Giving ground: 0.1 m/s (estimate).
-const PUSH_K := 0.1
-const PUSH_MAX := BACKWARDS
-const GIVE_GROUND := 0.1
 ## The stances (the next update, Part 2, 13 Dec 2026): front blows given (out) and taken (in). PUSH by its
 ## Force f (0 to 1): out 1 + 0.25 f, in 1 + 0.15 f.
 const HOLD_OUT := 0.5

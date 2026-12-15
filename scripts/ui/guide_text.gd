@@ -79,7 +79,7 @@ static func pages() -> Array:
 	p.append({"head": "Giving Orders", "blocks": [
 		["h1", "II", "Giving Orders"],
 		["p", "Click a group to select it. Drag a box to select several. Shift adds more. Ctrl+A selects all. Esc clears the selection."],
-		["p", "[i]Right-click[/i] one of your groups (or its general) to open its orders. They are in four tabs: Movement, Manoeuvres, Arrangement and Engagement. Each kind of group only shows the orders it can do."],
+		["p", "[i]Right-click[/i] one of your groups (or its general) to open its orders. They are in tabs: Movement, Manoeuvres, Split, Join, Arrangement, Engagement and, for foot, Shield. Each kind of group only shows the orders it can do."],
 		["h2", "Shortcuts"],
 		["table", [
 			["Move the selected groups", "right-click the ground"],
@@ -134,7 +134,10 @@ static func pages() -> Array:
 		["h2", "Standing still"],
 		["p", "A group standing still fights any enemy that reaches it. You don't need to order it."],
 		["h2", "Arrangement"],
-		["p", "The Arrangement tab sets how deep the group stands. Fewer ranks make a wider line: more soldiers touch the enemy, but fewer stand behind them. [i]Shield wall[/i] stops most arrows. [i]Face both ways[/i] turns the back ranks around; it helps only a little."],
+		["p", "The Arrangement tab sets how deep the group stands. Fewer ranks make a wider line: more soldiers touch the enemy, but fewer stand behind them. [i]Face both ways[/i] turns the back ranks around; it helps only a little."],
+		["h2", "Shield"],
+		["p", "The Shield tab holds [i]Shield wall[/i]: shields up, arrows hit a tenth as often, but the group can't move or push."],
+		["p", "[i]Draw the shell[/i] (foot of 100 men or more) turns chosen men to face out, shields up, while the rest stand as they are. Drag along any row or file of the group, from any man, its edges or its middle; still holding, right-click to turn there and go on along the other way, as often as you like. With Outward, a row in the front half faces the front, one in the back half the back; a file in the left half faces left, one in the right half right. Let go, then click an enemy group for the shell to face it, or [i]Outward[/i], and [i]Confirm[/i]. The turned men meet what strikes their edge face to face and fight it as a held line does, losing half as many and killing half as many, and stop most arrows from the side they face; the front loses the men taken from it. Moving, splitting, falling back or fleeing lowers the shell, and so does the group it faces running."],
 	]})
 	p.append({"head": "Moving the Line", "blocks": [
 		["h2", "Splitting foot"],
@@ -164,7 +167,7 @@ static func pages() -> Array:
 		["h2", "Running soldiers"],
 		["p", "Soldiers facing away from the enemy don't fight back. Running soldiers are cut down at %s a minute by each rider and %s by each soldier on foot." % [_n(Rules.KILL_CHASE_RIDER), _n(Rules.KILL_CHASE_FOOT)]],
 		["h2", "Pushing"],
-		["p", "When one of your groups fights one enemy group alone, face to face, the one with more soldiers where the two fronts meet (counting each file from front to back, not the men out at the ends who face nobody) drives the other back, up to %s m a minute. The Engagement slider sets whether your soldiers give ground, hold, or push. As soon as a second enemy group touches your group, its slider goes grey: it can only take what comes. The enemy group before it can still push it if he fights only your group, but with enemies behind it your group has nowhere to go back to." % _n(Rules.PUSH_MAX * 60.0)],
+		["p", "While an enemy touches your group, on any side, its Engagement tab lights up: [i]HOLD[/i] and [i]PUSH[/i]. With neither chosen it stands on its line and fights, the men behind stepping up into the places of the fallen. HOLD locks it on its line: its front kills half as many and loses half as many. PUSH, with its Force from 0 to 100%%, kills up to a quarter more at the front and loses up to %s more; each time it cuts down a whole rank of the enemy files it touches, it steps forward a rank and shoves them back a rank. If they have men or the field's edge close behind, they can't go back and are crushed in instead. Pushed through part of its front only, a group gives way file by file: the files pushed back stand a rank behind the rest, tied to its next rank, their neighbours' sides laid open; pushed back past its last rank, it breaks apart into separate groups. Out of the fight, files pushed back walk up into line again. A group in shield wall can't push. When no enemy touches it, or it falls back or flees, both go dark again." % "15%"],
 	]})
 
 	# ---- VI. The danger bar

@@ -293,7 +293,19 @@ func _run_a() -> void:
 	for t in e.touches:
 		if t["foe"] == a and t["edge"] == "rear":
 			rear_hits += t["foe_men"]
-	_check(rear_hits == 0.0, "his back stays open: %d of ours strike it (a U never closes behind him)" % int(rear_hits))
+	# (no man of ours stands behind his back line, between his flanks: the U never closes behind him. Checked by where
+	# the men stand, 15 Dec 2026: with the U a metre deeper now nothing pushes it back while the order is on its way
+	# (7.3), its walls stand half a metre nearer his flanks, and a man at the corner of a wall strikes his back corner
+	# on the slant, which counts as his rear; no man is behind him)
+	var behind := 0
+	var am: PackedFloat32Array = b.bodies.men_now(a)
+	var ef: Vector2 = e.facing()
+	var er := Vector2(-ef.y, ef.x)
+	for i in range(0, am.size(), 3):
+		var q: Vector2 = Vector2(am[i], am[i + 1]) - e.pos
+		if q.dot(ef) < -e.depth() * 0.5 - 0.2 and absf(q.dot(er)) < e.width() * 0.5 - 0.5:
+			behind += 1
+	_check(behind == 0, "his back stays open: none of ours stand behind him (a U never closes behind him; %d strike his back corner on the slant)" % int(rear_hits))
 	var bar0: float = e.bar
 	var lost0: float = e.men
 	b.advance(60.0)

@@ -186,18 +186,23 @@ func _run() -> void:
 	_check(absf((m0 - a.men) - killing / 600.0) < 0.02 * maxf(1.0, (m0 - a.men) / 10.0), "it loses %.2f a minute (%.1f riders on average, each at his edge's rate: %.2f)" % [m0 - a.men, struck / 600.0, killing / 600.0])
 	_done(fb)
 
-	# 4. Pushing: 1,500 against 1,000, r = 1.5, so 0.05 m/s = 3 m a minute. Only the men where the
-	#    fronts meet count (7.3), so the 1,500 stand 15 deep on the same 100 m front as the 1,000.
+	# 4. Pushing (PUSH, 7.3, 15 Dec 2026): the 1,500, 15 deep on the same 100 m front as the 1,000, set to PUSH. They
+	#    step a rank in, and shove him a rank back, for every rank of his 100 files they cut down at the front, and
+	#    only then: a whole number of ranks (1.5 m each), and they follow.
 	fb = await _battle()
 	b = fb[1]
 	a = _unit(b, 0, "infantry", 1500, 15, AT, UP)
 	e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
 	_facing(b, a, e)
+	a.stance = "push"
+	a.force = 1.0
 	var e0: Vector2 = e.pos
 	var a0: Vector2 = a.pos
+	var men0: float = e.men
 	_run_for(b, 5.0 * 60.0)
 	var pushed: float = e.pos.distance_to(e0)
-	_check(absf(pushed - 15.0) < 0.6, "the 1,000 are pushed back %.1f m in 5 minutes (3 m a minute)" % pushed)
+	var ranks: float = pushed / b.rank_step(e)
+	_check(absf(ranks - roundf(ranks)) < 0.15 and roundf(ranks) <= floorf((men0 - e.men) / 100.0 + 0.001), "the 1,000 are pushed back %.1f m in 5 minutes: %d whole ranks for the %.1f of his men cut down (100 a rank)" % [pushed, roundi(ranks), men0 - e.men])
 	_check(absf(a.pos.distance_to(a0) - pushed) < 1.2, "the 1,500 follow them (%.1f m)" % a.pos.distance_to(a0))
 	_done(fb)
 

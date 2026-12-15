@@ -8,6 +8,7 @@ extends RefCounted
 
 const Rules = preload("res://scripts/rules/rules.gd")
 const Ride = preload("res://scripts/battle/ride.gd")
+const Shell = preload("res://scripts/battle/shell.gd")
 
 const M_SLOTS := 0
 const M_WORLD := 1
@@ -183,7 +184,7 @@ func begin(dt: float, later: bool) -> void:
 				if u.trail_ride:
 					speed = float(Rules.KINDS[u.type]["charge"])   # (the tail still coming on at the charge it came in at, 6.5)
 		else:
-			if ((u.state == "fighting" and not u.withdrawing and u.push >= 0.0) or (k == 2 and u.chasing)):   # (riders chasing ride in on the runners they reach, 10. Giving ground, pushed or of its own will, the men step back with their places: 3.4e rule 10, "the slider decides who gives ground; the men's wants follow it")
+			if ((u.state == "fighting" and not u.withdrawing and u.push >= 0.0 and u.dent_owed <= 0.0) or (k == 2 and u.chasing)):   # (its pushed files being shoved back, 7.3 Part 3: nobody presses forward meanwhile, as giving ground; riders chasing ride in on the runners they reach, 10. Giving ground, pushed or of its own will, the men step back with their places: 3.4e rule 10, "the slider decides who gives ground; the men's wants follow it")
 				press = PRESS
 		if (u.wrap > 0.0 and u.wrap < 1.0) or (u.reform_t < 1.0 and u.reform_from > 0):
 			speed = maxf(speed, Rules.walk_speed(u.type))   # walking to their new places: the ends closing round, or re-forming
@@ -229,7 +230,7 @@ func begin(dt: float, later: bool) -> void:
 func _steps_up(u) -> bool:
 	if u.state == "routing" or u.state == "gone" or u.col or u.type == "archers" or u.shield or u.cover:
 		return false
-	if u.feign or u.withdrawing or u.push < 0.0:   # (giving ground: 3.4e step b, found 11 Dec 2026: its front rank stayed stepped up to the enemy while the rest of the block went back)
+	if u.feign or u.withdrawing or u.push < 0.0 or u.dent_owed > 0.0:   # (its files being shoved back, 7.3 Part 3; giving ground: 3.4e step b, found 11 Dec 2026: its front rank stayed stepped up to the enemy while the rest of the block went back)
 		return false
 	if u.bend > 0.0 or u.straighten:
 		return false   # (a U: its ends walk their own paths round him in files, 6.4; found 10 Dec 2026, men stepping up off those paths slowed the closing)
@@ -536,7 +537,7 @@ func _col_waiting(u, a: PackedFloat32Array) -> void:
 ## faces, against the group's facing. Laid out again only when the shape changes.
 func _send_layout(u, n: int) -> void:
 	var reforming: bool = u.reform_t < 1.0 and u.reform_from > 0 and u.state != "routing"
-	var key := [u.type, n, u.shape(), u.bend, u.hollow, u.wrap, u.wrap_on, u.held, u.turn, u.both, u.reform_from, u.reform_t if reforming else 1.0]
+	var key := [u.type, n, u.shape(), u.bend, u.hollow, u.wrap, u.wrap_on, u.held, u.turn, u.both, u.reform_from, u.reform_t if reforming else 1.0, snappedf(u.dent, 0.01), u.dent_x0, u.dent_x1, u.shell, _shell_aim(u)]
 	if _layout.get(u.id) == key:
 		return
 	_layout[u.id] = key
@@ -559,6 +560,7 @@ func local_places(u, n: int, reforming: bool) -> PackedFloat32Array:
 	var front_ly: float = -s.y * 0.5 + rd * 0.5
 	var back_from: int = rows - rows / 2 if u.both else 1 << 30
 	var close_len: float = Rules.u_close_len(half_w, front_ly, s.y, fr, bend, u.hollow, u.wrap_on, rd, u.held) if u.wrap > 0.0 and bend > 0.0 else 0.0
+	var shell: Dictionary = Shell.men(u, u.shell, battle.shell_target_of(u)) if not u.shell.is_empty() and n == u.count() else {}
 	var out := PackedFloat32Array()
 	out.resize(n * 3)
 	for i in n:
@@ -582,9 +584,22 @@ func local_places(u, n: int, reforming: bool) -> PackedFloat32Array:
 			lx = q.x
 			ly = q.y
 			face += q.z
+		if shell.has(i):
+			face = float(shell[i])   # a man of the shield shell: out from his edge, or toward the enemy it faces (7.4, Part 4)
+		if u.dent > 0.0 and lx > u.dent_x0 and lx < u.dent_x1:
+			ly += u.dent   # the files an enemy pushes back, as one block: the stair-step seam (7.3, Part 3)
 		if r >= back_from:
 			face = PI   # facing both ways: the back half turned round (4.4)
 		out[i * 3] = lx
 		out[i * 3 + 1] = ly
 		out[i * 3 + 2] = face
 	return out
+
+
+## Where the enemy a shell faces stands, against the group, to half a metre and a degree: its men turn again as
+## either moves (7.4, Part 4).
+func _shell_aim(u) -> Vector2:
+	var t = battle.shell_target_of(u) if not u.shell.is_empty() else null
+	if t == null:
+		return Vector2.ZERO
+	return Vector2(snappedf(wrapf((t.pos - u.pos).angle() - u.angle, -PI, PI), 0.017), snappedf(t.pos.distance_to(u.pos), 0.5))
