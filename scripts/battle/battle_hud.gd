@@ -1111,14 +1111,16 @@ func _roll_end(top_roll: bool) -> Control:
 			var v: float = (y + 0.5) / ROLL_W
 			var lit: float = 0.5 + 0.62 * sin(PI * v) - 0.3 * absf(v - 0.32)
 			var src := Rect2(300, fmod(y * 29.0 + (0.0 if top_roll else 700.0), th - 4.0), 1400, 2)
-			c.draw_texture_rect_region(EndPaper, Rect2(left + cap * 0.5, y, w - cap, 1), src, Color(lit * 1.06, lit * 0.9, lit * 0.66))
+			c.draw_texture_rect_region(EndPaper, Rect2(left + cap * 0.5, y, w - cap, 1), src, Color(lit * 1.08, lit * 0.95, lit * 0.74))
+			# (your words: "the scroll rolls must also be the same colour almost": the paper's own wash of cream)
+			c.draw_line(Vector2(left + cap * 0.5, y + 0.5), Vector2(left + w - cap * 0.5, y + 0.5), Color(0.99 * lit, 0.95 * lit, 0.84 * lit, 0.38))
 		# the two ends of the roll: the paper's turns wound round the rod
 		for end in [left + cap * 0.5, left + w - cap * 0.5]:
 			var pts := PackedVector2Array()
 			for i in 33:
 				var a: float = TAU * i / 32.0
 				pts.append(Vector2(end + cos(a) * cap * 0.5, mid + sin(a) * mid))
-			c.draw_colored_polygon(pts, Color(0.74, 0.58, 0.36))
+			c.draw_colored_polygon(pts, Color(0.88, 0.8, 0.64))
 			for r in [0.42, 0.32, 0.23]:
 				var ring := PackedVector2Array()
 				for i in 33:
