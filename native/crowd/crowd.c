@@ -165,6 +165,7 @@ typedef struct {
 	float *sq;                 /* last step, per man: squeeze (3.4d): the shoves on him added up, minus how far they moved him (m) */
 	float *vx, *vy, *ox, *oy;  /* per man: how fast he goes (m/s: the one law of motion, 3.4e; set at the end of each step from how far he went, shoves and all), and where he stood at the step's start */
 	float *pfx, *pfy, *pr, *cd; /* last step, per man: the force he passes on (N, a vector), the pressure on him (N), and how far he is crushed (s of breath lost; P_BREATH: dead) (3.4d, 11 Dec 2026) */
+	float *fs;   /* per man, running away: seconds he has been stuck; FS_FREE: he has let go of his ties to break free (your words, 15 Dec 2026, below grid_hold) */
 	float vul[3], pmost; int crushed, nover;   /* last step, the group: how much worse the blows on each edge fall for the pressure (0..1), men crushed to death, the most pressure, men over their crush mark */
 	int fexq;                  /* running: the square of its one gap (-1: not chosen yet) */
 	int *ln; float *lr, *lm; int lncap, lset, k0;   /* the grid (your drawing, 12 Dec 2026): per man his ties to the man on his right, left, behind, before (-1: none); each tie's length at the places, and the most it may stretch to; built; his first place in the flat lists (-1: not listed) */
@@ -240,7 +241,7 @@ static Group *grp(Crowd *c, int g) {
 
 static void group_free(Group *G) {
 	free(G->x); free(G->y); free(G->f); free(G->tx); free(G->ty); free(G->tf); free(G->fresh); free(G->wk); free(G->vpx); free(G->vpy); free(G->ix); free(G->iy); free(G->pwx); free(G->pwy); free(G->hit); free(G->sq); free(G->vx); free(G->vy); free(G->ox); free(G->oy);
-	free(G->pfx); free(G->pfy); free(G->pr); free(G->cd); free(G->fd); free(G->fd1); free(G->fpass); free(G->ln); free(G->lr); free(G->lm);
+	free(G->pfx); free(G->pfy); free(G->pr); free(G->cd); free(G->fs); free(G->fd); free(G->fd1); free(G->fpass); free(G->ln); free(G->lr); free(G->lm);
 	free(G->lx); free(G->ly); free(G->lf); free(G->wx); free(G->wy); free(G->wf);
 	memset(G, 0, sizeof(Group));
 }
@@ -259,10 +260,10 @@ static void group_size(Group *G, int n) {
 		G->sq = realloc(G->sq, c * sizeof(float));
 		G->vx = realloc(G->vx, c * sizeof(float)); G->vy = realloc(G->vy, c * sizeof(float));
 		G->ox = realloc(G->ox, c * sizeof(float)); G->oy = realloc(G->oy, c * sizeof(float));
-		G->pfx = realloc(G->pfx, c * sizeof(float)); G->pfy = realloc(G->pfy, c * sizeof(float)); G->pr = realloc(G->pr, c * sizeof(float)); G->cd = realloc(G->cd, c * sizeof(float));
+		G->pfx = realloc(G->pfx, c * sizeof(float)); G->pfy = realloc(G->pfy, c * sizeof(float)); G->pr = realloc(G->pr, c * sizeof(float)); G->cd = realloc(G->cd, c * sizeof(float)); G->fs = realloc(G->fs, c * sizeof(float));
 		G->cap = c;
 	}
-	for (int i = G->n; i < n; i++) { G->x[i] = G->ax; G->y[i] = G->ay; G->f[i] = G->aa; G->tx[i] = G->ax; G->ty[i] = G->ay; G->tf[i] = G->aa; G->pwx[i] = G->ax; G->pwy[i] = G->ay; /* (found 12 Dec 2026: left unset, read before his first target, and the same battle came out differently) */ G->fresh[i] = 1; G->wk[i] = 0; G->vpx[i] = G->vpy[i] = G->ix[i] = G->iy[i] = 0.0f; G->hit[i * 3] = G->hit[i * 3 + 1] = G->hit[i * 3 + 2] = 0; G->fpass[i] = 0; G->sq[i] = 0.0f; G->vx[i] = G->vy[i] = 0.0f; G->ox[i] = G->ax; G->oy[i] = G->ay; G->pfx[i] = G->pfy[i] = G->pr[i] = G->cd[i] = 0.0f; }
+	for (int i = G->n; i < n; i++) { G->x[i] = G->ax; G->y[i] = G->ay; G->f[i] = G->aa; G->tx[i] = G->ax; G->ty[i] = G->ay; G->tf[i] = G->aa; G->pwx[i] = G->ax; G->pwy[i] = G->ay; /* (found 12 Dec 2026: left unset, read before his first target, and the same battle came out differently) */ G->fresh[i] = 1; G->wk[i] = 0; G->vpx[i] = G->vpy[i] = G->ix[i] = G->iy[i] = 0.0f; G->hit[i * 3] = G->hit[i * 3 + 1] = G->hit[i * 3 + 2] = 0; G->fpass[i] = 0; G->sq[i] = 0.0f; G->vx[i] = G->vy[i] = 0.0f; G->ox[i] = G->ax; G->oy[i] = G->ay; G->pfx[i] = G->pfy[i] = G->pr[i] = G->cd[i] = G->fs[i] = 0.0f; }
 	G->n = n;   /* a group that loses men loses its last ones: the ranks behind step up */
 }
 
@@ -1828,19 +1829,55 @@ static void grid_build(Group *G) {
 	}
 	free(cnt); free(ord); free(cel); free(oln); free(olm);
 }
+/* Breaking free in flight (your words, 15 Dec 2026: "when they flee specfically, and when they get stuck in that
+ * position, the grid breaks just for them to break free, and they all run straight to best way to stick close to
+ * each other and run, and then the grid comes back, snapping onto any one of them that gets close." and "only when
+ * they're fleeing. not in any other situation."). Found the same day: riders who broke stood packed facing the
+ * enemy, too tight to turn their horses (3.4c), and their ties held every rider behind to them: the whole group
+ * crawled at under 1 m/s. So, per man and only while his group flees: stuck (going under FS_SLOW of the group's
+ * pace) for FS_STUCK s, he lets go of his ties; he runs the group's way out with the rest, close together (8.6);
+ * once he goes at FS_GOING of its pace he is free, and each of his ties catches again as soon as the man at its
+ * other end, free too, is within its stretch. (FS_* my estimates.) */
+#define FS_SLOW 0.25f
+#define FS_STUCK 2.0f
+#define FS_GOING 0.6f
+#define FS_FREE -1.0f
+static void flee_free(Group *G, float dt) {
+	if (G->mode != M_FLEE) { for (int i = 0; i < G->n; i++) G->fs[i] = 0.0f; return; }
+	float slow = FS_SLOW * G->speed, going = FS_GOING * G->speed;
+	for (int i = 0; i < G->n; i++) {
+		float v2 = G->vx[i] * G->vx[i] + G->vy[i] * G->vy[i];
+		if (G->fs[i] == FS_FREE) { if (v2 >= going * going) G->fs[i] = 0.0f; continue; }   /* (broken free: his ties may catch again) */
+		if (v2 >= slow * slow) { G->fs[i] = 0.0f; continue; }   /* (going: not stuck) */
+		G->fs[i] += dt;
+		if (G->fs[i] >= FS_STUCK) {
+			G->fs[i] = FS_FREE;   /* (he lets go: every tie to him, at both ends) */
+			for (int s = 0; s < 4; s++) {
+				int j = G->ln[i * 4 + s]; if (j < 0 || j >= G->n) continue;
+				G->lm[i * 4 + s] = GRID_LOOSE;
+				int back = s ^ 1;   /* (his right is the other's left; his behind, the other's before) */
+				if (G->ln[j * 4 + back] == i) G->lm[j * 4 + back] = GRID_LOOSE;
+			}
+		}
+	}
+}
 /* every tie held to its most, both men pulled in alike (they weigh the same) */
-static void grid_hold(Crowd *c) {
+static void grid_hold(Crowd *c, float dt) {
 	float *X = c->X, *Y = c->Y;
 	for (int g = 0; g < c->ng; g++) {
 		Group *G = &c->gs[g];
 		if (!G->used || G->k0 < 0 || !G->lset) continue;
+		flee_free(G, dt);
+		int flee = G->mode == M_FLEE;
 		for (int it = 0; it < 2; it++) for (int i = 0; i < G->n; i++) for (int s = 0; s < 4; s += 2) {
 			int j = G->ln[i * 4 + s]; if (j < 0 || j >= G->n) continue;
+			if (flee && (G->fs[i] == FS_FREE || G->fs[j] == FS_FREE)) continue;   /* (one of them breaking free: no tie between them) */
 			int ka = G->k0 + i, kb = G->k0 + j;
 			float dx = X[kb] - X[ka], dy = Y[kb] - Y[ka], d = sqrtf(dx * dx + dy * dy);
 			float *most = &G->lm[i * 4 + s];
 			if (it == 0 && *most >= GRID_LOOSE && d <= GRID_STRETCH * G->lr[i * 4 + s]
-				&& ((X[ka] - G->tx[i]) * (X[ka] - G->tx[i]) + (Y[ka] - G->ty[i]) * (Y[ka] - G->ty[i]) <= GRID_AT * GRID_AT
+				&& (flee   /* (in flight it snaps on as soon as the two are within its stretch: there are no places to stand at) */
+				 || (X[ka] - G->tx[i]) * (X[ka] - G->tx[i]) + (Y[ka] - G->ty[i]) * (Y[ka] - G->ty[i]) <= GRID_AT * GRID_AT
 				 || (X[kb] - G->tx[j]) * (X[kb] - G->tx[j]) + (Y[kb] - G->ty[j]) * (Y[kb] - G->ty[j]) <= GRID_AT * GRID_AT)) {   /* (it takes hold once one of them stands at his place and the other has come within its stretch) */
 				*most = GRID_STRETCH * G->lr[i * 4 + s];
 				if (G->ln[j * 4 + s + 1] == i) G->lm[j * 4 + s + 1] = *most;
@@ -2340,7 +2377,7 @@ static void step(Crowd *c, float dt) {
 		backing(c);
 		memset(c->QA, 0, (size_t)c->total * sizeof(float)); memset(c->QX, 0, (size_t)c->total * sizeof(float)); memset(c->QY, 0, (size_t)c->total * sizeof(float));
 		for (int pass = 0; pass < 2; pass++) collide(c, pass == 1);
-		grid_hold(c);
+		grid_hold(c, dt);
 		net(c);
 		prof_t[1] += (double)(prof_now() - p2);
 		int64_t p3 = prof_now();
@@ -2610,17 +2647,17 @@ static void m_permute(Crowd *c, Args *a, void *r) {
 	Group *G = &c->gs[g];
 	int n = G->n;
 	if (a->an < n) return;
-	float *tmp = (float *)malloc(sizeof(float) * (size_t)n * 9);
+	float *tmp = (float *)malloc(sizeof(float) * (size_t)n * 10);
 	uint8_t *fr = (uint8_t *)malloc((size_t)n);
 	if (!tmp || !fr) { free(tmp); free(fr); return; }
 	for (int i = 0; i < n; i++) {
 		int k = (int)a->a[i];
 		if (k < 0 || k >= n) k = i;
-		tmp[i * 9] = G->x[k]; tmp[i * 9 + 1] = G->y[k]; tmp[i * 9 + 2] = G->f[k]; fr[i] = G->fresh[k];
-		tmp[i * 9 + 3] = G->pfx[k]; tmp[i * 9 + 4] = G->pfy[k]; tmp[i * 9 + 5] = G->pr[k]; tmp[i * 9 + 6] = G->cd[k];
-		tmp[i * 9 + 7] = G->vx[k]; tmp[i * 9 + 8] = G->vy[k];   /* (his speed goes with him, 3.4e) */
+		tmp[i * 10] = G->x[k]; tmp[i * 10 + 1] = G->y[k]; tmp[i * 10 + 2] = G->f[k]; fr[i] = G->fresh[k]; tmp[i * 10 + 9] = G->fs[k];
+		tmp[i * 10 + 3] = G->pfx[k]; tmp[i * 10 + 4] = G->pfy[k]; tmp[i * 10 + 5] = G->pr[k]; tmp[i * 10 + 6] = G->cd[k];
+		tmp[i * 10 + 7] = G->vx[k]; tmp[i * 10 + 8] = G->vy[k];   /* (his speed goes with him, 3.4e) */
 	}
-	for (int i = 0; i < n; i++) { G->x[i] = tmp[i * 9]; G->y[i] = tmp[i * 9 + 1]; G->f[i] = tmp[i * 9 + 2]; G->fresh[i] = fr[i]; G->pfx[i] = tmp[i * 9 + 3]; G->pfy[i] = tmp[i * 9 + 4]; G->pr[i] = tmp[i * 9 + 5]; G->cd[i] = tmp[i * 9 + 6]; G->vx[i] = tmp[i * 9 + 7]; G->vy[i] = tmp[i * 9 + 8]; G->ox[i] = G->x[i]; G->oy[i] = G->y[i]; }
+	for (int i = 0; i < n; i++) { G->x[i] = tmp[i * 10]; G->y[i] = tmp[i * 10 + 1]; G->f[i] = tmp[i * 10 + 2]; G->fresh[i] = fr[i]; G->pfx[i] = tmp[i * 10 + 3]; G->pfy[i] = tmp[i * 10 + 4]; G->pr[i] = tmp[i * 10 + 5]; G->cd[i] = tmp[i * 10 + 6]; G->vx[i] = tmp[i * 10 + 7]; G->vy[i] = tmp[i * 10 + 8]; G->fs[i] = tmp[i * 10 + 9]; G->ox[i] = G->x[i]; G->oy[i] = G->y[i]; }
 	free(tmp); free(fr);
 	/* his ties go with him (the grid, 3.4f): found 12 Dec 2026, men given new numbers kept the old
 	 * numbers' ties, so ties held the wrong men together and riders re-forming knotted into a loop */
@@ -2702,22 +2739,22 @@ static void m_kill(Crowd *c, Args *a, void *r) {
 		if (tot <= 1e-9f) tot = 0.0f;   /* (a fallen man is never picked again: his share is 0, and he is out of the order) */
 	}
 	/* the survivors, in their new order */
-	float *nx = (float *)malloc(sizeof(float) * (size_t)m * 12);
+	float *nx = (float *)malloc(sizeof(float) * (size_t)m * 13);
 	uint8_t *nf = (uint8_t *)malloc((size_t)m * 4);
 	if (nx && nf) {
 		for (int j = 0; j < m; j++) {
 			int o = order[j];
-			nx[j * 12] = G->x[o]; nx[j * 12 + 1] = G->y[o]; nx[j * 12 + 2] = G->f[o];
-			nx[j * 12 + 3] = G->tx[o]; nx[j * 12 + 4] = G->ty[o]; nx[j * 12 + 5] = G->tf[o];
-			nx[j * 12 + 6] = G->pfx[o]; nx[j * 12 + 7] = G->pfy[o]; nx[j * 12 + 8] = G->pr[o]; nx[j * 12 + 9] = G->cd[o];
-			nx[j * 12 + 10] = G->vx[o]; nx[j * 12 + 11] = G->vy[o];   /* (his speed goes with him, 3.4e) */
+			nx[j * 13] = G->x[o]; nx[j * 13 + 1] = G->y[o]; nx[j * 13 + 2] = G->f[o];
+			nx[j * 13 + 3] = G->tx[o]; nx[j * 13 + 4] = G->ty[o]; nx[j * 13 + 5] = G->tf[o];
+			nx[j * 13 + 6] = G->pfx[o]; nx[j * 13 + 7] = G->pfy[o]; nx[j * 13 + 8] = G->pr[o]; nx[j * 13 + 9] = G->cd[o];
+			nx[j * 13 + 12] = G->fs[o]; nx[j * 13 + 10] = G->vx[o]; nx[j * 13 + 11] = G->vy[o];   /* (his speed goes with him, 3.4e) */
 			nf[j * 4] = G->fresh[o]; nf[j * 4 + 1] = G->hit[o * 3]; nf[j * 4 + 2] = G->hit[o * 3 + 1]; nf[j * 4 + 3] = G->hit[o * 3 + 2];
 		}
 		for (int j = 0; j < m; j++) {
-			G->x[j] = nx[j * 12]; G->y[j] = nx[j * 12 + 1]; G->f[j] = nx[j * 12 + 2];
-			G->tx[j] = nx[j * 12 + 3]; G->ty[j] = nx[j * 12 + 4]; G->tf[j] = nx[j * 12 + 5];
-			G->pfx[j] = nx[j * 12 + 6]; G->pfy[j] = nx[j * 12 + 7]; G->pr[j] = nx[j * 12 + 8]; G->cd[j] = nx[j * 12 + 9];
-			G->vx[j] = nx[j * 12 + 10]; G->vy[j] = nx[j * 12 + 11]; G->ox[j] = G->x[j]; G->oy[j] = G->y[j];
+			G->x[j] = nx[j * 13]; G->y[j] = nx[j * 13 + 1]; G->f[j] = nx[j * 13 + 2];
+			G->tx[j] = nx[j * 13 + 3]; G->ty[j] = nx[j * 13 + 4]; G->tf[j] = nx[j * 13 + 5];
+			G->pfx[j] = nx[j * 13 + 6]; G->pfy[j] = nx[j * 13 + 7]; G->pr[j] = nx[j * 13 + 8]; G->cd[j] = nx[j * 13 + 9];
+			G->fs[j] = nx[j * 13 + 12]; G->vx[j] = nx[j * 13 + 10]; G->vy[j] = nx[j * 13 + 11]; G->ox[j] = G->x[j]; G->oy[j] = G->y[j];
 			G->fresh[j] = nf[j * 4]; G->hit[j * 3] = nf[j * 4 + 1]; G->hit[j * 3 + 1] = nf[j * 4 + 2]; G->hit[j * 3 + 2] = nf[j * 4 + 3];
 		}
 		/* the survivors' ties go with them, a fallen man's are cut (the grid, 3.4f): found 12 Dec 2026,
