@@ -4272,7 +4272,8 @@ func _finish_order(end_world: Vector2, go_fast: bool) -> void:
 		var face := (end_world - center).angle()
 		for u in sel:
 			var dest: Vector2 = end_world + (u.pos - center)
-			command({"kind": "move", "unit": u.id, "pos": dest, "angle": face, "fast": go_fast})
+			if not _way_refused(u, dest, face):
+				command({"kind": "move", "unit": u.id, "pos": dest, "angle": face, "fast": go_fast})
 		return
 
 	# Dragged: spread the units along the line, facing away from the line's left side.
@@ -4289,7 +4290,17 @@ func _finish_order(end_world: Vector2, go_fast: bool) -> void:
 	for u in sel:
 		var dest: Vector2 = line_start + dir * (cursor + u.width() / 2.0)
 		cursor += u.width() + gap
-		command({"kind": "move", "unit": u.id, "pos": dest, "angle": face_angle, "fast": go_fast})
+		if not _way_refused(u, dest, face_angle):
+			command({"kind": "move", "unit": u.id, "pos": dest, "angle": face_angle, "fast": go_fast})
+
+
+## A move refused because its straight way runs into an enemy (4.5): said in the log.
+func _way_refused(u, dest: Vector2, ang: float) -> bool:
+	var foe = way_blocked_by(u, dest, ang)
+	if foe == null:
+		return false
+	_add_event_for(u.side, "%s can't go there: the straight way runs into %s. Stop against him to attack, or send a route round him." % [u.name, _who(foe, u.side)])
+	return true
 
 
 # ================================================================ drawing
@@ -7214,6 +7225,36 @@ static func order_delay_at(back: float) -> float:
 
 ## While an order is being placed: a left click sets it, a right click or Esc drops it.
 ## True if the event was used.
+## The enemy group, of those you see, that the straight way of u to `dest` (facing `ang` there) runs into or through, or
+## null (4.5, "The red cursor", decided 10 Dec 2026; your words: "A user must not be able to move his army beyond
+## behind an enemy in a straight line, the cursor will turn red."). The way is the ground the group sweeps, from its
+## block now to its block there; a place ending against him is allowed (that is how you attack on purpose), and so is
+## a way out of an enemy it already touches, as long as it does not end in him.
+func way_blocked_by(u, dest: Vector2, ang: float):
+	var now: PackedVector2Array = Rules.poly_of(u.type, u.count(), u.shape(), u.pos, u.angle + PI / 2.0)
+	var there: PackedVector2Array = Rules.poly_of(u.type, u.count(), u.shape(), dest, ang + PI / 2.0)
+	var swept := now.duplicate()
+	swept.append_array(there)
+	var hull: PackedVector2Array = Geometry2D.convex_hull(swept)
+	for e in units:
+		if e.side == u.side or e.state == "gone" or not (e.spotted or e.side == me):
+			continue
+		if e.pos.distance_to(u.pos) > e.radius() + u.radius() + u.pos.distance_to(dest) + 5.0:
+			continue
+		var body: PackedVector2Array = Rules.poly_of(e.type, e.count(), e.shape(), e.pos, e.angle + PI / 2.0)
+		var inner: Array = Geometry2D.offset_polygon(body, -0.5)   # (half a metre in: standing against him is not in him)
+		if inner.is_empty():
+			continue
+		var core: PackedVector2Array = inner[0]
+		if not Geometry2D.intersect_polygons(there, core).is_empty():
+			return e   # (the place itself is in him)
+		if not Geometry2D.intersect_polygons(now, core).is_empty():
+			continue   # (already in him, in a fight: its way out is free)
+		if not Geometry2D.intersect_polygons(hull, core).is_empty():
+			return e
+	return null
+
+
 func _order_mode_input(event: InputEvent) -> bool:
 	var u = order_mode["unit"]
 	if order_mode["kind"] == "split_pick":
@@ -7247,6 +7288,8 @@ func _order_mode_input(event: InputEvent) -> bool:
 				command({"kind": order_mode["kind"], "unit": u.id, "pos": g["pos"], "speed": order_mode["speed"]})
 				order_mode = {}
 				return true
+			if way_blocked_by(u, g["pos"], u.angle) != null:
+				return true   # (the straight way there runs into an enemy: the rectangle is red, the click does nothing, 4.5)
 			command({"kind": "move", "unit": u.id, "pos": g["pos"], "angle": u.angle, "fast": mb.ctrl_pressed})
 			order_mode = {}
 			return true
@@ -7390,22 +7433,24 @@ func _draw_order_mode(z: float) -> void:
 	var f: Vector2 = u.facing()
 	var along: float = (p - u.pos).dot(f)
 	var gold := Color(0.95, 0.82, 0.45, 0.9)
+	var foe = way_blocked_by(u, p, u.angle)
+	var red := Color(0.92, 0.18, 0.12)
 	if g["snapped"]:
 		# the straight line it keeps to, forward and back
 		var reach: float = absf(along) + 400.0 / z
 		draw_dashed_line(u.pos - f * reach, u.pos + f * reach, Color(gold, 0.5), 1.5 / z, 8.0 / z)
-	draw_dashed_line(u.pos, p, Color(1, 1, 1, 0.8), 2.0 / z, 6.0 / z)
+	draw_dashed_line(u.pos, p, Color(red, 0.9) if foe != null else Color(1, 1, 1, 0.8), 2.0 / z, 6.0 / z)
 	var poly: PackedVector2Array = Rules.poly_of(u.type, u.count(), u.shape(), p, u.angle + PI / 2.0)
-	draw_colored_polygon(poly, Color(1.0, 0.95, 0.8, 0.32))
+	draw_colored_polygon(poly, Color(red, 0.35) if foe != null else Color(1.0, 0.95, 0.8, 0.32))
 	var ring := poly.duplicate()
 	ring.append(poly[0])
 	draw_polyline(ring, Color(0.23, 0.15, 0.07, 0.9), 3.5 / z)
-	draw_polyline(ring, Color(1.0, 0.97, 0.88, 0.95), 1.8 / z)
+	draw_polyline(ring, red if foe != null else Color(1.0, 0.97, 0.88, 0.95), 1.8 / z)
 	# its front edge, brighter: the way it faces
 	var w: float = u.width() * 0.5
 	var side := Vector2.from_angle(u.angle + PI / 2.0)
 	var front: Vector2 = p + f * u.depth() * 0.5
-	draw_line(front - side * w, front + side * w, gold, 3.5 / z)
+	draw_line(front - side * w, front + side * w, red if foe != null else gold, 3.5 / z)
 	# how far, which way, and about how long
 	var d: float = u.pos.distance_to(p)
 	var fast := Input.is_key_pressed(KEY_CTRL)
@@ -7420,6 +7465,9 @@ func _draw_order_mode(z: float) -> void:
 	var text := "%d m %s   about %s" % [roundi(d), how, Rules.time_text(d / maxf(spd, 0.01))]
 	# a slip of parchment by the cursor: how far and how long, and the keys
 	var hint := "Click to set  ·  Shift keeps the line  ·  Ctrl hurries  ·  right-click cancels"
+	if foe != null:
+		_draw_slip("The straight way runs into %s" % _who(foe, me), "Stop against him to attack, or send a route round him  ·  right-click cancels", z, true)
+		return
 	var fs := 16
 	var hs := 13
 	var tw: float = maxf(Parchment.BOLD_FONT.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x, Parchment.BODY_FONT.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, hs).x)
