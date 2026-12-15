@@ -138,6 +138,9 @@ func start(seed_value: int) -> void:
 		camp_front[side] = mid + back * (rear + Rules.BOWSHOT)
 		camp_back[side] = back
 	_update_visibility(true)
+	battle_seed = seed_value
+	deployed = [_roster(0), _roster(1)]
+	_end_t = 0.0
 	ai = EnemyAI.new()
 	ai.battle = self
 	ais = [ai]
@@ -759,7 +762,9 @@ func _process(delta: float) -> void:
 		_split_frame(delta)
 	if joining() and _join_view != null:
 		_join_view.queue_redraw()   # (the groups move on while you choose)
-	if not remote and winner == -1 and not paused:
+	if winner != -1 and _end_t < END_SLOW:
+		_end_t += delta   # (the end: the battle slows to a stop over END_SLOW, 8.7)
+	if not remote and (winner == -1 or _end_t < END_SLOW) and not paused:
 		var t0 := Time.get_ticks_usec()
 		# what the frames cost apart from the steps, and so what the steps may have this frame
 		var base := maxf(delta - _spent_us / 1000000.0, 0.0)
@@ -767,7 +772,7 @@ func _process(delta: float) -> void:
 		_bucket = minf(_bucket - _spent_us / 1000000.0 + maxf(1.0 / FPS_FLOOR - _base_s, 0.5 * (_base_s - 1.0 / FPS_FLOOR)), 0.02)
 		_bucket = maxf(_bucket, -0.05)
 		_spent_us = 0
-		_run_for(delta, speed)
+		_run_for(delta, speed * (1.0 if winner == -1 else maxf(1.0 - _end_t / END_SLOW, 0.0)))
 		dbg_adv_us = lerpf(dbg_adv_us, float(Time.get_ticks_usec() - t0), 0.1)
 	if not paused:
 		_shake_t += delta   # (the blocks in a fight shake only while the battle runs)
@@ -823,7 +828,7 @@ func _run_for(real_seconds: float, spd: float) -> void:
 		_carry = minf(_carry, maxf(Rules.STEP, _owed))
 		return
 	var t0 := Time.get_ticks_usec()
-	while _carry >= Rules.STEP - 1e-6 and winner == -1:
+	while _carry >= Rules.STEP - 1e-6 and (winner == -1 or _end_t < END_SLOW):
 		if _owed < Rules.STEP - 1e-6 and _bucket - (Time.get_ticks_usec() - t0) / 1000000.0 <= 0.0:
 			break   # (real time is run; the rest waits for the frames to have time to spare)
 		_carry -= Rules.STEP
@@ -953,6 +958,18 @@ func _men_shown(u, take_fallen := true) -> PackedFloat32Array:
 		return m   # (its men walking: as they set off)
 	return bodies.men_now(u) if take_fallen else bodies.crowd.bodies(u.id)   # (no step under way: as before)
 
+
+
+## Fleeing the field (3.4a C; your words, 15 Dec 2026: "keeps fleeing until out of sight and never returns"):
+## taken off only once its last man is out of sight, past what the view can show beyond the field's edge
+## (Rules.OUT_OF_SIGHT), never while some of its men can still be seen.
+func _out_of_sight(u) -> bool:
+	var size: Vector2 = field.SIZE
+	var m: PackedFloat32Array = bodies.men_now(u) if bodies != null else PackedFloat32Array([u.pos.x, u.pos.y, 0.0])
+	for i in range(0, m.size(), 3):
+		if maxf(maxf(-m[i], m[i] - size.x), maxf(-m[i + 1], m[i + 1] - size.y)) <= Rules.OUT_OF_SIGHT:
+			return false
+	return true
 
 ## Which enemy groups each group meets, and how many of each one's men strike which edge of it
 ## (Game Design 3.4a, 8.1). Two groups meet when their ground comes within CONTACT_REACH (or
@@ -1740,7 +1757,7 @@ func _update_unit(u, dt: float) -> void:
 			way = (camp_back[u.side] * 2.0 + way).normalized()
 		var was_at: Vector2 = u.pos
 		var was_angle: float = u.angle
-		_move_to(u, u.pos + way * 200.0, "charge", dt, true, Rules.RUN_SPEED)
+		_move_to(u, u.pos + way * 200.0, "charge", dt, true, Rules.RUN_SPEED * (4.0 if u.is_cav() else 1.0))   # (riders gallop away, as their men do: 3.4a D. Found 15 Dec 2026: the group went at a foot's run and held its fleeing riders to it, so they crawled back across the field)
 		if not u.fleeing and _run_blocked(u, was_at, was_angle):
 			# (8.6, decided 13 Dec 2026: at the edge of the field or one of their own groups they stop, "rather
 			# than pushing soldiers off the map or overlapping into friendly grids"; stopped long enough, they re-form there)
@@ -1748,7 +1765,7 @@ func _update_unit(u, dt: float) -> void:
 			u.angle = was_angle
 			u.speed_now = 0.0
 			u.run_stall = RUN_STALL   # (they stop now: pressing on, their men would squeeze in among the friends' ranks)
-		if not field.in_bounds(u.pos):
+		if (_out_of_sight(u) if u.fleeing else not field.in_bounds(u.pos)):
 			u.state = "gone"
 			_add_event_about(u, "%s have fled the field.")
 		return
@@ -3510,7 +3527,7 @@ func _update_visibility(now := false) -> void:
 ## The battle ends only when every group of one side has been forced to run (or is gone),
 ## each by its own numbers: there is no army-wide collapse (your decision, Game Design 8.7).
 func _check_victory() -> void:
-	if not victory_rules:
+	if not victory_rules or winner != -1:
 		return
 	for side in 2:
 		var standing := false
@@ -3570,6 +3587,68 @@ func men_total(side: int) -> int:
 			n += u.men
 	return int(n)
 
+
+
+## The end screen (8.7, 15 Dec 2026): each side's men by kind, infantry (foot with shields), archers and
+## the mobile unit (riders).
+func kind_of(u) -> String:
+	if u.is_cav():
+		return "cav"
+	return "arch" if u.type == "archers" else "inf"
+
+
+func _roster(side: int) -> Dictionary:
+	var r := {"inf": 0, "arch": 0, "cav": 0}
+	for u in units:
+		if u.side == side:
+			r[kind_of(u)] += roundi(u.men)
+	return r
+
+
+var battle_seed := 0
+## The end (8.7, 15 Dec 2026): once one side has no group standing, the battle slows smoothly to a stop over
+## END_SLOW real seconds, then the end screen. _end_t: real seconds since.
+const END_SLOW := 1.5
+var _end_t := 0.0
+func ended() -> bool:
+	return winner != -1 and _end_t >= END_SLOW
+var deployed: Array = [{"inf": 0, "arch": 0, "cav": 0}, {"inf": 0, "arch": 0, "cav": 0}]   # men of each kind at the start, a side
+
+
+## One side at the end, by kind: deployed, surviving (standing, falling back or fled, alive), fallen (dead and
+## wounded), and dead and wounded apart. Every group counts, those split off and those gone.
+func force_summary(side: int) -> Dictionary:
+	var out := {}
+	for k in ["inf", "arch", "cav"]:
+		out[k] = {"deployed": int(deployed[side][k]), "dead": 0.0, "wounded": 0.0}
+	for u in units:
+		if u.side == side:
+			out[kind_of(u)]["dead"] += u.dead
+			out[kind_of(u)]["wounded"] += u.wounded
+	var tot := {"deployed": 0, "dead": 0.0, "wounded": 0.0}
+	for k in ["inf", "arch", "cav"]:
+		var r: Dictionary = out[k]
+		r["fallen"] = mini(roundi(r["dead"] + r["wounded"]), r["deployed"])
+		r["surviving"] = r["deployed"] - r["fallen"]
+		for x in ["deployed", "dead", "wounded"]:
+			tot[x] += r[x]
+	tot["fallen"] = out["inf"]["fallen"] + out["arch"]["fallen"] + out["cav"]["fallen"]
+	tot["surviving"] = tot["deployed"] - tot["fallen"]
+	out["total"] = tot
+	return out
+
+
+## The spoils (8.7, your formula, 15 Dec 2026): from the beaten side's men at the start, I infantry, A archers,
+## C riders, T all; each floored. The winner's spoils of war; the loser sees the same as baggage lost.
+static func spoils_of(roster: Dictionary) -> Array:
+	var i: int = roster["inf"]
+	var a: int = roster["arch"]
+	var c: int = roster["cav"]
+	var t: int = i + a + c
+	var horses := floori(c * 0.18)
+	var mules := floori(t / 450.0)
+	return [["Coin (Silver)", floori(t * 0.20), ""], ["Recovered Arrows", floori(a * 18.0), ""], ["Serviceable Weapons", floori(i * 0.20), ""],
+		["Intact Shields", floori(i * 0.15), ""], ["Captured Mounts", horses + mules, "%d horses, %d mules" % [horses, mules]], ["Rations (Man-Days)", floori(t * 2.0), ""]]
 
 ## Dead (x) and wounded (y) of one side so far.
 func dead_wounded(side: int) -> Vector2:

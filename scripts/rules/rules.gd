@@ -421,6 +421,9 @@ const BAR_FLEE := 0.4          # it flees the field (Helmbold: losing sides most
 ## bowshots and never past the front of its own camp (XII.B.13: "not go beyond the wagons").
 ## There it stops, re-forms and takes orders again: nobody runs out of the battle.
 const RUN_SPEED := 2.6
+## Past the field's edge, out of sight: the view never shows more than 1,500 m beyond it (camera_rig.view_margin).
+## A group fleeing the field is taken off once its last man is this far out (15 Dec 2026, 3.4a C).
+const OUT_OF_SIGHT := 1500.0
 const BOWSHOT := 300.0         # m (the length is an estimate; the camp stands one behind the army)
 const RUN_BACK := BOWSHOT
 const RUN_BACK_MAX := 2.0 * BOWSHOT

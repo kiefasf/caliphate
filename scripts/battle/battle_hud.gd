@@ -110,6 +110,7 @@ func open_book() -> void:
 
 func _process(_delta: float) -> void:
 	var vp := get_viewport().get_visible_rect().size
+	_update_end(_delta)
 
 	var speed_text: String = "PAUSED" if battle.paused else "Speed x%d" % int(battle.speed)
 	_place_settings(_top.get_parent())
@@ -121,9 +122,11 @@ func _process(_delta: float) -> void:
 	if battle.net != null:
 		# (online the bar is shorter by the guide key: the pause notice gives it)
 		_top.text = _top.text.trim_suffix("   |   F1 guide") + "   |   " + battle.net.status_text()
+	if battle.winner != -1:
+		_top.text = "Battle time %s   |   ENDED" % battle.time_text()   # (8.7)
 
 	var sel: Array = battle.selected_units()
-	_sel_panel.visible = not sel.is_empty()
+	_sel_panel.visible = not sel.is_empty() and battle.winner == -1
 	if not sel.is_empty():
 		var lines := PackedStringArray()
 		for i in mini(sel.size(), 4):
@@ -135,7 +138,7 @@ func _process(_delta: float) -> void:
 		_sel_panel.reset_size()
 
 	var h = battle.hovered
-	_hover_panel.visible = h != null and not h.selected and not battle.splitting() and not battle.joining()   # (choosing a split's parts or the groups to join: nothing over the men)
+	_hover_panel.visible = h != null and not h.selected and not battle.splitting() and not battle.joining() and battle.winner == -1   # (choosing a split's parts or the groups to join: nothing over the men)
 	if _hover_panel.visible:
 		_hover.text = battle.unit_status(h)
 		_hover_panel.reset_size()
@@ -147,20 +150,14 @@ func _process(_delta: float) -> void:
 			hp.y = hp.y - 36.0 - _hover_panel.size.y
 		_hover_panel.position = hp
 
-	_log_panel.visible = not battle.events.is_empty() and bool(Rules.Settings.get_v("battle", "news"))   # (hidden from Settings: your words, 12 Dec 2026)
+	_log_panel.visible = not battle.events.is_empty() and bool(Rules.Settings.get_v("battle", "news")) and battle.winner == -1   # (hidden from Settings: your words, 12 Dec 2026)
 	_log.text = "\n".join(PackedStringArray(battle.events))
 	_log_panel.reset_size()
 	_log_panel.position = Vector2(vp.x - _log_panel.size.x - 12, vp.y - _log_panel.size.y - 12)
 
 
-	_banner_panel.visible = battle.winner != -1 or (battle.paused and battle.time == 0.0)
-	if battle.winner != -1:
-		var dw0: Vector2 = battle.dead_wounded(battle.me)
-		var dw1: Vector2 = battle.dead_wounded(1 - battle.me)
-		_banner.text = "%s\nYour dead: %d   wounded: %d\nEnemy dead: %d   wounded: %d\n%s" % [
-			"VICTORY" if battle.winner == battle.me else "DEFEAT", dw0.x, dw0.y, dw1.x, dw1.y, "The host can start a new battle (R)" if battle.remote else "Press R for a new battle"]
-	else:
-		_banner.text = "Paused: plan your moves, then press Space.    F1 guide"
+	_banner_panel.visible = battle.winner == -1 and battle.paused and battle.time == 0.0   # (the end: its own screen, 8.7)
+	_banner.text = "Paused: plan your moves, then press Space.    F1 guide"
 	_banner_panel.reset_size()
 	_banner_panel.position = Vector2((vp.x - _banner_panel.size.x) / 2.0, 70.0 if battle.winner == -1 else (vp.y - _banner_panel.size.y) / 2.0)
 
@@ -781,3 +778,369 @@ func _update_sidebar(vp: Vector2) -> void:
 	# it never runs under the selection panel at the bottom
 	var room: float = vp.y - 70.0 - (_sel_panel.size.y + 24.0 if _sel_panel.visible else 12.0)
 	_side.visible = room > 60.0 and not own.is_empty() and not _set_panel.visible   # (the settings open in its place)
+
+
+# ---------------------------------------------------------------- the end screen (Game Design 8.7)
+# Your words, 15 Dec 2026: the victory and defeat screens. Once one side has no group standing the battle
+# slows to a stop (battle.gd END_SLOW); the roster and the minimap fade, the top bar says ENDED, the field
+# dims and a ledger shows each side's men by kind and the spoils (or the baggage lost), counted up over
+# 1.5 s; a click on it shows them all at once. Made the same day, your words "yes, make them" and "like a
+# rolled paper that has been opened": an opened roll of the guidebook's stained parchment, its rolled ends
+# left and right, the old-book letters for its titles and numbers, a gold ornament under the title, and
+# your men and the enemy's side by side.
+const EndPaper = preload("res://assets/book/parchment/stained-old-parchment-2k.jpg")
+const EndOrnament = preload("res://assets/book/ornament/gold-victorian-ornament.png")
+const EndParchment = preload("res://scripts/ui/parchment.gd")
+const END_BOX := Color("d8c7a0")
+const END_INK := Color("2a1a0c")
+const END_LINE := Color("3b2611")
+const END_WON := Color("2d5a27")
+const END_LOST := Color("8b2626")
+const TALLY_S := 1.5
+const ROLL_W := 52.0      # a roll's thickness on screen
+const ROLL_OVER := 10.0   # how far a roll stands past the sheet, left and right
+var _end_layer: Control = null
+var _end_faded := false
+var _tally: Array = []   # [label, final number]
+var _tally_t := 0.0
+
+
+func _update_end(delta: float) -> void:
+	if battle.winner == -1:
+		if _end_layer != null:
+			_end_layer.queue_free()
+			_end_layer = null
+		if _end_faded:
+			_end_faded = false
+			for c in _fading():
+				c.modulate.a = 1.0
+		return
+	if not _end_faded:
+		_end_faded = true
+		for c in _fading():
+			create_tween().tween_property(c, "modulate:a", 0.0, 0.6)
+	if _end_layer == null and battle.ended():
+		_make_end()
+	if _end_layer != null and _tally_t < TALLY_S:
+		_tally_t = minf(_tally_t + delta, TALLY_S)
+		_show_tally()
+
+
+## What fades at the end: the roster on the left and the minimap (its own layer: what is drawn on it).
+func _fading() -> Array:
+	var out: Array = [_side]
+	if minimap != null:
+		for c in minimap.get_children():
+			if c is CanvasItem:
+				out.append(c)
+	return out
+
+
+func _show_tally() -> void:
+	var f: float = ease(_tally_t / TALLY_S, 0.5)
+	for x in _tally:
+		(x[0] as Label).text = _thousands(floori(int(x[1]) * f) if _tally_t < TALLY_S else int(x[1]))
+
+
+static func _thousands(n: int) -> String:
+	var s := str(absi(n))
+	var out := ""
+	while s.length() > 3:
+		out = "," + s.substr(s.length() - 3) + out
+		s = s.substr(0, s.length() - 3)
+	return ("-" if n < 0 else "") + s + out
+
+
+## Ink on the roll: titles and numbers in the old-book letters, the rest in the guidebook's body letters.
+func _ink(text: String, size: int, color := END_INK, align := HORIZONTAL_ALIGNMENT_LEFT, old := false) -> Label:
+	var l := _label(size)
+	l.text = text
+	l.add_theme_color_override("font_color", color)
+	l.add_theme_font_override("font", EndParchment.TITLE_FONT if old else EndParchment.BODY_FONT)
+	l.horizontal_alignment = align
+	return l
+
+
+func _box() -> PanelContainer:
+	var p := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(END_BOX, 0.45)   # (the paper shows through)
+	sb.border_color = Color(END_LINE, 0.55)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(0)
+	sb.set_content_margin_all(12)
+	p.add_theme_stylebox_override("panel", sb)
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return p
+
+
+func _make_end() -> void:
+	var won: bool = battle.winner == battle.me
+	var accent: Color = END_WON if won else END_LOST
+	_end_layer = Control.new()
+	_end_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_end_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_end_layer)
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.35)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_end_layer.add_child(dim)
+	var centre := CenterContainer.new()
+	centre.set_anchors_preset(Control.PRESET_FULL_RECT)
+	centre.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_end_layer.add_child(centre)
+	# the opened roll: a rolled end, the sheet, a rolled end
+	var roll := VBoxContainer.new()
+	roll.add_theme_constant_override("separation", -14)
+	roll.mouse_filter = Control.MOUSE_FILTER_STOP
+	roll.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventMouseButton and e.pressed:
+			_tally_t = TALLY_S   # (a click shows every number at once)
+			_show_tally())
+	centre.add_child(roll)
+	var sheet := PanelContainer.new()
+	var paper := StyleBoxEmpty.new()   # (the paper is drawn by the sheet itself, its torn sides and its tones by SHEET_SHADER)
+	paper.content_margin_left = 56
+	paper.content_margin_right = 56
+	paper.content_margin_top = 34
+	paper.content_margin_bottom = 30
+	sheet.add_theme_stylebox_override("panel", paper)
+	sheet.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var look := ShaderMaterial.new()
+	look.shader = Shader.new()
+	look.shader.code = SHEET_SHADER
+	sheet.material = look
+	var left_end := _roll_end(true)   # (the top roll; your words: "the rolled ends to be up and down")
+	var right_end := _roll_end(false)   # (the bottom roll)
+	left_end.z_index = 1   # (the rolls lie over the paper's ends)
+	right_end.z_index = 1
+	roll.add_child(left_end)
+	roll.add_child(sheet)
+	roll.add_child(right_end)
+	sheet.draw.connect(func() -> void:
+		look.set_shader_parameter("size", sheet.size)
+		sheet.draw_texture_rect(EndPaper, Rect2(Vector2.ZERO, sheet.size), false))
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sheet.add_child(col)
+	# the title, the gold ornament under it, the length of the battle
+	col.add_child(_ink("VICTORY" if won else "DEFEAT", 52, accent, HORIZONTAL_ALIGNMENT_CENTER, true))
+	var orn := Control.new()
+	orn.custom_minimum_size = Vector2(0, 20)
+	orn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	orn.draw.connect(func() -> void: _draw_ornament(orn))
+	var gold := ShaderMaterial.new()   # (the ornament stands on black: only its gold is laid on the paper)
+	gold.shader = Shader.new()
+	gold.shader.code = "shader_type canvas_item;\nvoid fragment() { vec4 t = texture(TEXTURE, UV); float a = clamp((max(t.r, max(t.g, t.b)) - 0.08) * 2.2, 0.0, 1.0); COLOR = vec4(t.rgb * 1.05, a * t.a); }"
+	orn.material = gold
+	col.add_child(orn)
+	col.add_child(_ink("Battle Duration: %s" % battle.time_text(), 19, END_INK, HORIZONTAL_ALIGNMENT_CENTER))
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 14)
+	cols.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(cols)
+	# left: the force summary, your men and the enemy's side by side
+	var left := _box()
+	cols.add_child(left)
+	var lbox := VBoxContainer.new()
+	lbox.add_theme_constant_override("separation", 4)
+	left.add_child(lbox)
+	lbox.add_child(_ink("Force Summary", 24, END_INK, HORIZONTAL_ALIGNMENT_LEFT, true))
+	var mine: Dictionary = battle.force_summary(battle.me)
+	var theirs: Dictionary = battle.force_summary(1 - battle.me)
+	var g := GridContainer.new()
+	g.columns = 8
+	g.add_theme_constant_override("h_separation", 16)
+	g.add_theme_constant_override("v_separation", 1)
+	lbox.add_child(g)
+	var heads := HBoxContainer.new()   # (each side's name over its own three columns: placed once the table is laid out)
+	heads.custom_minimum_size = Vector2(0, 24)
+	lbox.add_child(heads)
+	lbox.move_child(heads, g.get_index())
+	var yours := _ink("Your Men", 19, accent, HORIZONTAL_ALIGNMENT_CENTER, true)
+	var foe := _ink("Enemy Men", 19, END_INK, HORIZONTAL_ALIGNMENT_CENTER, true)
+	var head_box := Control.new()
+	head_box.custom_minimum_size = Vector2(0, 24)
+	head_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	heads.add_child(head_box)
+	head_box.add_child(yours)
+	head_box.add_child(foe)
+	g.sort_children.connect(func() -> void:
+		var c := g.get_children()
+		for pair in [[yours, 1, 3], [foe, 5, 7]]:
+			var a: Control = c[8 + pair[1]]
+			var b: Control = c[8 + pair[2]]
+			pair[0].position = Vector2(a.position.x, 0)
+			pair[0].size = Vector2(b.position.x + b.size.x - a.position.x, 24))
+	for h in ["", "Deployed", "Surviving", "Fallen", "", "Deployed", "Surviving", "Fallen"]:
+		g.add_child(_ink(h, 14, END_LINE, HORIZONTAL_ALIGNMENT_RIGHT))
+	for k in [["inf", "Infantry"], ["arch", "Archers"], ["cav", "Mobile Unit"], ["total", "Total Men"]]:
+		var size := 19 if k[0] == "total" else 18
+		g.add_child(_ink(k[1], size - 1, END_INK, HORIZONTAL_ALIGNMENT_LEFT, k[0] == "total"))
+		for s in [mine, theirs]:
+			if s == theirs:
+				var gap := Control.new()
+				gap.custom_minimum_size = Vector2(10, 0)
+				g.add_child(gap)
+			for x in ["deployed", "surviving", "fallen"]:
+				g.add_child(_ink(_thousands(int(s[k[0]][x])), size, END_INK, HORIZONTAL_ALIGNMENT_RIGHT))
+	var dw := "Of the fallen: yours %s dead, %s wounded; the enemy's %s dead, %s wounded." % [
+		_thousands(roundi(mine["total"]["dead"])), _thousands(roundi(mine["total"]["wounded"])),
+		_thousands(roundi(theirs["total"]["dead"])), _thousands(roundi(theirs["total"]["wounded"]))]
+	var foot_l := _ink(dw, 15, END_LINE)
+	lbox.add_child(foot_l)
+	# right: the spoils of war, or the baggage lost, from the beaten side's men at the start
+	var right := _box()
+	cols.add_child(right)
+	var rbox := VBoxContainer.new()
+	rbox.add_theme_constant_override("separation", 4)
+	right.add_child(rbox)
+	rbox.add_child(_ink("Spoils of War" if won else "Baggage & Supplies Lost", 24, END_INK, HORIZONTAL_ALIGNMENT_LEFT, true))
+	var sg := GridContainer.new()
+	sg.columns = 2
+	sg.add_theme_constant_override("h_separation", 26)
+	sg.add_theme_constant_override("v_separation", 3)
+	rbox.add_child(sg)
+	_tally.clear()
+	_tally_t = 0.0
+	for item in battle.spoils_of(battle.deployed[1 - battle.winner]):
+		var name_box := VBoxContainer.new()
+		name_box.add_theme_constant_override("separation", -4)
+		name_box.add_child(_ink(item[0], 18))
+		if String(item[2]) != "":
+			name_box.add_child(_ink(item[2], 14, END_LINE))
+		sg.add_child(name_box)
+		var n := _ink("0", 19, END_INK, HORIZONTAL_ALIGNMENT_RIGHT)
+		n.custom_minimum_size = Vector2(76, 0)
+		n.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		sg.add_child(n)
+		_tally.append([n, item[1]])
+	# the footer: Continue (a new battle, as R: no campaign map or battle setup yet), and after a defeat
+	# against the computer, Retry Battle (the same battle again)
+	var foot := HBoxContainer.new()
+	foot.alignment = BoxContainer.ALIGNMENT_CENTER
+	foot.add_theme_constant_override("separation", 14)
+	col.add_child(foot)
+	if battle.net != null and not battle.net.is_host:
+		foot.add_child(_ink("The host starts the next battle.", 17, END_LINE))
+	else:
+		foot.add_child(_end_button("Continue", func() -> void:
+			if battle.net != null:
+				battle.net.new_battle()
+			else:
+				battle.start(randi())))
+		if not won and battle.net == null:
+			foot.add_child(_end_button("Retry Battle", func() -> void: battle.start(battle.battle_seed)))
+	_show_tally()
+
+
+func _end_button(text: String, on: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_font_size_override("font_size", 19)
+	b.add_theme_font_override("font", EndParchment.TITLE_FONT)
+	_style_button(b)
+	b.pressed.connect(on)
+	return b
+
+
+
+## Your words, 15 Dec 2026: "try to inspire the design from the images I sent. The full design." (old scrolls:
+## thick rolls top and bottom on wooden rods, torn sides, golden paper lighter in the middle, darker and burnt
+## toward its edges, shaded under the rolls); then, of this one: "use this one. make the paer brighter, That's all."
+## The sheet: its torn sides cut out by noise down each side.
+const SHEET_SHADER := "shader_type canvas_item;
+uniform vec2 size = vec2(900.0, 500.0);
+float h1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
+float n1(float x) { float i = floor(x); float f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(h1(i), h1(i + 1.0), f); }
+void fragment() {
+	vec2 p = UV * size;
+	float o = UV.x < 0.5 ? 0.0 : 57.0;
+	float xs = UV.x < 0.5 ? p.x : size.x - p.x;
+	float m = 3.0 + 9.0 * n1(p.y / 37.0 + o) + 6.0 * n1(p.y / 11.0 + o + 13.0) + 3.0 * n1(p.y / 3.5 + o + 29.0) + 16.0 * pow(n1(p.y / 53.0 + o + 71.0), 5.0);
+	if (xs < m) discard;
+	vec3 c = texture(TEXTURE, UV * vec2(0.6, 0.55) + vec2(0.2, 0.22)).rgb * vec3(1.08, 0.95, 0.74);
+	c = mix(c, vec3(0.99, 0.95, 0.84), 0.38);
+	vec2 q = (UV - 0.5) * vec2(1.0, 1.2);
+	c = mix(c, vec3(0.98, 0.92, 0.77), 0.45 * (1.0 - smoothstep(0.0, 0.65, length(q))));
+	float e = xs - m;
+	c *= mix(0.62, 1.0, smoothstep(0.0, 46.0, e));
+	c = mix(c, vec3(0.5, 0.29, 0.1), 0.55 * (1.0 - smoothstep(0.0, 4.0, e)));
+	float ys = min(p.y, size.y - p.y);
+	c *= mix(0.55, 1.0, smoothstep(10.0, 34.0, ys));
+	COLOR = vec4(c, 1.0);
+}"
+const ROD_OUT := 22.0   # how far a rod stands out past its roll, each end
+
+
+## A rolled end of the paper, above or below the sheet: the parchment wound thick round a wooden rod, lit from
+## above, a little wider than the sheet; the rod's knobbed ends stand out past it.
+func _roll_end(top_roll: bool) -> Control:
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(0, ROLL_W)
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	c.draw.connect(func() -> void:
+		var w: float = c.size.x + ROLL_OVER * 2.0
+		var left := -ROLL_OVER
+		var cap := ROLL_W * 0.26   # (the ends seen a little from the side: half ellipses)
+		var th: float = EndPaper.get_height()
+		var mid := ROLL_W * 0.5
+		# the rod: a turned wooden pin through the roll, a knob at each end
+		var rr := ROLL_W * 0.2
+		for s in [-1.0, 1.0]:
+			var x0: float = left + cap * 0.5 if s < 0.0 else left + w - cap * 0.5
+			var x1: float = x0 + s * ROD_OUT
+			for y in range(int(mid - rr), int(mid + rr) + 1):
+				var v: float = (y - (mid - rr)) / (2.0 * rr)
+				var lit: float = 0.45 + 0.75 * sin(PI * v) - 0.3 * absf(v - 0.3)
+				c.draw_line(Vector2(minf(x0, x1), y), Vector2(maxf(x0, x1), y), Color(0.46 * lit, 0.29 * lit, 0.15 * lit))
+			# the collar where the rod leaves the roll, and the knob at its end
+			for knob in [[x0 + s * 4.0, rr * 1.25, 3.0], [x1, rr * 1.45, 6.0]]:
+				var kx: float = knob[0]
+				var ky: float = knob[1]
+				for y in range(int(mid - ky), int(mid + ky) + 1):
+					var v: float = (y - (mid - ky)) / (2.0 * ky)
+					var lit: float = 0.45 + 0.75 * sin(PI * v) - 0.3 * absf(v - 0.3)
+					var hw: float = knob[2] * sqrt(maxf(1.0 - pow(2.0 * v - 1.0, 2.0), 0.0))
+					c.draw_line(Vector2(kx - hw, y), Vector2(kx + hw, y), Color(0.5 * lit, 0.32 * lit, 0.16 * lit))
+		# the paper wound round: each row lit by how it faces you, warm and darker at its rims
+		for y in int(ROLL_W):
+			var v: float = (y + 0.5) / ROLL_W
+			var lit: float = 0.5 + 0.62 * sin(PI * v) - 0.3 * absf(v - 0.32)
+			var src := Rect2(300, fmod(y * 29.0 + (0.0 if top_roll else 700.0), th - 4.0), 1400, 2)
+			c.draw_texture_rect_region(EndPaper, Rect2(left + cap * 0.5, y, w - cap, 1), src, Color(lit * 1.06, lit * 0.9, lit * 0.66))
+		# the two ends of the roll: the paper's turns wound round the rod
+		for end in [left + cap * 0.5, left + w - cap * 0.5]:
+			var pts := PackedVector2Array()
+			for i in 33:
+				var a: float = TAU * i / 32.0
+				pts.append(Vector2(end + cos(a) * cap * 0.5, mid + sin(a) * mid))
+			c.draw_colored_polygon(pts, Color(0.74, 0.58, 0.36))
+			for r in [0.42, 0.32, 0.23]:
+				var ring := PackedVector2Array()
+				for i in 33:
+					var a: float = TAU * i / 32.0
+					ring.append(Vector2(end + cos(a) * cap * r, mid + sin(a) * ROLL_W * r))
+				c.draw_polyline(ring, Color(0.42, 0.27, 0.12, 0.75), 1.0, true)
+			c.draw_polyline(pts, Color(0.36, 0.22, 0.09), 1.3, true)
+		c.draw_line(Vector2(left + cap * 0.5, 0.5), Vector2(left + w - cap * 0.5, 0.5), Color(0.36, 0.22, 0.09, 0.8), 1.0)
+		c.draw_line(Vector2(left + cap * 0.5, ROLL_W - 0.5), Vector2(left + w - cap * 0.5, ROLL_W - 0.5), Color(0.3, 0.18, 0.07, 0.9), 1.4))
+	return c
+
+
+## The gold ornament under the title: a band of the guidebook's gold ring, laid straight and repeated.
+func _draw_ornament(c: Control) -> void:
+	var src := Rect2(8, 236, 56, 128)   # (a straight stretch of the ring's left side)
+	var th := 18.0                      # the band's height on screen
+	var seg: float = src.size.y * th / src.size.x
+	var w: float = minf(c.size.x * 0.62, 460.0)
+	var x0: float = (c.size.x - w) * 0.5
+	var n := maxi(int(w / seg), 1)
+	seg = w / n
+	for i in n:
+		c.draw_set_transform(Vector2(x0 + i * seg, (c.size.y + th) * 0.5), -PI / 2.0, Vector2.ONE)
+		c.draw_texture_rect_region(EndOrnament, Rect2(0, 0, th, seg), src)
+	c.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
