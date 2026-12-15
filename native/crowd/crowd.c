@@ -184,6 +184,7 @@ typedef struct {
 	int crowded;               /* this step: how many groups of his side are within reach of seeing a bump coming (move) */
 	int nbr[8];                /* which (the first 8; more and every man looks) */
 	int ok[6], nok;            /* the enemy groups its men may step up to: the one it was sent at, and those it already fights (decided 10 Dec 2026: fights start on purpose) */
+	int fleeing;   /* running from the field for good (3.4a C), not falling back: only then do stuck men let go of their ties (flee_free) */
 	int flow, loose, flowing, stepup;  /* engaged foot (3.4b): may press into open ground; loose: out of
 	                            * the ranks, every man where he is; men walking in, this step */
 	float bx0, by0, bx1, by1;  /* bounds of its bodies, last step */
@@ -1843,7 +1844,7 @@ static void grid_build(Group *G) {
 #define FS_GOING 0.6f
 #define FS_FREE -1.0f
 static void flee_free(Group *G, float dt) {
-	if (G->mode != M_FLEE) { for (int i = 0; i < G->n; i++) G->fs[i] = 0.0f; return; }
+	if (G->mode != M_FLEE || !G->fleeing) { for (int i = 0; i < G->n; i++) G->fs[i] = 0.0f; return; }   /* (only fleeing: "only when they're fleeing. not in any other situation." Falling back runs the same way, 8.6) */
 	float slow = FS_SLOW * G->speed, going = FS_GOING * G->speed;
 	for (int i = 0; i < G->n; i++) {
 		float v2 = G->vx[i] * G->vx[i] + G->vy[i] * G->vy[i];
@@ -1868,7 +1869,7 @@ static void grid_hold(Crowd *c, float dt) {
 		Group *G = &c->gs[g];
 		if (!G->used || G->k0 < 0 || !G->lset) continue;
 		flee_free(G, dt);
-		int flee = G->mode == M_FLEE;
+		int flee = G->mode == M_FLEE && G->fleeing;
 		for (int it = 0; it < 2; it++) for (int i = 0; i < G->n; i++) for (int s = 0; s < 4; s += 2) {
 			int j = G->ln[i * 4 + s]; if (j < 0 || j >= G->n) continue;
 			if (flee && (G->fs[i] == FS_FREE || G->fs[j] == FS_FREE)) continue;   /* (one of them breaking free: no tie between them) */
@@ -2576,7 +2577,7 @@ static void m_place(Crowd *c, Args *a, void *r) {
 	for (int i = 0; i < n; i++) { G->x[i] = a->a[i * 3]; G->y[i] = a->a[i * 3 + 1]; G->f[i] = a->a[i * 3 + 2]; G->fresh[i] = 0; G->ox[i] = G->x[i]; G->oy[i] = G->y[i]; G->vx[i] = G->vy[i] = 0.0f; }
 }
 /* anchors([g, x, y, angle, speed, mode, target, dir_x, dir_y, press, catchup, files] per group) */
-#define ANCHOR_N 21
+#define ANCHOR_N 22   /* (the last: fleeing the field, not falling back, 3.4a C) */
 static void m_anchors(Crowd *c, Args *a, void *r) {
 	for (int64_t q = 0; q + ANCHOR_N <= a->an; q += ANCHOR_N) {
 		const float *v = a->a + q;
@@ -2587,6 +2588,7 @@ static void m_anchors(Crowd *c, Args *a, void *r) {
 		G->flow = v[12] != 0.0f; G->loose = v[13] != 0.0f; G->stepup = v[14] != 0.0f;   /* (3.4c wish 4: his group not fighting, a man with an enemy a few paces before him steps up to him) */
 		G->nok = 0;
 		for (int j = 0; j < 6; j++) if (v[15 + j] >= 0.0f) G->ok[G->nok++] = (int)v[15 + j];
+		G->fleeing = v[21] != 0.0f;
 	}
 }
 static void m_step(Crowd *c, Args *a, void *r) { step(c, (float)a->f[0]); }

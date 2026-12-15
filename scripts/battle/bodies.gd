@@ -209,6 +209,7 @@ func begin(dt: float, later: bool) -> void:
 		var ok := _step_up_foes(u)
 		for j in 6:
 			an.append(ok[j].id if j < ok.size() else -1)
+		an.append(1.0 if u.fleeing and u.state == "routing" else 0.0)   # fleeing the field for good, not falling back (3.4a C): only then do its stuck men let go of their ties
 	crowd.anchors(an)
 	if later:
 		battle.keep_men_shown()   # (where they stand as they set off: what the frame draws meanwhile, 3.6)
