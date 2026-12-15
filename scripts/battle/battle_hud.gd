@@ -1088,24 +1088,6 @@ func _roll_end(top_roll: bool) -> Control:
 		var cap := ROLL_W * 0.26   # (the ends seen a little from the side: half ellipses)
 		var th: float = EndPaper.get_height()
 		var mid := ROLL_W * 0.5
-		# the rod: a turned wooden pin through the roll, a knob at each end
-		var rr := ROLL_W * 0.2
-		for s in [-1.0, 1.0]:
-			var x0: float = left + cap * 0.5 if s < 0.0 else left + w - cap * 0.5
-			var x1: float = x0 + s * ROD_OUT
-			for y in range(int(mid - rr), int(mid + rr) + 1):
-				var v: float = (y - (mid - rr)) / (2.0 * rr)
-				var lit: float = 0.45 + 0.75 * sin(PI * v) - 0.3 * absf(v - 0.3)
-				c.draw_line(Vector2(minf(x0, x1), y), Vector2(maxf(x0, x1), y), Color(0.46 * lit, 0.29 * lit, 0.15 * lit))
-			# the collar where the rod leaves the roll, and the knob at its end
-			for knob in [[x0 + s * 4.0, rr * 1.25, 3.0], [x1, rr * 1.45, 6.0]]:
-				var kx: float = knob[0]
-				var ky: float = knob[1]
-				for y in range(int(mid - ky), int(mid + ky) + 1):
-					var v: float = (y - (mid - ky)) / (2.0 * ky)
-					var lit: float = 0.45 + 0.75 * sin(PI * v) - 0.3 * absf(v - 0.3)
-					var hw: float = knob[2] * sqrt(maxf(1.0 - pow(2.0 * v - 1.0, 2.0), 0.0))
-					c.draw_line(Vector2(kx - hw, y), Vector2(kx + hw, y), Color(0.5 * lit, 0.32 * lit, 0.16 * lit))
 		# the paper wound round: each row lit by how it faces you, warm and darker at its rims
 		for y in int(ROLL_W):
 			var v: float = (y + 0.5) / ROLL_W
@@ -1128,6 +1110,25 @@ func _roll_end(top_roll: bool) -> Control:
 					ring.append(Vector2(end + cos(a) * cap * r, mid + sin(a) * ROLL_W * r))
 				c.draw_polyline(ring, Color(0.42, 0.27, 0.12, 0.75), 1.0, true)
 			c.draw_polyline(pts, Color(0.36, 0.22, 0.09), 1.3, true)
+		# the rod: a turned wooden pin through the middle of the roll, coming out of the centre of each end (your
+		# words: "looks off. Doesn't look aligned": it came out from behind the end), a knob at each end
+		var rr := ROLL_W * 0.2
+		for s in [-1.0, 1.0]:
+			var x0: float = left + cap * 0.5 if s < 0.0 else left + w - cap * 0.5
+			var x1: float = x0 + s * ROD_OUT
+			for y in range(int(mid - rr), int(mid + rr) + 1):
+				var v: float = (y - (mid - rr)) / (2.0 * rr)
+				var lit: float = 0.45 + 0.75 * sin(PI * v) - 0.3 * absf(v - 0.3)
+				c.draw_line(Vector2(minf(x0, x1), y + 0.5), Vector2(maxf(x0, x1), y + 0.5), Color(0.46 * lit, 0.29 * lit, 0.15 * lit))
+			# the collar where the rod leaves the roll, and the knob at its end
+			for knob in [[x0 + s * 2.0, rr * 1.2, 2.5], [x1, rr * 1.45, 6.0]]:
+				var kx: float = knob[0]
+				var ky: float = knob[1]
+				for y in range(int(mid - ky), int(mid + ky) + 1):
+					var v: float = (y - (mid - ky)) / (2.0 * ky)
+					var lit: float = 0.45 + 0.75 * sin(PI * v) - 0.3 * absf(v - 0.3)
+					var hw: float = knob[2] * sqrt(maxf(1.0 - pow(2.0 * v - 1.0, 2.0), 0.0))
+					c.draw_line(Vector2(kx - hw, y + 0.5), Vector2(kx + hw, y + 0.5), Color(0.5 * lit, 0.32 * lit, 0.16 * lit))
 		c.draw_line(Vector2(left + cap * 0.5, 0.5), Vector2(left + w - cap * 0.5, 0.5), Color(0.36, 0.22, 0.09, 0.8), 1.0)
 		c.draw_line(Vector2(left + cap * 0.5, ROLL_W - 0.5), Vector2(left + w - cap * 0.5, ROLL_W - 0.5), Color(0.3, 0.18, 0.07, 0.9), 1.4))
 	return c
