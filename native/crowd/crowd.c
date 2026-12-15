@@ -14,7 +14,7 @@
 #include <string.h>
 #include <math.h>
 #include "gdextension_interface.h"
-#define GAP_R 3.0f   /* m: a routed group's one gap is this wide each side of its middle (found 12 Dec 2026: drawn to one square, the men funnelled to a point, one or two abreast) */
+#define GAP_R 10.0f   /* m: a routed group's one gap is this wide each side of its middle (found 12 Dec 2026: drawn to one square, the men funnelled to a point, one or two abreast. Found 15 Dec 2026, riders attacked front and back made to flee: 3 m a side, 280 of 400 jammed in it for good, horses unable to turn in the knot; 10 m, all out in 45 s) */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #undef near

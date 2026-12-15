@@ -43,7 +43,7 @@ func _out(p: Vector2, size: Vector2) -> float:
 	return maxf(maxf(-p.x, p.x - size.x), maxf(-p.y, p.y - size.y))
 
 
-func _case(type: String) -> void:
+func _case(type: String, both := false) -> void:
 	var field = BattlefieldScript.new()
 	root.add_child(field)
 	var b = BattleScript.new()
@@ -65,6 +65,13 @@ func _case(type: String) -> void:
 	var e = _unit(b, 1, "infantry", 800, 8, Vector2.ZERO, back.angle())
 	e.pos = at - back * ((a.depth() + e.depth()) * 0.5 + 0.5)
 	b.begin_fight(a, e)   # (the fight under way, on purpose, 3.4c)
+	if both:
+		# (your words, 15 Dec 2026: "make them flee while because of being attacked from both sides front back and see if
+		# they get stuck. Already put them in that position rather than making a battle.") the enemy's foot at its back too
+		var e2 = _unit(b, 1, "infantry", 800, 8, Vector2.ZERO, (-back).angle())
+		e2.pos = at + back * ((a.depth() + e2.depth()) * 0.5 + 0.5)
+		b.begin_fight(a, e2)
+		type += " (front and back)"
 	var t := 0.0
 	while a.touches.is_empty() and t < 20.0:
 		b._step()
@@ -121,5 +128,7 @@ func _case(type: String) -> void:
 func _run() -> void:
 	await _case("infantry")
 	await _case("light_cav")
+	await _case("infantry", true)
+	await _case("light_cav", true)
 	print("ALL PASS" if fails == 0 else "%d FAILED" % fails)
 	quit(fails)
