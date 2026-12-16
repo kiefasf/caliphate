@@ -1301,6 +1301,14 @@ func _shape_bar(f: String) -> Control:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 4)
 	rows.add_child(row)
+	# a tiny symbol of the shape, at the start of the bar (your words, 17 Dec 2026: "Even the shape must be shown in the
+	# normal unclicked horizontal tab for the arrangement. it must be a tiny symbol, which is the shape to show what kind
+	# of shape it is.")
+	var sym := Control.new()
+	sym.custom_minimum_size = Vector2(44, 28)
+	sym.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sym.draw.connect(func() -> void: _draw_shape_pic(sym, f, true))
+	row.add_child(sym)
 	var name := _label(String(Shapes.NAMES[f]) + ("  ·  they stand in it now" if now else ""), true)
 	name.add_theme_font_size_override("font_size", 15)
 	name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1360,7 +1368,7 @@ func _show_soon(c: Control) -> void:
 
 
 ## The shape, every man of this group in it, as small marks, its front at the top.
-func _draw_shape_pic(pic: Control, f: String) -> void:
+func _draw_shape_pic(pic: Control, f: String, tiny := false) -> void:
 	var n: int = unit.count()
 	var pts := PackedVector2Array()
 	match f:
@@ -1378,7 +1386,7 @@ func _draw_shape_pic(pic: Control, f: String) -> void:
 	for p in pts:
 		lo = Vector2(minf(lo.x, p.x), minf(lo.y, p.y))
 		hi = Vector2(maxf(hi.x, p.x), maxf(hi.y, p.y))
-	var r := Rect2(Vector2(8, 18), pic.size - Vector2(16, 24))
+	var r := Rect2(Vector2(2, 2), pic.size - Vector2(4, 4)) if tiny else Rect2(Vector2(8, 18), pic.size - Vector2(16, 24))
 	var span := (hi - lo).max(Vector2(1, 1))
 	var sc := minf(r.size.x / span.x, r.size.y / span.y)
 	var mid := (lo + hi) * 0.5
@@ -1386,10 +1394,15 @@ func _draw_shape_pic(pic: Control, f: String) -> void:
 	var k: Dictionary = Rules.KINDS[unit.type]
 	var dot := clampf(minf(float(k["frontage"]), float(k["rank_depth"])) * sc * 0.6, 1.0, 5.0)
 	var ink := Color(INK, 0.85)
+	if tiny:
+		dot = maxf(dot, 1.2)
+		ink = Color(INK, 0.7)
 	for p in pts:
 		var q := c + (p - mid) * sc
 		pic.draw_rect(Rect2(q - Vector2.ONE * dot * 0.5, Vector2.ONE * dot), ink)
 	var red := Color(0.55, 0.16, 0.08, 0.9)
+	if tiny:
+		return
 	if f in ["square", "circle"]:
 		pic.draw_string(Parchment.BODY_FONT, Vector2(c.x - 60.0, 13.0), "faces out on every side", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, red)
 		return

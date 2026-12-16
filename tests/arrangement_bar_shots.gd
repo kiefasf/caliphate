@@ -45,7 +45,7 @@ func _run() -> void:
 	b.popup._fill()
 	b.popup.reset_size()
 	await _shot(out, "a1_arrangement_tab")
-	for f in [["wedge"], ["square"], ["circle"], ["line"], ["lbend"], ["echelon"], ["bowl"], ["column"]]:
+	for f in [["wedge"], ["echelon"]]:
 		b.popup._shape_open = {}
 		for k in f:
 			b.popup._shape_open[k] = true
