@@ -109,6 +109,7 @@ var run_from := Vector2.ZERO   # where it broke and began to run
 var run_stop := false     # has run back far enough: standing, re-forming
 var run_best := 0.0       # how far on its way it has got at best (8.6): no headway for RUN_STALL and it stops
 var run_stall := 0.0      # seconds without headway
+var run_walled := false   # falling back, stopped by a wall: the edge of the field or one of their own groups (8.6)
 var can_rally := true
 var fight_n0 := 0.0       # men it had when its present fight began (0: not in a fight)
 var clear_for := 0.0      # seconds with nobody touching or shooting it

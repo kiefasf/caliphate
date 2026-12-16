@@ -14,6 +14,7 @@
 #include <string.h>
 #include <math.h>
 #include "gdextension_interface.h"
+#define GRID_WALL 5.0f    /* m: a tie longer than this (still closing up into a new shape) is no wall yet (the grid, below) */
 #define GAP_R 10.0f   /* m: a routed group's one gap is this wide each side of its middle (found 12 Dec 2026: drawn to one square, the men funnelled to a point, one or two abreast. Found 15 Dec 2026, riders attacked front and back made to flee: 3 m a side, 280 of 400 jammed in it for good, horses unable to turn in the knot; 10 m, all out in 45 s) */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -949,6 +950,7 @@ static void targets_task(void *p, int t) {
  * straight for the goal. Drawn again every F_EVERY s, as the enemy moves. */
 #define F_CELL 0.5f
 #define F_MARGIN 25.0f
+#define F_TOUCH 6.0f    /* m: an enemy man this near the ground on the map is part of what hems them in (a few paces; estimate) */
 #define F_MOST 200000
 #define F_EVERY 0.5f
 #define F_INF 1e30f
@@ -1075,6 +1077,25 @@ static void flee_map(Crowd *c, Group *G) {
 			if (G->x[i] < bx0) bx0 = G->x[i]; if (G->x[i] > bx1) bx1 = G->x[i];
 			if (G->y[i] < by0) by0 = G->y[i]; if (G->y[i] > by1) by1 = G->y[i];
 		}
+		/* and the enemy lines hemming them in, to their ends: every enemy man within F_TOUCH of the ground taken in so
+		 * far, again and again till no more come in. Found 16 Dec 2026: riders 240 m wide charged a block 150 m wide
+		 * in the back; the map ended 25 m past the block, still under the riders' line, so the way out led off its
+		 * edge there, and from there each man ran straight for home, into the riders' backs, and the block was
+		 * wedged under them for minutes. The way round the end of their line has to be on the map. */
+		for (int grow = 1, it = 0; grow && it < 40; it++) {
+			grow = 0;
+			for (int h = 0; h < c->ng; h++) {
+				Group *H = &c->gs[h];
+				if (!H->used || H->n == 0 || H->side == G->side) continue;
+				if (H->bx1 + F_TOUCH < bx0 || H->bx0 - F_TOUCH > bx1 || H->by1 + F_TOUCH < by0 || H->by0 - F_TOUCH > by1) continue;
+				for (int i = 0; i < H->n; i++) {
+					float px = H->x[i], py = H->y[i];
+					if (px < bx0 - F_TOUCH || px > bx1 + F_TOUCH || py < by0 - F_TOUCH || py > by1 + F_TOUCH) continue;
+					if (px < bx0) { bx0 = px; grow = 1; } if (px > bx1) { bx1 = px; grow = 1; }
+					if (py < by0) { by0 = py; grow = 1; } if (py > by1) { by1 = py; grow = 1; }
+				}
+			}
+		}
 		bx0 -= F_MARGIN; by0 -= F_MARGIN; bx1 += F_MARGIN; by1 += F_MARGIN;
 		float cs = F_CELL;
 		while (((bx1 - bx0) / cs + 1.0f) * ((by1 - by0) / cs + 1.0f) > (float)F_MOST) cs *= 1.25f;
@@ -1101,6 +1122,24 @@ static void flee_map(Crowd *c, Group *G) {
 				float hx = cosf(H->f[i]) * H->half, hy = sinf(H->f[i]) * H->half;
 				for (int s = -2; s <= 2; s++) flee_shut(G, px + hx * s * 0.5f, py + hy * s * 0.5f, r);
 			} else flee_shut(G, px, py, r);
+		}
+		/* and the lines between them: the grid's ties, the walls no man of ours crosses (net_task, by the same
+		 * test). Found 16 Dec 2026: a block held in front and charged in the back by riders broke and fled; the
+		 * map found holes between the horses straight back, the riders' ties held every man at them, and the
+		 * whole block stood wedged there for good with both its sides open (your words: "there's two wide gaps
+		 * to their left and right"). A gap counts only if a man fits through it (8.6): through a tie none does. */
+		if (H->k0 >= 0 && H->lset) {
+			for (int i = 0; i < H->n; i++) for (int s = 0; s < 4; s += 2) {
+				int j = H->ln[i * 4 + s]; if (j < 0 || j >= H->n) continue;
+				float ax = H->x[i], ay = H->y[i], bx = H->x[j], by = H->y[j];
+				if ((ax < G->fx0 - reach && bx < G->fx0 - reach) || (ax > mx1 + reach && bx > mx1 + reach)
+					|| (ay < G->fy0 - reach && by < G->fy0 - reach) || (ay > my1 + reach && by > my1 + reach)) continue;
+				float lx = bx - ax, ly = by - ay, ll = sqrtf(lx * lx + ly * ly);
+				float lmost = fminf(H->lm[i * 4 + s] + 0.05f, GRID_WALL);
+				if (ll > lmost || ll < 1e-3f) continue;
+				int steps = (int)ceilf(ll / (G->fcs * 0.5f));
+				for (int t = 1; t < steps; t++) flee_shut(G, ax + lx * t / steps, ay + ly * t / steps, G->rad);
+			}
 		}
 	}
 	/* the shortest way out: from the map's edge (and the goal, if on it) inward */
@@ -1778,7 +1817,6 @@ typedef struct { Crowd *c; int *ri; float *rx, *ry; int *rn; int cap; } NetJob;
  * places: a man pulled ahead drags his neighbours. No enemy crosses a tie (net_task). */
 #define GRID_FAR 4.5f       /* m: places further apart than this are not neighbours */
 #define GRID_STRETCH 2.0f   /* a tie stretches to at most twice its length at the places (estimate) */
-#define GRID_WALL 5.0f
 #define GRID_LOOSE 1e9f   /* (a tie not yet taken hold) */
 #define GRID_AT 1.0f      /* (a man this near his place stands at it) */      /* m: a tie longer than this (still closing up into a new shape) is no wall yet */
 static void grid_build(Group *G) {

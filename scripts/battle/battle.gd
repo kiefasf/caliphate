@@ -2169,6 +2169,7 @@ func _update_unit(u, dt: float) -> void:
 			u.angle = was_angle
 			u.speed_now = 0.0
 			u.run_stall = RUN_STALL   # (they stop now: pressing on, their men would squeeze in among the friends' ranks)
+			u.run_walled = true
 		if (_out_of_sight(u) if u.fleeing else not field.in_bounds(u.pos)):
 			u.state = "gone"
 			_add_event_about(u, "%s have fled the field.")
@@ -3723,9 +3724,21 @@ func _update_running(dt: float) -> void:
 					else:
 						u.run_stall += dt
 				if u.run_stall >= RUN_STALL:
-					_stop_running(u)
-					_add_event_about(u, "%s can go back no further: they stop and re-form.")
-					continue
+					# Slowed by the enemy, not walled in: on to their place while any way out is open (your words, 16 Dec
+					# 2026, on a block that squeezed out a metre and re-formed between its two attackers: "They must first
+					# choose a spot away from all enemies, go that distance and rearrange themselves"). Replaces "without
+					# headway for 4 s for any other reason, they stop and re-form too" (my estimate, 13 Dec). With no way
+					# out left, they stand (8.6: "No gap at all: they stand").
+					if not u.run_walled and way_out_from(u) != Vector2.INF:
+						u.run_stall = 0.0
+						u.run_best = way
+					else:
+						_stop_running(u)
+						if u.run_walled:
+							_add_event_about(u, "%s can go back no further: they stop and re-form.")
+						else:
+							_add_event_about(u, "%s are hemmed in, no way out: they stand.")
+						continue
 			if u.bar >= Rules.BAR_FLEE:
 				# cut down as they go back: past the end of the bar, they flee the field
 				u.fleeing = true
@@ -3738,7 +3751,14 @@ func _update_running(dt: float) -> void:
 				# to the place they gather at, re-checked as the enemy moves; there, once nearly all
 				# are in, they stop and re-form (11 Dec 2026)
 				u.run_check += dt
-				if u.run_check >= RUN_CHECK:
+				if not _spot_free(u, u.run_to):
+					# an enemy has reached the place they run to: another, not taken by enemies, at once (your words,
+					# 16 Dec 2026: "If any enemy reaches the spot you're trying to reach find another spot not taken by
+					# enemies and reach there")
+					var via: Vector2 = u.run_out if u.run_out != Vector2.INF else u.pos
+					u.run_to = safe_place(u, via, (u.run_to - u.run_from).normalized())
+					u.run_check = 0.0
+				elif u.run_check >= RUN_CHECK:
 					u.run_check = 0.0
 					var m_now: float = reach_margin(u, u.run_to)
 					if m_now < 0.0:
@@ -3920,27 +3940,55 @@ func safe_place(u, from: Vector2 = Vector2.INF, outward: Vector2 = Vector2.ZERO)
 	var roomiest := Vector2.INF
 	var most := -INF
 	var foes := _foes_near(u)   # (each enemy group's reach worked out once, not at every place looked at: the same sums)
-	for k in SAFE_DIRS:
-		var d := Vector2.from_angle(TAU * k / SAFE_DIRS)
-		if outward != Vector2.ZERO and d.dot(outward) < 0.0:
-			continue
-		for s in SAFE_STEPS:
-			var dist: float = Rules.BOWSHOT * float(s)
-			var p: Vector2 = o + d * dist
-			if not field.in_bounds(p) or (p - camp_front[u.side]).dot(home) > 0.0:
+	var any_free := false
+	for pass_n in 2:   # (a place with no enemy on it or on the way there; only if there is none at all, any)
+		for k in SAFE_DIRS:
+			var d := Vector2.from_angle(TAU * k / SAFE_DIRS)
+			if outward != Vector2.ZERO and d.dot(outward) < 0.0:
 				continue
-			var m: float = _margin_of(u, p, o, foes)
-			if m >= 0.0:
-				var score: float = dist * (1.0 - 0.25 * d.dot(home))
-				if score < best_score:
-					best_score = score
-					best = p
-			if m > most:
-				most = m
-				roomiest = p
+			for s in SAFE_STEPS:
+				var dist: float = Rules.BOWSHOT * float(s)
+				var p: Vector2 = o + d * dist
+				if not field.in_bounds(p) or (p - camp_front[u.side]).dot(home) > 0.0:
+					continue
+				if pass_n == 0 and not _spot_free(u, p, o):
+					continue
+				any_free = true
+				var m: float = _margin_of(u, p, o, foes)
+				if m >= 0.0:
+					var score: float = dist * (1.0 - 0.25 * d.dot(home))
+					if score < best_score:
+						best_score = score
+						best = p
+				if m > most:
+					most = m
+					roomiest = p
+		if any_free:
+			break
 	if best != Vector2.INF:
 		return best
 	return roomiest if roomiest != Vector2.INF else o + home * Rules.RUN_BACK
+
+
+## A place to gather that no enemy has taken (your words, 16 Dec 2026: "Pick a damn spot on the map where they're
+## no enemies, bloody follow each other until you reach there"): no enemy group standing where the men would
+## stand there, and (from: where they come out of the gap) none standing on the straight way there.
+const SPOT_WAY_CLEAR := 2.0   # m: an enemy's ranks this near the way there stand on it (a pace or so; estimate)
+const SPOT_WAY_SKIP := 15.0   # m: the start of the way, still beside the enemy they got out past, not looked at
+func _spot_free(u, p: Vector2, from: Vector2 = Vector2.INF) -> bool:
+	var room: float = u.radius() + GATHER_R
+	var way: float = 0.0 if from == Vector2.INF else from.distance_to(p)
+	for e in units:
+		if e.side == u.side or not e.is_active() or e.state == "routing":
+			continue
+		if _dist_to_block(p, e) < room:
+			return false
+		var a := SPOT_WAY_SKIP
+		while a < way:
+			if _dist_to_block(from + (p - from) * (a / way), e) < SPOT_WAY_CLEAR:
+				return false
+			a += 5.0
+	return true
 
 
 ## Room to spare (m) at p before the nearest enemy group could reach them there: < 0, it can.
@@ -4759,6 +4807,7 @@ func _start_rout(u, why: String) -> void:
 	u.run_to = Vector2.INF
 	u.run_best = -INF
 	u.run_stall = 0.0
+	u.run_walled = false
 	u.run_check = 0.0
 	u.run_out = Vector2.INF
 	u.run_dir = Vector2.ZERO

@@ -13,3 +13,5 @@ tests/_dbg*.gd.uid
 assets/sounds/medieval/
 # videos made for you to watch (not part of the game)
 clips/
+# the YouTube video's footage and screenshots (large, and personal screenshots: never in the public repo)
+video/
