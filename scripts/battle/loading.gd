@@ -15,7 +15,6 @@ const ITALIC = preload("res://assets/fonts/IMFellEnglish-Italic.ttf")
 const CREAM := Color(1.0, 0.97, 0.88, 0.95)   # (the placement box's line)
 const INK := Color(0.23, 0.15, 0.07, 0.9)      # (the dark line under it)
 const FILL := Color(1.0, 0.95, 0.8, 0.32)      # (its fill)
-const GOLD := Color(0.95, 0.82, 0.45, 0.9)     # (its guide lines)
 const BAR := Vector2(560, 16)
 const SETTLE_FRAMES := 20     # frames with no new shader made before a view counts as drawn
 const MOST_SECONDS := 10.0    # (a view is let go after this long whatever happens: the battle never waits for ever)
@@ -78,8 +77,7 @@ func _process(delta: float) -> void:
 	_bar.queue_redraw()
 
 
-## The bar as the placement box is drawn: its fill, a dark line and a cream one over it, and a gold mark under where
-## it has reached.
+## The bar as the placement box is drawn: its fill, a dark line and a cream one over it.
 func _draw_bar() -> void:
 	var r := Rect2(Vector2.ZERO, BAR)
 	var reach := r.size.x * clampf(_shown, 0.0, 1.0)
@@ -88,8 +86,6 @@ func _draw_bar() -> void:
 	var ring := PackedVector2Array([r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y), r.position])
 	_bar.draw_polyline(ring, INK, 3.5)
 	_bar.draw_polyline(ring, CREAM, 1.8)
-	var x := maxf(reach, 0.0)
-	_bar.draw_dashed_line(Vector2(x, r.end.y + 4.0), Vector2(x, r.end.y + 22.0), Color(GOLD, 0.8), 1.5, 4.0)
 
 
 func _run() -> void:
