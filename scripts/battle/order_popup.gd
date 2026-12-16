@@ -254,6 +254,8 @@ func _order_button(key: String) -> Button:
 	b.custom_minimum_size = Vector2(330, 58)
 	b.focus_mode = Control.FOCUS_NONE
 	b.disabled = not o[2]
+	if not o[2]:
+		b.tooltip_text = o[1]
 	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if o[2] else Control.CURSOR_ARROW
 	var col := VBoxContainer.new()
 	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -399,11 +401,17 @@ func _order_text(key: String) -> Array:
 		"feign":
 			if unit.feign:
 				return ["Pull up", "Stop the flight where they are: they wheel to face the enemy again.", true]
+			var why_f: String = battle.Manoeuvres.why_locked(unit, key)
+			if why_f != "":
+				return [o[0], why_f + ".", false]
 		"backstep", "wings":
 			if unit.shield:
 				return ["%s   (leave the shield wall first)" % o[0], o[1], false]
 			if unit.feign or unit.bend > 0.0:
 				return ["Straighten the line", "Cancel the U: the ends step back level with the centre. The enemy may attack while they do.", true]
+			var why_s: String = battle.Manoeuvres.why_locked(unit, key)
+			if why_s != "":
+				return [o[0], why_s + ".", false]   # (0.6 framework: greyed, one line saying what it needs)
 		"move":
 			if unit.shield:
 				return ["Move   (leave the shield wall first)", o[1], false]

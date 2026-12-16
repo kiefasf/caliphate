@@ -19,6 +19,7 @@ const Ride = preload("res://scripts/battle/ride.gd")
 const FootSplit = preload("res://scripts/battle/foot_split.gd")
 const FootJoin = preload("res://scripts/battle/foot_join.gd")
 const Shell = preload("res://scripts/battle/shell.gd")
+const Manoeuvres = preload("res://scripts/battle/manoeuvres.gd")
 const Bodies = preload("res://scripts/battle/bodies.gd")
 const Speech = preload("res://scripts/battle/speech.gd")
 const BattleAudio = preload("res://scripts/battle/battle_audio.gd")
@@ -299,6 +300,21 @@ func _receive(u, order: Dictionary, words: float = 0.0) -> void:
 	u.pending.append([words + Rules.ORDER_DELAY, order])
 
 
+## The one way out of a scripted manoeuvre (0.6; your words: "Route normal completion, manual player override, and forced
+## breaks (Fall Back, Flee, Section 3 split) through the exact same end_maneuver() cleanup so no group ever gets stuck
+## waiting on a dead step"). The men stay where they stand, facing as they face, their shield bars as they are; a stance
+## the manoeuvre set goes back to none ("unless the player explicitly set them").
+func end_manoeuvre(u, why: String) -> void:
+	if u.manoeuvre == "":
+		return
+	var was: String = u.manoeuvre
+	u.manoeuvre = ""
+	if u.script_stance:
+		u.stance = ""
+		u.script_stance = false
+	_add_event_for(u.side, "%s break off the %s: %s." % [u.name, was, why])
+
+
 func unit_by_id(id: int):
 	return units[id] if id >= 0 and id < units.size() else null
 
@@ -311,6 +327,12 @@ func _apply_order(u, o: Dictionary) -> void:
 	u.order_seq = o["seq"]
 	if audio != null:
 		audio.order_heard(u, o["kind"])
+	if Manoeuvres.SLOTS.has(o["kind"]) and Manoeuvres.why_locked(u, o["kind"]) != "":
+		# (0.6 framework: a manoeuvre reaching a group not formed in the shape it needs is not carried out)
+		_add_event_for(u.side, "%s can't: %s." % [u.name, Manoeuvres.why_locked(u, o["kind"]).to_lower()])
+		return
+	if o["kind"] in ["move", "attack", "halt", "arrange", "route", "split", "join", "join_foot", "shield", "stance"]:
+		end_manoeuvre(u, "your order")   # (your words: "a manual move, Split, Join, Shield, or HOLD/PUSH order")
 	if o["kind"] == "split" and o.has("parts"):
 		_split_foot(u, o)   # (foot split by hand, 6.6b: nothing else about the group changes: a fight goes on)
 		return
@@ -2602,6 +2624,7 @@ func _seam_through(u) -> bool:
 	var before: Array = units.duplicate()
 	var q0: int = u.face_q
 	_seam_clear(u)
+	end_manoeuvre(u, "the enemy has broken them in two")
 	_split_foot(u, {"grid": [g.x, g.y], "parts": parts, "forced": true})
 	var made: Array = [u]
 	for x in units:
@@ -4202,6 +4225,7 @@ func _start_rout(u, why: String) -> void:
 		u.col_stopped = false
 		u.route.clear()
 		u.pos -= u.facing() * u.depth() * 0.5
+	end_manoeuvre(u, "they fall back")
 	u.join_with = null
 	u.state = "routing"
 	u.face_q = 0   # (out of its ranks: when it forms again its men face its front)
