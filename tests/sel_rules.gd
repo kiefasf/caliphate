@@ -11,7 +11,9 @@ extends SceneTree
 ## 8. Falling back: all OFF, kept; fleeing: all gone, their lights too.
 ## 9. New ranks, or a split: all gone.
 ## 10. Lights: a click lights, a second puts out; several at once; OFF keeps its light; × puts it out.
-## 11. The enemy one faces runs: that one OFF, the others kept.
+## 11. The target modes: Focus Selected Enemy keeps to the one clicked; Lock to Closest Enemy, switched on the bar, takes the
+##     closest, not for 2 m but for 6; skips one running from the field, keeps one falling back; none left, holds.
+## 12. The one faced runs: ON, held; in shield wall no tracking.
 
 const BattlefieldScript = preload("res://scripts/battle/battlefield.gd")
 const BattleScript = preload("res://scripts/battle/battle.gd")
@@ -289,7 +291,63 @@ func _run() -> void:
 	_check(not b.is_pinned(u, a1) and b.pinned.is_empty(), "×: its light goes")
 	_free(s)
 
-	# 11. the enemy one faces runs
+	# 11. the target modes (your words, 16 Dec 2026): Focus Selected Enemy, Lock to Closest Enemy, held facings
+	s = await _make()
+	b = s[1]
+	u = s[2]
+	e = s[3]
+	var e2 = null
+	for x in b.units:
+		if x.side == 1 and x != e and x.type == "infantry" and e2 == null:
+			e2 = x
+	var right: Vector2 = Vector2.from_angle(u.angle + PI / 2.0)
+	for x in [e, e2]:
+		x.state = "idle"
+		x.has_move = false
+		x.attack_target = null
+		x.spotted = true
+		x.seen = [true, true]
+	e.pos = u.pos + right * 150.0 + u.facing() * 40.0
+	e2.pos = u.pos + right * 110.0 - u.facing() * 40.0
+	b.advance(0.2)
+	_add(b, u, RIGHT, e.id)
+	var i_r: int = 5 * 40 + 39
+	var at_r: Vector2 = u.pos + Vector2(u.w * 0.5 - 0.5, -u.d * 0.5 + 5.5 * 1.5).rotated(u.angle + PI / 2.0)
+	var to_e: float = wrapf((e.pos - at_r).angle() - u.angle, -PI, PI)
+	_check(String(u.sels[0]["mode"]) == "focus" and absf(_face(b, u, i_r) - to_e) < 0.05, "Focus Selected Enemy: they face the one clicked, though another stands closer (%.2f, %.2f)" % [_face(b, u, i_r), to_e])
+	b.command({"kind": "shell_mode", "unit": u.id, "sel": int(u.sels[0]["id"]), "mode": "closest"})
+	_wait(b)
+	_check(u.sels.size() == 1 and String(u.sels[0]["mode"]) == "closest" and int(u.sels[0]["cur"]) == e2.id, "switched on the same bar, by messenger: now the closest (%d)" % int(u.sels[0]["cur"]))
+	# the other comes 2 m nearer than him: not enough to switch; 6 m nearer: it switches
+	var d2: float = b._dist_to_block(Shell.centre(u, Shell.legs_now(u, u.sels[0]["legs"])), e2)
+	var c0: Vector2 = Shell.centre(u, Shell.legs_now(u, u.sels[0]["legs"]))
+	while b._dist_to_block(c0, e) > d2 - 2.0:
+		e.pos -= (e.pos - c0).normalized() * 0.1
+	b.advance(0.3)
+	_check(int(u.sels[0]["cur"]) == e2.id, "another 2 m nearer: they stay on the one they face (no flipping back and forth)")
+	while b._dist_to_block(c0, e) > d2 - 6.0:
+		e.pos -= (e.pos - c0).normalized() * 0.1
+	b.advance(0.3)
+	_check(int(u.sels[0]["cur"]) == e.id, "6 m nearer: they turn to him")
+	# OFF: they face the front, the mode kept; ON: they turn again
+	_turn(b, u, 0, false)
+	_check(absf(_face(b, u, i_r)) < 0.01 and String(u.sels[0]["mode"]) == "closest", "OFF: they face the front, the mode kept")
+	_turn(b, u, 0, true)
+	# he runs from the field: skipped; the other falling back: still faced
+	e.state = "routing"
+	e.fleeing = true
+	e2.state = "routing"
+	e2.fleeing = false
+	b.advance(0.3)
+	_check(int(u.sels[0]["cur"]) == e2.id and u.sels[0]["on"], "the near one runs from the field: skipped; the other falling back is still faced, ON")
+	# none left: they hold their last facing
+	var f0: float = _face(b, u, i_r)
+	e2.state = "gone"
+	b.advance(0.3)
+	_check(u.sels[0]["on"] and absf(_face(b, u, i_r) - f0) < 0.01, "no enemy left: they hold their last facing, ON (%.2f)" % _face(b, u, i_r))
+	_free(s)
+
+	# 12. Focus: the one faced runs from the field: they hold their last facing until you choose again
 	s = await _make()
 	b = s[1]
 	u = s[2]
@@ -298,11 +356,23 @@ func _run() -> void:
 	e.pos = u.pos + Vector2.from_angle(u.angle + PI / 2.0) * 150.0
 	_add(b, u, RIGHT, e.id)
 	_add(b, u, LEFT)
+	f0 = _face(b, u, 5 * 40 + 39)
 	e.state = "routing"
 	e.fleeing = true
+	e.pos += u.facing() * 200.0
 	b.advance(0.3)
-	_check(_ons(u) == [false, true] and u.sels.size() == 2, "the enemy it faced runs: that one OFF, kept; the other still ON")
-	_check(b._sel_why(u, u.sels[0]) != "", "and it can't be raised again while he is gone (\"%s\")" % b._sel_why(u, u.sels[0]))
+	_check(_ons(u) == [true, true] and absf(_face(b, u, 5 * 40 + 39) - f0) < 0.01, "the enemy it faced runs: it stays ON, holding its last facing; the other still ON")
+	# a shield wall: no turning while it stands
+	e.state = "idle"
+	e.fleeing = false
+	b.command({"kind": "shell_mode", "unit": u.id, "sel": int(u.sels[0]["id"]), "mode": "closest"})
+	_wait(b)
+	b.command({"kind": "shield", "unit": u.id, "on": true})
+	_wait(b)
+	var aim0: Array = u.sels[0]["aim"].duplicate()
+	e.pos += u.facing() * -300.0
+	b.advance(1.0)
+	_check(u.sels[0]["aim"] == aim0, "in shield wall the selection does not track him")
 	_free(s)
 	quit()
 

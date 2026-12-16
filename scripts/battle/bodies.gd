@@ -184,14 +184,14 @@ func begin(dt: float, later: bool) -> void:
 				if u.trail_ride:
 					speed = float(Rules.KINDS[u.type]["charge"])   # (the tail still coming on at the charge it came in at, 6.5)
 		else:
-			if ((u.state == "fighting" and not u.withdrawing and u.push >= 0.0 and u.dent_owed <= 0.0) or (k == 2 and u.chasing)):   # (its pushed files being shoved back, 7.3 Part 3: nobody presses forward meanwhile, as giving ground; riders chasing ride in on the runners they reach, 10. Giving ground, pushed or of its own will, the men step back with their places: 3.4e rule 10, "the slider decides who gives ground; the men's wants follow it")
+			if ((u.state == "fighting" and not u.withdrawing and u.push >= 0.0 and not battle.seam_moving(u)) or (k == 2 and u.chasing)):   # (its pushed files being shoved back, 7.3 Part 3: nobody presses forward meanwhile, as giving ground; riders chasing ride in on the runners they reach, 10. Giving ground, pushed or of its own will, the men step back with their places: 3.4e rule 10, "the slider decides who gives ground; the men's wants follow it")
 				press = PRESS
 		if (u.wrap > 0.0 and u.wrap < 1.0) or (u.reform_t < 1.0 and u.reform_from > 0):
 			speed = maxf(speed, Rules.walk_speed(u.type))   # walking to their new places: the ends closing round, or re-forming
 		if u.feign and u.feign_kind == "wings":
 			speed = maxf(speed, u.feign_speed)   # the ends marching forward (6.4c)
 		if u.loose and u.state != "routing" and mode == M_SLOTS:
-			dir = u.facing() * u.push   # a loose group pushed gives ground man by man (7.3, 3.4b)
+			dir = battle.fight_facing(u) * u.push   # a loose group pushed gives ground man by man (7.3, 3.4b)
 		var flow := flows(u)
 		if flow or u.loose or u.regroup:
 			speed = maxf(speed, Rules.walk_speed(u.type))   # walking into open ground, or back into their ranks (3.4b)
@@ -211,6 +211,7 @@ func begin(dt: float, later: bool) -> void:
 		for j in 6:
 			an.append(ok[j].id if j < ok.size() else -1)
 		an.append(1.0 if u.fleeing and u.state == "routing" else 0.0)   # fleeing the field for good, not falling back (3.4a C): only then do its stuck men let go of their ties
+		an.append(float(u.face_q) if u.state != "routing" else 0.0)   # (its men turned on their spots: the end file they face steps up as a front rank, 16 Dec 2026)
 	crowd.anchors(an)
 	if later:
 		battle.keep_men_shown()   # (where they stand as they set off: what the frame draws meanwhile, 3.6)
@@ -230,7 +231,7 @@ func begin(dt: float, later: bool) -> void:
 func _steps_up(u) -> bool:
 	if u.state == "routing" or u.state == "gone" or u.col or u.type == "archers" or u.shield or u.cover:
 		return false
-	if u.feign or u.withdrawing or u.push < 0.0 or u.dent_owed > 0.0:   # (its files being shoved back, 7.3 Part 3; giving ground: 3.4e step b, found 11 Dec 2026: its front rank stayed stepped up to the enemy while the rest of the block went back)
+	if u.feign or u.withdrawing or u.push < 0.0 or battle.seam_moving(u):   # (its files being shoved back, 7.3 Part 3; giving ground: 3.4e step b, found 11 Dec 2026: its front rank stayed stepped up to the enemy while the rest of the block went back)
 		return false
 	if u.bend > 0.0 or u.straighten:
 		return false   # (a U: its ends walk their own paths round him in files, 6.4; found 10 Dec 2026, men stepping up off those paths slowed the closing)
@@ -537,7 +538,7 @@ func _col_waiting(u, a: PackedFloat32Array) -> void:
 ## faces, against the group's facing. Laid out again only when the shape changes.
 func _send_layout(u, n: int) -> void:
 	var reforming: bool = u.reform_t < 1.0 and u.reform_from > 0 and u.state != "routing"
-	var key := [u.type, n, u.shape(), u.bend, u.hollow, u.wrap, u.wrap_on, u.held, u.turn, u.both, u.reform_from, u.reform_t if reforming else 1.0, snappedf(u.dent, 0.01), u.dent_x0, u.dent_x1, _shell_key(u)]
+	var key := [u.type, n, u.shape(), u.bend, u.hollow, u.wrap, u.wrap_on, u.held, u.turn, u.both, u.face_q, u.reform_from, u.reform_t if reforming else 1.0, u.sb.duplicate(), u.ss.duplicate(), u.seam_hold.duplicate(), _shell_key(u)]   # (copies: kept as they are now, to tell when they change)
 	if _layout.get(u.id) == key:
 		return
 	_layout[u.id] = key
@@ -572,7 +573,8 @@ func local_places(u, n: int, reforming: bool) -> PackedFloat32Array:
 			ly = sl[i].y
 		# a feigned retreat: each man turns about where he stands (the line never turns: 4.5);
 		# only those who run back: the ends hold their ground, facing the enemy
-		var face: float = PI * u.turn
+		# turned on their spots to the first enemy to attack them (the lock, 16 Dec 2026)
+		var face: float = PI * u.turn + u.face_q * PI * 0.5
 		if u.turn > 0.0 and not u.is_cav():
 			face = PI * u.turn * clampf(Rules.u_goes_back(lx, half_w, Vector2.ZERO) * 3.0, 0.0, 1.0)
 		if reforming:
@@ -586,8 +588,12 @@ func local_places(u, n: int, reforming: bool) -> PackedFloat32Array:
 			face += q.z
 		if shell.has(i):
 			face = float(shell[i])   # a man of a shield selection: out from his line, or toward the enemy it faces (7.4)
-		if u.dent > 0.0 and lx > u.dent_x0 and lx < u.dent_x1:
-			ly += u.dent   # the files an enemy pushes back, as one block: the stair-step seam (7.3, Part 3)
+		if not u.sb.is_empty() and u.sb.size() == files and r < u.ss.size():
+			# the files an enemy pushes back and the rows one pushes aside, each as one block, on one grid: the stair-step
+			# seam (7.3, Part 3; front and side, 16 Dec 2026), a man held short where his spot is taken (the corner guard)
+			var h: Vector2 = u.seam_hold.get(i % files + r * files, Vector2.ZERO)
+			lx += u.ss[r] - h.x
+			ly += u.sb[i % files] - h.y
 		if r >= back_from:
 			face = PI   # facing both ways: the back half turned round (4.4)
 		out[i * 3] = lx
@@ -603,7 +609,6 @@ func _shell_key(u) -> Array:
 	for s in battle.sels_up(u):
 		out.append(s["id"])
 		out.append(s["legs"])
-		var t = battle.unit_by_id(int(s["target"])) if int(s["target"]) >= 0 else null
-		if t != null:
-			out.append(Vector2(snappedf(wrapf((t.pos - u.pos).angle() - u.angle, -PI, PI), 0.017), snappedf(t.pos.distance_to(u.pos), 0.5)))
+		out.append(s.get("mode", "out"))
+		out.append(s.get("aim", []))   # (the point faced, in the group's frame, to a quarter metre)
 	return out

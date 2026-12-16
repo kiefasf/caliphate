@@ -40,7 +40,19 @@ static func words(u, o: Dictionary, battle) -> String:
 		"both":
 			return "Rear ranks, about! Face both ways!" if o.get("on", false) else "Rear ranks, face the front again!"
 		"shell":
-			return "You men, face them! Shields up!" if int(o.get("target", -1)) >= 0 else "You men, face outward! Shields up!"
+			match String(o.get("mode", "focus" if int(o.get("target", -1)) >= 0 else "out")):
+				"focus":
+					return "You men, face them! Shields up!"
+				"closest":
+					return "You men, face the nearest of them! Shields up!"
+			return "You men, face outward! Shields up!"
+		"shell_mode":
+			match String(o.get("mode", "out")):
+				"focus":
+					return "You men, face that lot and no other!"
+				"closest":
+					return "You men, face whoever comes nearest!"
+			return "You men, face outward!"
 		"shell_on":
 			return "You men, turn again! Shields up!" if o.get("on", false) else "You men, face the front again!"
 		"shell_del":

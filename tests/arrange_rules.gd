@@ -123,6 +123,21 @@ func _run() -> void:
 				break
 		_only(b, [foot, foe])
 		b.running_rules = false  # measure the strike rates, not the running
+		# already fighting one at its front, so its men face him, its back to the next (the first-attacker lock, 16 Dec 2026: struck
+		# first from behind, it would turn about to face him)
+		var fr = null
+		for x in b.units:
+			if x.side == 1 and x.type == "infantry" and x != foe and fr == null:
+				fr = x
+		fr.state = "idle"
+		fr.has_move = false
+		fr.attack_target = null
+		fr.angle = foot.angle + PI
+		fr.pos = foot.pos + foot.facing() * (foot.depth() * 0.5 + fr.depth() * 0.5 + 0.3)
+		b.bodies.place_all()
+		b.begin_fight(foot, fr)
+		b.advance(0.5)
+		fr.stance = ""
 		if on:
 			_order(b, {"kind": "both", "unit": foot.id, "on": true})
 		foe.angle = foot.angle

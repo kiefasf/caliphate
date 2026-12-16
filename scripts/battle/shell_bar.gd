@@ -1,5 +1,6 @@
 extends PanelContainer
-## While you draw a shield selection (7.4, Part 4): what to do, and once you let go, Outward, Confirm, Re-draw and Cancel.
+## While you draw a shield selection (7.4, Part 4): what to do, and once you let go, Outward, Lock to closest enemy, Confirm,
+## Re-draw and Cancel (a click on an enemy group: Focus Selected Enemy).
 ## At the top of the screen while you drag; beside where you let go after.
 
 const Parchment = preload("res://scripts/ui/parchment.gd")
@@ -11,6 +12,7 @@ var battle
 var _title: Label
 var _line: Label
 var _outward: Button
+var _closest: Button
 var _confirm: Button
 var _redraw: Button
 var _cancel: Button
@@ -40,10 +42,12 @@ func _ready() -> void:
 	box.add_child(row)
 	_outward = _button("Outward", func() -> void: battle.shell_outward())
 	_outward.toggle_mode = true
+	_closest = _button("Lock to closest enemy", func() -> void: battle.shell_closest())
+	_closest.toggle_mode = true
 	_confirm = _button("Confirm", func() -> void: battle.confirm_shell())
 	_redraw = _button("Re-draw", func() -> void: battle.redraw_shell())
 	_cancel = _button("Cancel", func() -> void: battle.cancel_shell())
-	for b in [_outward, _confirm, _redraw, _cancel]:
+	for b in [_outward, _closest, _confirm, _redraw, _cancel]:
 		row.add_child(b)
 
 
@@ -78,9 +82,16 @@ func refresh() -> void:
 		_line.text = "Not yet: %s. Re-draw, or drag again." % m["why"]
 	else:
 		var e = battle.unit_by_id(m["target"]) if m["target"] >= 0 else null
-		_line.text = ("Facing %s. Click another enemy group, or Outward; then Confirm." % e.name) if e != null else "Facing outward. Click an enemy group to face it instead; then Confirm."
+		if m["mode"] == "closest":
+			_line.text = "Turning to the closest enemy group, whichever it is. Click an enemy group to face it alone, or Outward; then Confirm."
+		elif e != null:
+			_line.text = "Facing %s, even if another comes closer. Click another enemy group, Outward or Lock to closest enemy; then Confirm." % e.name
+		else:
+			_line.text = "Facing outward. Click an enemy group to face it, or Lock to closest enemy; then Confirm."
 	_outward.visible = drawn
-	_outward.set_pressed_no_signal(m["target"] < 0)
+	_outward.set_pressed_no_signal(m["mode"] == "out")
+	_closest.visible = drawn
+	_closest.set_pressed_no_signal(m["mode"] == "closest")
 	_confirm.visible = drawn
 	_confirm.disabled = m["why"] != ""
 	_redraw.visible = drawn

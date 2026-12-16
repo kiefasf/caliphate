@@ -159,10 +159,14 @@ func _run() -> void:
 	_check(r.men == 250.0, "the riders lose nobody: the infantry face the other way")
 	_done(fb)
 
-	# 3. Riders hitting a side: the side edge is the end man of each rank.
+	# 3. Riders hitting a side: the side edge is the end man of each rank. (16 Dec 2026: a line struck first on its end turns
+	#    to face him; so, as a commander would, they charge the end of a line already fighting to its front.)
 	fb = await _battle()
 	b = fb[1]
 	a = _unit(b, 0, "infantry", 1000, 10, AT, UP)
+	e = _unit(b, 1, "infantry", 1000, 10, Vector2.ZERO, DOWN)
+	_facing(b, a, e)
+	_run_for(b, 1.0)
 	r = _unit(b, 1, "mobile", 250, 2, Vector2.ZERO, PI)   # facing west, at a's east end
 	r.pos = a.pos + Vector2(a.width() / 2.0 + r.depth() / 2.0 + 1.0, 0.0)
 	b.begin_fight(a, r)   # (riders who rode in on it: the fight under way, on purpose, 3.4c)
@@ -181,9 +185,9 @@ func _run() -> void:
 		b._step()
 		struck += _sum(a, r).x
 		for x in a.touches:
-			if x["foe"] == r:
+			if x["foe"] == r or x["foe"] == e:   # (and the 1,000 at its front, at the front rate)
 				killing += float(x["foe_men"]) * b._kill(a, b._edge_for(a, x["edge"]), true, r)   # (the rate with the pressure on its men, 3.4d; a horseman's, by which side, 13 Dec 2026)
-	_check(absf((m0 - a.men) - killing / 600.0) < 0.02 * maxf(1.0, (m0 - a.men) / 10.0), "it loses %.2f a minute (%.1f riders on average, each at his edge's rate: %.2f)" % [m0 - a.men, struck / 600.0, killing / 600.0])
+	_check(absf((m0 - a.men) - killing / 600.0) < 0.02 * maxf(1.0, (m0 - a.men) / 10.0), "it loses %.2f a minute (%.1f riders on average and the 100 at its front, each at his edge's rate: %.2f)" % [m0 - a.men, struck / 600.0, killing / 600.0])
 	_done(fb)
 
 	# 4. Pushing (PUSH, 7.3, 15 Dec 2026): the 1,500, 15 deep on the same 100 m front as the 1,000, set to PUSH. They

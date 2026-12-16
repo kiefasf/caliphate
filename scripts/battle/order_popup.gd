@@ -911,7 +911,7 @@ func _shield_sig() -> String:
 	for g in [unit] + battle.selected_units():
 		a.append([g.id, g.shield, g.men >= Shell.MIN_MEN])
 		for s in g.sels:
-			a.append([s["id"], s["on"], battle.is_pinned(g, int(s["id"])), battle.sel_order_on_way(g, int(s["id"])), s["target"]])
+			a.append([s["id"], s["on"], battle.is_pinned(g, int(s["id"])), battle.sel_order_on_way(g, int(s["id"])), s["target"], s.get("mode", "out"), s.get("cur", -1), battle.sel_focusing(g, int(s["id"]))])
 		a.append(battle.order_on_way(g, "shell") != null)
 	return str(a)
 
@@ -940,9 +940,12 @@ func _sel_bar(g, s: Dictionary) -> Control:
 	sb.content_margin_top = 2
 	sb.content_margin_bottom = 2
 	pill.add_theme_stylebox_override("panel", sb)
+	var rows := VBoxContainer.new()
+	rows.add_theme_constant_override("separation", 2)
+	pill.add_child(rows)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 4)
-	pill.add_child(row)
+	rows.add_child(row)
 	var sw := PanelContainer.new()
 	var ss := StyleBoxFlat.new()
 	ss.bg_color = col
@@ -962,7 +965,14 @@ func _sel_bar(g, s: Dictionary) -> Control:
 	main.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	main.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	main.add_theme_font_size_override("font_size", 14)
-	main.text = "%d men, %s" % [men, ("facing %s" % battle._who(t, g.side)) if t != null else "facing outward"]
+	var mode: String = String(s.get("mode", "out"))
+	var cur = battle.unit_by_id(int(s.get("cur", -1))) if int(s.get("cur", -1)) >= 0 else null
+	var what: String = "facing outward"
+	if mode == "focus":
+		what = ("facing %s" % battle._who(t, g.side)) if t != null and t.is_active() and not t.fleeing else "holding its last facing"
+	elif mode == "closest":
+		what = ("facing the closest, %s" % battle._who(cur, g.side)) if cur != null else "facing the closest: none left, holding its last facing"
+	main.text = "%d men, %s" % [men, what]
 	if battle.sel_order_on_way(g, int(s["id"])):
 		main.text += " · order on its way"
 	main.tooltip_text = "Click to light these men on the field; click again to put the light out."
@@ -1000,7 +1010,34 @@ func _sel_bar(g, s: Dictionary) -> Control:
 		battle.command({"kind": "shell_del", "unit": g.id, "sel": int(s["id"])})
 		_fill())
 	row.add_child(x)
+	rows.add_child(_sel_modes(g, s, mode))
 	return pill
+
+
+## A selection's three target buttons (your words, 16 Dec 2026): Outward, Focus Selected Enemy (click the enemy after), Lock
+## to Closest Enemy. Each goes by messenger, the bar kept.
+func _sel_modes(g, s: Dictionary, mode: String) -> Control:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	var picking: bool = battle.sel_focusing(g, int(s["id"]))
+	for m in [["out", "Outward", "Each man faces out from his line"], ["focus", "Focus selected enemy", "Then click the enemy group: they keep facing it, even if another comes closer"], ["closest", "Lock to closest enemy", "They keep turning to whichever enemy group is closest, not one running from the field"]]:
+		var b := Button.new()
+		b.text = ("Click an enemy group…" if picking else m[1]) if m[0] == "focus" else m[1]
+		b.toggle_mode = true
+		b.set_pressed_no_signal(mode == m[0] or (m[0] == "focus" and picking))
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(0, 24)
+		b.add_theme_font_size_override("font_size", 12)
+		b.tooltip_text = m[2]
+		var kind: String = m[0]
+		b.pressed.connect(func() -> void:
+			if kind == "focus":
+				battle.begin_sel_focus(g, int(s["id"]))
+			elif kind != mode:
+				battle.command({"kind": "shell_mode", "unit": g.id, "sel": int(s["id"]), "mode": kind})
+			_fill())
+		row.add_child(b)
+	return row
 
 
 ## Split (6.6): type how many riders form the new part; the rest stay.

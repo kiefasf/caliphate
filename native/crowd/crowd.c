@@ -185,6 +185,7 @@ typedef struct {
 	int nbr[8];                /* which (the first 8; more and every man looks) */
 	int ok[6], nok;            /* the enemy groups its men may step up to: the one it was sent at, and those it already fights (decided 10 Dec 2026: fights start on purpose) */
 	int fleeing;   /* running from the field for good (3.4a C), not falling back: only then do stuck men let go of their ties (flee_free) */
+	int quarter;   /* its men turned on their spots to the first enemy to attack it (16 Dec 2026): -1 left, 1 right, 2 about, 0 none */
 	int flow, loose, flowing, stepup;  /* engaged foot (3.4b): may press into open ground; loose: out of
 	                            * the ranks, every man where he is; men walking in, this step */
 	float bx0, by0, bx1, by1;  /* bounds of its bodies, last step */
@@ -785,7 +786,9 @@ static void targets_task(void *p, int t) {
 					float qx, qy, hx = cosf(tf), hy = sinf(tf);
 					if (loose) { hx = gx; hy = gy; }   /* (a loose man looks for him before the group's front) */
 					int up = 0;
-					int edge_man = loose || G->kind == 2 || i < G->files || (i >= G->n - G->files && i < G->nl && fabsf(G->lf[i]) > 1.5708f);   /* riders have no ranks (3.4a): any who can, rides up */
+					int edge_man = loose || G->kind == 2 || (i < G->files && G->quarter != 1 && G->quarter != -1) || (i >= G->n - G->files && i < G->nl && fabsf(G->lf[i]) > 1.5708f);   /* riders have no ranks (3.4a): any who can, rides up */
+					/* turned on their spots to an enemy at its end (16 Dec 2026): the end file he faces is its front rank now, the old front rank its side */
+					if (!edge_man && G->files > 0 && i < G->nl && ((G->quarter == -1 && i % G->files == 0) || (G->quarter == 1 && (i % G->files == G->files - 1 || i == G->n - 1)))) edge_man = 1;
 					if (loose && friend_ahead(c, G->side, g, i, G->x[i], G->y[i], gx, gy, FLOW_FILE)) edge_man = 0;   /* one of his own before him */
 					int kf = 0;
 					if (edge_man) kf = nearest_foe_ok(c, G, tx, ty, G->kind == 2 ? 6.0f : 3.5f, &qx, &qy);   /* riders too: first one just before his place, as foot (3.4a) */
@@ -2577,7 +2580,7 @@ static void m_place(Crowd *c, Args *a, void *r) {
 	for (int i = 0; i < n; i++) { G->x[i] = a->a[i * 3]; G->y[i] = a->a[i * 3 + 1]; G->f[i] = a->a[i * 3 + 2]; G->fresh[i] = 0; G->ox[i] = G->x[i]; G->oy[i] = G->y[i]; G->vx[i] = G->vy[i] = 0.0f; }
 }
 /* anchors([g, x, y, angle, speed, mode, target, dir_x, dir_y, press, catchup, files] per group) */
-#define ANCHOR_N 22   /* (the last: fleeing the field, not falling back, 3.4a C) */
+#define ANCHOR_N 23   /* (fleeing the field, not falling back, 3.4a C; the last: its men turned on their spots, 16 Dec 2026) */
 static void m_anchors(Crowd *c, Args *a, void *r) {
 	for (int64_t q = 0; q + ANCHOR_N <= a->an; q += ANCHOR_N) {
 		const float *v = a->a + q;
@@ -2589,6 +2592,7 @@ static void m_anchors(Crowd *c, Args *a, void *r) {
 		G->nok = 0;
 		for (int j = 0; j < 6; j++) if (v[15 + j] >= 0.0f) G->ok[G->nok++] = (int)v[15 + j];
 		G->fleeing = v[21] != 0.0f;
+		G->quarter = (int)v[22];
 	}
 }
 static void m_step(Crowd *c, Args *a, void *r) { step(c, (float)a->f[0]); }

@@ -13,7 +13,7 @@ const BATTLE_SCENE := "res://scenes/battle.tscn"
 const START_SCENE := "res://scenes/start.tscn"
 const SEND_EVERY := 50     # ms between pictures of the battle sent to the others
 const KEEP_ALIVE := 300    # ms: sent this often even when nothing moves (pause, speed)
-const ORDERS := ["move", "attack", "halt", "arrange", "shield", "both", "stance", "shell", "shell_on", "shell_del", "shell_all", "feign", "backstep", "wings", "feign_end", "cancel", "route", "split", "join", "join_foot", "general", "fire_box", "stop_fire"]
+const ORDERS := ["move", "attack", "halt", "arrange", "shield", "both", "stance", "shell", "shell_on", "shell_del", "shell_all", "shell_mode", "feign", "backstep", "wings", "feign_end", "cancel", "route", "split", "join", "join_foot", "general", "fire_box", "stop_fire"]
 
 signal changed(text: String)   # for the Start screen: what the connection is doing
 signal roster_changed          # for the Start screen: who is in, on which side
@@ -460,10 +460,17 @@ func clean_order(order: Dictionary, side: int, seat: int) -> Dictionary:
 		clean["legs"] = legs
 		clean["target"] = int(order.get("target", -1))
 		clean["colour"] = clampi(int(order.get("colour", -1)), -1, 11)
-	if clean["kind"] in ["shell_on", "shell_del"]:
+		clean["mode"] = str(order.get("mode", "focus" if clean["target"] >= 0 else "out"))
+	if clean["kind"] in ["shell_on", "shell_del", "shell_mode"]:
 		clean["sel"] = int(order.get("sel", -1))   # (which of its selections)
 	if clean["kind"] in ["shell_on", "shell_all"] and not clean.has("on"):
 		return {}
+	if clean["kind"] in ["shell", "shell_mode"]:
+		# its target mode (16 Dec 2026): outward, the enemy clicked, or the closest
+		clean["mode"] = str(order.get("mode", clean.get("mode", "out")))
+		if not clean["mode"] in ["out", "focus", "closest"]:
+			return {}
+		clean["target"] = int(order.get("target", -1))
 	if clean["kind"] == "stance":
 		if not str(order.get("stance", "")) in ["", "push", "hold"]:
 			return {}

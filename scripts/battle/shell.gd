@@ -66,10 +66,11 @@ static func in_leg(l: Dictionary, f: int, r: int) -> bool:
 
 
 ## Each man of u in the shell: index -> the way he faces, against the group's facing. Out from his line (a man on two
-## legs, where they turn, out between them); or, with an enemy group to face (target, not null), toward its centre from
+## legs, where they turn, out between them); or, with a point to face (at: an enemy group's centre, or where it last
+## stood), toward it from
 ## where his place is, each man his own way (your words: "continuously rotate its soldiers' facing angles to track
 ## that enemy group's center").
-static func men(u, legs: Array, target = null) -> Dictionary:
+static func men(u, legs: Array, aim := Vector2.INF) -> Dictionary:
 	var out := {}
 	if legs.is_empty():
 		return out
@@ -90,9 +91,9 @@ static func men(u, legs: Array, target = null) -> Dictionary:
 				sum += Vector2.from_angle(normal(l, g))
 		if not hit:
 			continue
-		if target != null:
+		if aim != Vector2.INF:
 			var at: Vector2 = u.pos + Vector2(-s.x * 0.5 + (f + 0.5) * fr, -s.y * 0.5 + (r + 0.5) * rd).rotated(rot)
-			out[i] = wrapf((target.pos - at).angle() - u.angle, -PI, PI)
+			out[i] = wrapf((aim - at).angle() - u.angle, -PI, PI)
 		else:
 			out[i] = sum.angle() if sum.length() > 0.001 else normal(legs[0], g)
 	return out
@@ -209,3 +210,17 @@ static func sel_of(u, id: int) -> Dictionary:
 		if int(s["id"]) == id:
 			return s
 	return {}
+
+
+## Where the middle of these legs' men stands, in the world.
+static func centre(u, legs: Array) -> Vector2:
+	var m := men(u, legs)
+	if m.is_empty():
+		return u.pos
+	var g := grid(u)
+	var k: Dictionary = Rules.KINDS[u.type]
+	var s: Vector2 = Rules.size_of(u.type, g.z, u.shape())
+	var sum := Vector2.ZERO
+	for i in m:
+		sum += Vector2(-s.x * 0.5 + (int(i) % g.x + 0.5) * float(k["frontage"]), -s.y * 0.5 + (int(i) / g.x + 0.5) * float(k["rank_depth"]))
+	return u.pos + (sum / m.size()).rotated(u.angle + PI / 2.0)

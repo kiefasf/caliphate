@@ -352,6 +352,13 @@ func _apply_order(u, o: Dictionary) -> void:
 		_form_line(u, o["kind"] == "attack")
 	if o["kind"] in ["move", "attack", "arrange", "halt", "route", "split", "feign", "backstep", "wings"]:
 		u.join_with = null
+	if o["kind"] in ["move", "attack", "arrange", "both", "feign", "backstep", "wings", "route", "split", "join", "join_foot"]:
+		# your order overrides the facing lock (your words: "Delivered orders (`Move`, `Turn`, `Split`, `Join`,
+		# `Arrangement`, including any order to rearrange frontage) override the facing lock"); out of every fight, the
+		# next to attack it is the first again
+		u.face_lock = -1
+		u.lock_fresh = false
+		u.face_q = 0   # (its men face its front again)
 	if o["kind"] in ["move", "arrange", "halt", "route", "split", "join", "feign", "backstep", "wings"]:
 		u.deep_col = false   # (another order than attack: no more spreading along the enemy's line)
 		u.trail_ride = false
@@ -379,6 +386,7 @@ func _apply_order(u, o: Dictionary) -> void:
 		"shield":
 			u.shield = bool(o["on"])
 			if u.shield:
+				u.face_q = 0   # (a shield wall faces its front: your words, "Never auto-turns on attack")
 				u.has_move = false
 				u.attack_target = null
 				u.fast = false
@@ -393,8 +401,8 @@ func _apply_order(u, o: Dictionary) -> void:
 				_add_event_for(u.side, "%s can't turn their shields so: %s." % [u.name, why])
 			elif u.sels.size() >= Shell.MAX:
 				_add_event_for(u.side, "%s already keep %d shield selections: delete one first." % [u.name, Shell.MAX])
-			elif tg != null and (tg.side == u.side or not tg.is_active() or tg.state == "routing"):
-				_add_event_for(u.side, "%s can't face that group: it is gone or running." % u.name)
+			elif tg != null and (tg.side == u.side or tg.state == "gone" or tg.fleeing):
+				_add_event_for(u.side, "%s can't face that group: it is gone or fleeing." % u.name)
 			elif not _core_with(u, legs):
 				_add_event_for(u.side, "%s can't turn their shields so: no men would be left out of the selections." % u.name)
 			else:
@@ -404,8 +412,31 @@ func _apply_order(u, o: Dictionary) -> void:
 						c = -1   # (taken since: the lowest free instead)
 				if c < 0 or c >= Shell.COLOURS.size():
 					c = Shell.free_colour(u)
-				u.sels.append({"id": u.sel_next, "legs": legs, "target": tg.id if tg != null else -1, "on": true, "colour": c})
+				var mode: String = String(o.get("mode", "focus" if tg != null else "out"))
+				if not mode in ["out", "focus", "closest"] or (mode == "focus" and tg == null):
+					mode = "out"
+				var s := {"id": u.sel_next, "legs": legs, "target": tg.id if tg != null else -1, "on": true, "colour": c, "mode": mode, "aim": [], "cur": -1}
+				u.sels.append(s)
 				u.sel_next += 1
+				_track(u, s)
+		"shell_mode":
+			# Outward, Focus Selected Enemy or Lock to Closest Enemy, on a kept selection (your words: "Switching between
+			# `Focus Selected Enemy` and `Lock to Closest Enemy` works directly on an existing horizontal bar via
+			# general/messenger delivery without deleting (`×`) or re-dragging the slice")
+			var s: Dictionary = Shell.sel_of(u, int(o.get("sel", -1)))
+			var mode: String = String(o.get("mode", "out"))
+			var tg = unit_by_id(int(o.get("target", -1))) if int(o.get("target", -1)) >= 0 else null
+			if s.is_empty() or not mode in ["out", "focus", "closest"]:
+				pass
+			elif mode == "focus" and (tg == null or tg.side == u.side or tg.state == "gone" or tg.fleeing):
+				_add_event_for(u.side, "%s can't face that group: it is gone or fleeing." % u.name)
+			else:
+				s["mode"] = mode
+				if mode == "focus":
+					s["target"] = tg.id
+				s["cur"] = -1
+				if s["on"]:
+					_track(u, s)
 		"shell_on":
 			# one selection ON or OFF (your words: "Deactivating keeps the selection saved")
 			var s: Dictionary = Shell.sel_of(u, int(o.get("sel", -1)))
@@ -638,7 +669,7 @@ func _arrange(u, ranks: int) -> void:
 		u.d = u.depth()
 		_add_event_for(u.side, "%s have no room to stand %d deep: another group is in the way." % [u.name, ranks])
 		return
-	sels_clear(u)   # (new ranks, another grid: your words, "clear the saved horizontal bar list and pinned highlights")
+	_grid_new(u)   # (new ranks, another grid: your words, "clear the saved horizontal bar list and pinned highlights")
 	var so := Rules.size_of(u.type, u.count(), old)
 	var sn := Rules.size_of(u.type, u.count(), ranks)
 	var far := Vector2(absf(sn.x - so.x) * 0.5, absf(sn.y - so.y)).length()
@@ -687,7 +718,7 @@ func _kill(u, edge: String, pressed := true, foe = null, forecast := false, ride
 			if foe == null:   # (a forecast with no side known: the mean of the two)
 				k = (Rules.BAR_SIDE_RIGHT[who] + Rules.BAR_SIDE_LEFT[who]) * 0.5
 			else:
-				var right: bool = (foe.pos - u.pos).dot(Vector2.from_angle(u.angle + PI / 2.0)) > 0.0
+				var right: bool = (foe.pos - u.pos).dot(Vector2.from_angle(fight_angle(u) + PI / 2.0)) > 0.0
 				if forecast:
 					k = Rules.BAR_SIDE_RIGHT[who] if right else Rules.BAR_SIDE_LEFT[who]
 				else:
@@ -707,13 +738,21 @@ func _kill(u, edge: String, pressed := true, foe = null, forecast := false, ride
 ## Row depth (13 Dec 2026, the next update, Part 1): a group's rows as a decimal, its men over its files, so
 ## it drains smoothly as men fall.
 func eff_rows(u) -> float:
-	var files: int = maxi(Rules.files_of(u.count(), u.shape()), 1)
+	var files: int = maxi(fight_files(u), 1)
 	var m: Dictionary = shield_men(u)
 	if m.is_empty():
 		return u.men / float(files)
 	# (your words: "excludes any outer rows/columns turned sideways or backward by Dynamic Shielding")
 	var c: Vector3i = Shell.counts(u, m)
 	return maxf(u.men - c.y, 0.0) / float(maxi(files - c.z, 1))
+
+
+## Its men across the front they face: its files, or turned a quarter (the lock) its rows.
+func fight_files(u) -> int:
+	var f: int = Rules.files_of(u.count(), u.shape())
+	if absi(u.face_q) == 1:
+		return ceili(float(u.count()) / maxi(f, 1))
+	return f
 
 
 ## The stances (Part 2): what HOLD and PUSH do to the front blows a group gives (out) and takes (in).
@@ -738,10 +777,11 @@ func stance_in(u) -> float:
 func front_factor(u, foe, t: Dictionary) -> float:
 	if t["edge"] != "front" or t["foe_edge"] != "front" or _edge_for(u, "front") != "front":
 		return 1.0
-	# men of a shield selection (7.4, Part 4): struck on their front while the group's edge toward him is not its front,
-	# they are men turned to him; they fight at HOLD, and no rows stand behind them
-	var u_shell: bool = has_shields(u) and String(t.get("my_block", "front")) != "front"
-	var f_shell: bool = has_shields(foe) and String(t.get("foe_block", "front")) != "front"
+	# men of a shield selection (7.4, Part 4): struck on their front while the edge of the block toward him is not the
+	# block's own front, they are men turned to him (by their selection, or the whole group by the lock, 16 Dec 2026); they
+	# fight at HOLD, and no rows stand behind them
+	var u_shell: bool = has_shields(u) and _quarter_toward(u, foe) != 0
+	var f_shell: bool = has_shields(foe) and _quarter_toward(foe, u) != 0
 	if u_shell or f_shell:
 		return (Rules.HOLD_OUT if f_shell else stance_out(foe)) * (Rules.HOLD_IN if u_shell else stance_in(u))
 	return eff_rows(foe) / maxf(eff_rows(u), 0.01) * stance_out(foe) * stance_in(u)
@@ -995,6 +1035,7 @@ func _step_first() -> void:
 		u.w = u.width()
 		u.d = u.depth()
 	_find_contacts()
+	_update_locks()
 	_update_shells()
 	_update_push()
 	for u in units:
@@ -1351,11 +1392,12 @@ func _edge_touched(u, other) -> String:
 	lo.x = clampf(lo.x, -other.d * 0.5, other.d * 0.5)
 	lo.y = clampf(lo.y, -other.w * 0.5, other.w * 0.5)
 	var p: Vector2 = other.pos + lo.rotated(other.angle)
-	var l: Vector2 = (p - u.pos).rotated(-u.angle)
+	var fa: float = fight_angle(u)   # (as its men face: turned to the first enemy to attack it, 16 Dec 2026)
+	var l: Vector2 = (p - u.pos).rotated(-fa)
 	if l.length() < 0.01:   # its middle is inside the other block: go by where the other's middle is
-		l = (other.pos - u.pos).rotated(-u.angle)
-	var fx: float = l.x / maxf(u.d * 0.5, 0.1)
-	var fy: float = l.y / maxf(u.w * 0.5, 0.1)
+		l = (other.pos - u.pos).rotated(-fa)
+	var fx: float = l.x / maxf(fight_d(u) * 0.5, 0.1)
+	var fy: float = l.y / maxf(fight_w(u) * 0.5, 0.1)
 	if absf(fx) >= absf(fy):
 		return "front" if fx > 0.0 else "rear"
 	return "side"
@@ -1367,11 +1409,11 @@ func _overlap_len(u, other, edge: String) -> float:
 	var lo := INF
 	var hi := -INF
 	for c in [h, Vector2(h.x, -h.y), Vector2(-h.x, h.y), -h]:
-		var q: Vector2 = (other.pos + (c as Vector2).rotated(other.angle) - u.pos).rotated(-u.angle)
+		var q: Vector2 = (other.pos + (c as Vector2).rotated(other.angle) - u.pos).rotated(-fight_angle(u))
 		var v: float = q.x if edge == "side" else q.y
 		lo = minf(lo, v)
 		hi = maxf(hi, v)
-	var half: float = u.d * 0.5 if edge == "side" else u.w * 0.5
+	var half: float = fight_d(u) * 0.5 if edge == "side" else fight_w(u) * 0.5
 	return maxf(0.0, minf(hi, half) - maxf(lo, -half))
 
 
@@ -1380,6 +1422,8 @@ func _overlap_len(u, other, edge: String) -> float:
 func _men_on_edge(u, edge: String, length: float) -> float:
 	var k: Dictionary = Rules.KINDS[u.type]
 	var n: float
+	if absi(u.face_q) == 1:
+		edge = "front" if edge == "side" else "side"   # (its men turned a quarter: the edge they face is a side of its block)
 	if edge == "side":
 		n = minf(length * u.ranks / maxf(u.depth(), 0.01), float(u.ranks))   # (irregular bands: the gaps hold nobody)
 	else:
@@ -1500,8 +1544,9 @@ func _clear(u, others: Array, was: Dictionary) -> bool:
 	for o in others:
 		# not touching it before: it may not touch it now; touching it: no deeper than it was
 		var limit: float = maxf(float(was[o.id]), 0.0) + 0.001 if was.has(o.id) else 0.0
-		if o.dent > 0.0 and o.side != u.side and u.state == "fighting":
-			limit = maxf(limit, o.dent + 0.05)   # (into the files of his it has pushed back, as far as they stand back: the stair-step seam, 7.3 Part 3)
+		var dent: float = seam_most(o)
+		if dent > 0.0 and o.side != u.side and u.state == "fighting":
+			limit = maxf(limit, dent + 0.05)   # (into the files or rows of his it has pushed away, as far as they stand off: the stair-step seam, 7.3 Part 3)
 		if _depth(u, o) > limit:
 			return false
 	return true
@@ -1934,7 +1979,10 @@ func _update_unit(u, dt: float) -> void:
 			var gap := _front_gap(u)
 			if gap > 0.05:
 				move += minf(Rules.walk_speed(u.type) * dt, (gap - 0.05) * 0.5)
-		u.pos += u.facing() * move
+		if u.push < 0.0 and u.pushed_way != Vector2.ZERO:
+			u.pos += u.pushed_way * -move   # (shoved whole, the way its pushers drive it: from its front or a side, 16 Dec 2026)
+		else:
+			u.pos += fight_facing(u) * move   # (the way its men face: turned to the first enemy to attack it, 16 Dec 2026)
 		u.speed_now = absf(move) / dt
 		return
 
@@ -1981,15 +2029,16 @@ func _update_unit(u, dt: float) -> void:
 ## of a group's line counted its distance along the line as a gap ahead, and the group closing
 ## it slid sideways into him.
 func _gap_before(u, e) -> float:
-	var local: Vector2 = (e.pos - u.pos).rotated(-u.angle)
-	var rel: float = e.angle - u.angle
+	var fa: float = fight_angle(u)   # (the way its men face: 16 Dec 2026)
+	var local: Vector2 = (e.pos - u.pos).rotated(-fa)
+	var rel: float = e.angle - fa
 	var c := absf(cos(rel))
 	var s := absf(sin(rel))
 	var bf: float = c * e.d * 0.5 + s * e.w * 0.5
 	var bl: float = s * e.d * 0.5 + c * e.w * 0.5
-	if local.x <= 0.0 or u.w * 0.5 + bl - absf(local.y) <= 0.0:
+	if local.x <= 0.0 or fight_w(u) * 0.5 + bl - absf(local.y) <= 0.0:
 		return INF
-	return local.x - u.d * 0.5 - bf
+	return local.x - fight_d(u) * 0.5 - bf
 
 ## The smallest gap between u's front and an enemy's front facing it, in metres (0 if any
 ## is touching or pausing; only enemies straight before it: none on its sides).
@@ -2130,8 +2179,7 @@ func has_shields(u) -> bool:
 func shield_men(u) -> Dictionary:
 	var out := {}
 	for s in sels_up(u):
-		var t = unit_by_id(int(s["target"])) if int(s["target"]) >= 0 else null
-		var m: Dictionary = Shell.men(u, Shell.legs_now(u, s["legs"]), t)
+		var m: Dictionary = Shell.men(u, Shell.legs_now(u, s["legs"]), sel_aim(u, s))
 		for i in m:
 			out[i] = m[i]
 	return out
@@ -2152,9 +2200,6 @@ func _sel_why(u, s: Dictionary) -> String:
 	var why: String = Shell.why_not(u)
 	if why != "":
 		return why
-	var t = unit_by_id(int(s["target"])) if int(s["target"]) >= 0 else null
-	if int(s["target"]) >= 0 and (t == null or not t.is_active() or t.state == "routing"):
-		return "the enemy it faced is gone"
 	if not _core_with(u, s["legs"], int(s["id"])):
 		return "too few men remaining"   # (your words: "leave fewer than `1` interior core row/column")
 	return ""
@@ -2176,11 +2221,6 @@ func _update_shells() -> void:
 			if u.state == "routing" or Shell.why_not(u) != "":
 				off.append(s)   # (your words: "On `Fall Back (20%)`, automatically toggle all active slices on that group to `OFF`")
 				continue
-			if int(s["target"]) >= 0:
-				var t = unit_by_id(int(s["target"]))
-				if t == null or not t.is_active() or t.state == "routing":
-					s["on"] = false
-					_add_event_for(u.side, "%s turn back from %s: that group is gone." % [u.name, _who(t, u.side) if t != null else "the enemy"])
 		for s in off:
 			s["on"] = false
 		if not off.is_empty() and u.state != "routing":
@@ -2192,9 +2232,65 @@ func _update_shells() -> void:
 			lowered = true
 		if lowered:
 			_add_event_for(u.side, "%s lower a shield selection: too few men remaining." % u.name)
+		for s in sels_up(u):
+			_track(u, s)
+
+
+## What a selection faces (your words, 16 Dec 2026): "Focus Selected Enemy": "track the specific enemy group clicked by the
+## player, even if another enemy walks closer"; "Lock to Closest Enemy": "whichever live, non-fleeing (`not Flee 40%`)
+## enemy group is closest"; with none to face, "Hold the slice's last facing direction". Outward: each man out from his
+## line. Kept as the point faced, in the group's own frame (aim), so it holds as the group moves; tracked only while up
+## ("Toggling the slice `OFF` pauses tracking").
+const SWITCH_CLOSER := 4.0   # metres nearer a new enemy must be to take over (your words: "at least `3–5 m` closer")
+
+
+func _track(u, s: Dictionary) -> void:
+	var mode: String = s.get("mode", "out")
+	var t = null
+	if mode == "focus":
+		t = unit_by_id(int(s["target"])) if int(s["target"]) >= 0 else null
+		if t != null and (t.state == "gone" or t.fleeing):
+			t = null   # (your words: "When using `Focus Selected Enemy` and that target enters `Flee (40%)` or is wiped out, hold last facing")
+	elif mode == "closest":
+		var at: Vector2 = Shell.centre(u, Shell.legs_now(u, s["legs"]))
+		var cur = unit_by_id(int(s.get("cur", -1))) if int(s.get("cur", -1)) >= 0 else null
+		if cur != null and (cur.state == "gone" or cur.fleeing or cur.side == u.side):
+			cur = null
+		var best = null
+		var bd := INF
+		for e in units:
+			if e.side == u.side or e.state == "gone" or e.fleeing or not e.seen[u.side]:
+				continue   # (falling back still counts: "still tracking enemies in `Fall Back (20%)`")
+			var d: float = _dist_to_block(at, e)
+			if d < bd:
+				bd = d
+				best = e
+		if cur != null and best != cur and bd > _dist_to_block(at, cur) - SWITCH_CLOSER:
+			best = cur   # (not near enough closer to take over: no flipping back and forth)
+		t = best
+		s["cur"] = t.id if t != null else -1
+	if t != null:
+		var l: Vector2 = (t.pos - u.pos).rotated(-u.angle)
+		s["aim"] = [snappedf(l.x, 0.25), snappedf(l.y, 0.25)]
+
+
+## The point a selection's men face, in the world, or INF: outward (Outward, or nothing faced yet).
+func sel_aim(u, s: Dictionary) -> Vector2:
+	if String(s.get("mode", "out")) == "out":
+		return Vector2.INF
+	var a: Array = s.get("aim", [])
+	if a.size() != 2:
+		return Vector2.INF
+	return u.pos + Vector2(float(a[0]), float(a[1])).rotated(u.angle)
 
 
 ## Its selections gone for good (fleeing; split, joined, new ranks or broken apart: the grid is another).
+## ... and its seam with them where its grid is another (new ranks, split, joined).
+func _grid_new(u) -> void:
+	sels_clear(u)
+	_seam_clear(u)
+
+
 func sels_clear(u) -> void:
 	for s in u.sels:
 		pinned.erase(_pin_key(u, int(s["id"])))
@@ -2209,23 +2305,23 @@ func _update_push() -> void:
 				_stance_off(u)
 			if u.state == "gone" or u.state == "routing":
 				u.pushed_owed = 0.0
-				u.dent_owed = 0.0
+				u.sb_owed.fill(0.0)
+				u.ss_owed.fill(0.0)
 		elif u.shield and u.stance == "push":
 			_stance_off(u)
 	var v := PUSH_PACE * Rules.STEP
 	for u in units:
 		if u.state == "gone":
 			continue
-		# the stair-step seam (Part 3): the pushed files step back; out of the fight they walk back up into line
-		if u.dent_owed > 0.0 and u.state != "routing":
-			var back: float = minf(v, u.dent_owed)
-			u.dent_owed -= back
-			u.dent += back
-			if u.dent >= u.depth() - 0.01:
-				_seam_break(u)
+		# the stair-step seam (Part 3), both ways on one grid: the pushed files step back and the pushed rows aside, the
+		# files first and the rows second each step (your words: "update `shift_back` first and `shift_side` second");
+		# out of the fight they walk back into line
+		if u.state != "routing" and seam_moving(u):
+			_seam_walk(u, v)
+			if _seam_through(u):
 				continue
-		elif u.dent > 0.0 and (not in_contact(u) or u.state == "routing"):
-			u.dent = maxf(u.dent - Rules.walk_speed(u.type) * Rules.STEP, 0.0)   # (seam recovery, Part 3.5)
+		elif not u.sb.is_empty() and (not in_contact(u) or u.state == "routing"):
+			_seam_recover(u, Rules.walk_speed(u.type) * Rules.STEP)   # (seam recovery, Part 3.5)
 		if u.state == "routing" or u.feign or u.bend > 0.0:
 			continue
 		if u.pushed_owed > 0.0:
@@ -2238,64 +2334,215 @@ func _update_push() -> void:
 			u.push = on / Rules.STEP
 
 
-## The men of a pusher put some of b's men out at b's front: one rank of the files of b it touches cleared, it steps
-## in and shoves them back (above). Covering (nearly) all b's front, the whole group goes back; covering a part, only
-## those files, as one block: the stair-step seam (Part 3).
+const CLEAR_SHARE := 0.75   # a rank is cleared when this share of the contacted files' (or rows') men are out (16 Dec 2026)
+const SEAM_MIN := 50        # a corner pocket smaller than this stays tied on rather than breaking off (16 Dec 2026)
+
+
+## The men of a pusher put some of b's men out on the edge of b it strikes, b's front or a side as its men face (your words:
+## "When two enemies shove the same block from the front and a side at the same time"): three in four of one rank of the
+## files (or, on a side, the rows) of b it touches cleared, it steps in and shoves them away from it. Covering (nearly) the
+## whole edge, the whole group goes; covering a part, only those files (or rows), as one block: the stair-step seam.
 func _clearing(b, a, out: float) -> void:
 	if a.stance != "push" or a.shield or out <= 0.0:
 		return
-	var span: Vector2 = _front_span(b, a)
-	var files: float = Rules.files_of(int(ceil(b.men)), b.shape()) * clampf((span.y - span.x) / maxf(b.w, 0.01), 0.0, 1.0)
-	if files < 0.5:
+	var k: int = _quarter_toward(b, a)   # (the edge of b's block he stands at: 0 front, 2 rear, 1 right, -1 left)
+	if absi(wrapi(k - b.face_q, -1, 3)) == 2:
+		return   # (at the back of b's men: no push, only blows)
+	_seam_size(b)
+	var files: bool = k == 0 or k == 2   # (at its front or rear: its files are shoved; at a side its rows)
+	var span: Vector2i = _block_span(b, a, files)
+	var g := Vector2i(b.sb.size(), b.ss.size())
+	var across: int = g.x if files else g.y
+	var lines: int = span.y - span.x   # (files or rows he touches)
+	if lines < 1:
 		return
-	var whole: bool = span.y - span.x >= b.w * WHOLE_FRONT
+	var men: float = float(lines) * minf(1.0, b.men / maxf(float(g.x * g.y), 1.0)) if files else float(lines)
+	var whole: bool = float(lines) >= float(across) * WHOLE_FRONT
 	var c: float = float(a.cleared.get(b.id, 0.0)) + out
-	while c >= files:
-		c -= files
-		var step: float = rank_step(b)
+	var step: float = rank_step(b) if files else float(Rules.KINDS[b.type]["frontage"])
+	var way: Vector2 = Vector2.from_angle(b.angle + [0.0, -PI * 0.5, PI, PI * 0.5][wrapi(k, 0, 4)] + PI)   # (away from him)
+	while c >= men * CLEAR_SHARE:
+		c -= men * CLEAR_SHARE
 		a.push_owed += step
 		if whole:
-			if not _blocked_behind(b, a, 0.0):
-				b.pushed_owed += step
+			if not _blocked_behind(b, a, 0.0, way):
+				var w: Vector2 = b.pushed_way * b.pushed_owed + way * step
+				b.pushed_owed = w.length()
+				b.pushed_way = w.normalized()
 		else:
-			if b.dent + b.dent_owed <= 0.0:
-				b.dent_x0 = span.x
-				b.dent_x1 = span.y
-			else:
-				b.dent_x0 = minf(b.dent_x0, span.x)
-				b.dent_x1 = maxf(b.dent_x1, span.y)
-			if not _blocked_behind(b, a, b.dent + b.dent_owed):
-				b.dent_owed += step
+			var sgn: float = 1.0 if k == 0 or k == -1 else -1.0   # (back, or toward its right, above 0)
+			var arr: PackedFloat32Array = b.sb if files else b.ss
+			var owed: PackedFloat32Array = b.sb_owed if files else b.ss_owed
+			var most := 0.0
+			for i in range(span.x, span.y):
+				most = maxf(most, absf(arr[i] + owed[i]))
+			if not _blocked_behind(b, a, most, way):
+				for i in range(span.x, span.y):
+					owed[i] += sgn * step
+				if files:
+					b.sb_owed = owed
+				else:
+					b.ss_owed = owed
+				_seam_guard(b)
 	a.cleared[b.id] = c
 
 
-## The stretch of b's front (across it, in b's own frame, from its centre) that a's block stands before, snapped
-## out to b's whole files.
-func _front_span(b, a) -> Vector2:
+## The seam's lists sized to b's grid now (files, rows), kept as they were where they still fit.
+func _seam_size(b) -> void:
+	var g := FootSplit.grid(b)
+	if b.sb.size() != g.x:
+		b.sb.resize(g.x)
+		b.sb_owed.resize(g.x)
+	if b.ss.size() != g.y:
+		b.ss.resize(g.y)
+		b.ss_owed.resize(g.y)
+
+
+## The files (files true) or rows of b's block that a's block stands before, as [first, last + 1].
+func _block_span(b, a, files: bool) -> Vector2i:
 	var rot: float = b.angle + PI / 2.0
 	var lo := INF
 	var hi := -INF
 	for c in [Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(0.5, 0.5), Vector2(-0.5, 0.5)]:
 		var p: Vector2 = a.pos + Vector2(c.x * a.w, c.y * a.d).rotated(a.angle + PI / 2.0)
-		var x: float = (p - b.pos).rotated(-rot).x
+		var l: Vector2 = (p - b.pos).rotated(-rot)
+		var x: float = l.x if files else l.y
 		lo = minf(lo, x)
 		hi = maxf(hi, x)
-	var half: float = b.w * 0.5
-	var fr := float(Rules.KINDS[b.type]["frontage"])
-	lo = clampf(lo, -half, half)
-	hi = clampf(hi, -half, half)
-	lo = -half + floorf((lo + half) / fr + 0.001) * fr
-	hi = -half + ceilf((hi + half) / fr - 0.001) * fr
-	return Vector2(lo, minf(hi, half))
+	var n: int = b.sb.size() if files else b.ss.size()
+	var sp: float = float(Rules.KINDS[b.type]["frontage"] if files else Rules.KINDS[b.type]["rank_depth"])
+	var half: float = (b.w if files else b.d) * 0.5
+	var i0: int = clampi(floori((clampf(lo, -half, half) + half) / sp + 0.001), 0, n)
+	var i1: int = clampi(ceili((clampf(hi, -half, half) + half) / sp - 0.001), 0, n)
+	return Vector2i(i0, i1)
 
 
-## Something stands close behind b (one of its own, or another enemy, or the field's edge), so that shoved back a
-## rank it would walk into it: then it isn't shoved, it is pressed (the squeeze, 3.4d). `already`: metres it (or its
-## pushed files) stand back already.
-func _blocked_behind(b, by, already: float) -> bool:
-	var back: Vector2 = -b.facing()
-	var to: Vector2 = b.pos + back * (already + rank_step(b))
-	if not field.in_bounds(to + back * b.d * 0.5):
+## Is any of u's seam still being shoved (its files or rows walking to where they are pushed)?
+func seam_moving(u) -> bool:
+	for x in u.sb_owed:
+		if x != 0.0:
+			return true
+	for x in u.ss_owed:
+		if x != 0.0:
+			return true
+	return false
+
+
+## The pushed files and rows walk on to where they are pushed, at the pace of a push: the files first, then the rows.
+func _seam_walk(u, v: float) -> void:
+	for arr in [["sb", "sb_owed"], ["ss", "ss_owed"]]:
+		var a: PackedFloat32Array = u.get(arr[0])
+		var o: PackedFloat32Array = u.get(arr[1])
+		for i in o.size():
+			if o[i] != 0.0:
+				var d: float = clampf(o[i], -v, v)
+				o[i] -= d
+				a[i] += d
+		u.set(arr[0], a)
+		u.set(arr[1], o)
+	# a man held short of his shift steps on when his cell is free again (the corner guard)
+	for key in u.seam_hold.keys():
+		var h: Vector2 = u.seam_hold[key]
+		var to: Vector2 = h.move_toward(Vector2.ZERO, v)
+		u.seam_hold[key] = to
+		if _seam_clash(u):
+			u.seam_hold[key] = h
+		elif to == Vector2.ZERO:
+			u.seam_hold.erase(key)
+
+
+## Out of the fight the pushed files and rows walk back into line (Part 3.5).
+func _seam_recover(u, v: float) -> void:
+	for arr in [["sb", "sb_owed"], ["ss", "ss_owed"]]:
+		var a: PackedFloat32Array = u.get(arr[0])
+		for i in a.size():
+			a[i] = move_toward(a[i], 0.0, v)
+		u.set(arr[0], a)
+		(u.get(arr[1]) as PackedFloat32Array).fill(0.0)
+	u.seam_hold.clear()
+	var still := false
+	for x in u.sb:
+		still = still or x != 0.0
+	for x in u.ss:
+		still = still or x != 0.0
+	if not still:
+		u.sb = PackedFloat32Array()
+		u.ss = PackedFloat32Array()
+		u.sb_owed = PackedFloat32Array()
+		u.ss_owed = PackedFloat32Array()
+
+
+## Where each man of u stands at the end of its seam's shoving, by cell: file + row * files -> [file, row] of the grid,
+## in whole files and rows, held men short.
+func _seam_cells(u) -> Dictionary:
+	var g := Vector2i(u.sb.size(), u.ss.size())
+	var fr := float(Rules.KINDS[u.type]["frontage"])
+	var rd := float(Rules.KINDS[u.type]["rank_depth"])
+	var out := {}
+	var n: int = u.count()
+	for i in n:
+		var c: int = i % maxi(g.x, 1)
+		var r: int = i / maxi(g.x, 1)
+		if c >= g.x or r >= g.y:
+			continue
+		var h: Vector2 = u.seam_hold.get(c + r * g.x, Vector2.ZERO)
+		var x: float = float(c) + (u.ss[r] + u.ss_owed[r] - h.x) / fr
+		var y: float = float(r) + (u.sb[c] + u.sb_owed[c] - h.y) / rd
+		out[c + r * g.x] = Vector2(x, y)
+	return out
+
+
+## Would two of u's men end on one spot (closer than a man's width: your words, "never let two soldiers share a cell or
+## compress below minimum body spacing")?
+func _seam_clash(u) -> bool:
+	var seen := {}
+	for p in _seam_cells(u).values():
+		var key := Vector2i(roundi(p.x * 2.0), roundi(p.y * 2.0))
+		if seen.has(key):
+			return true
+		seen[key] = true
+	return false
+
+
+## The corner guard (your words: "If the target inner cell is already occupied by a neighbor pushed along the other axis,
+## hold the incoming step for that cell until space opens rather than overlapping or jumping"): a man whose shoving would
+## take him onto a spot another man ends on is held short of it, where he stood, until it is free; and so on for any man
+## whose spot that one now keeps.
+func _seam_guard(u) -> void:
+	var fr := float(Rules.KINDS[u.type]["frontage"])
+	var rd := float(Rules.KINDS[u.type]["rank_depth"])
+	var g := Vector2i(u.sb.size(), u.ss.size())
+	for pass_no in u.count():
+		var cells: Dictionary = _seam_cells(u)
+		var at := {}
+		var held := false
+		for key in cells.keys():
+			var p: Vector2 = cells[key]
+			var spot := Vector2i(roundi(p.x * 2.0), roundi(p.y * 2.0))
+			if not at.has(spot):
+				at[spot] = key
+				continue
+			# two on one spot: the one shoved further from his own place is the one coming in; he is held where he was
+			var other: int = at[spot]
+			var mine: Vector2 = p - Vector2(key % g.x, key / g.x)
+			var theirs: Vector2 = (cells[other] as Vector2) - Vector2(other % g.x, other / g.x)
+			var who: int = key if mine.length() >= theirs.length() else other
+			var d: Vector2 = (cells[who] as Vector2) - Vector2(who % g.x, who / g.x)
+			var h: Vector2 = u.seam_hold.get(who, Vector2.ZERO)
+			u.seam_hold[who] = h + Vector2(d.x * fr, d.y * rd)
+			at[spot] = key if who == other else other
+			held = true
+		if not held:
+			return
+
+
+## Something stands close the way b would be shoved (one of its own, or another enemy, or the field's edge), so that
+## shoved a rank it would walk into it: then it isn't shoved, it is pressed (the squeeze, 3.4d). `already`: metres it (or
+## its pushed files or rows) stand off already; `way`: the way it is shoved.
+func _blocked_behind(b, by, already: float, way: Vector2) -> bool:
+	var to: Vector2 = b.pos + way * (already + rank_step(b))
+	var reach: float = absf(way.dot(b.facing())) * b.d * 0.5 + absf(way.dot(b.facing().orthogonal())) * b.w * 0.5
+	if not field.in_bounds(to + way * reach):
 		return true
 	var was: Vector2 = b.pos
 	for o in units:
@@ -2311,41 +2558,57 @@ func _blocked_behind(b, by, already: float) -> bool:
 	return false
 
 
-## Pushed past its last row (Part 3.4): the files pushed back have no row of the rest left to hold on to; the ties
-## snap and the group breaks in two (three, if the push went into its middle), each its own group with its own grid,
-## banner, colour, name, general and danger bar. Each part keeps its share of the men it had when the fight began
-## and of those lost since, so no part's danger bar starts afresh. They can join again (6.6c).
-func _seam_break(u) -> void:
+## Pushed through (Part 3.4, both ways, 16 Dec 2026): files pushed back past its last row, or rows pushed aside past its
+## outer file, have nothing of the rest left to hold on to; the ties snap and the group breaks apart, each part its own
+## group with its own grid, banner, colour, name, general and danger bar. Each part keeps its share of the men it had when
+## the fight began and of those lost since, so no part's danger bar starts afresh. They can join again (6.6c). Both at once:
+## the corner pocket cut off both ways breaks off too, unless it has fewer than SEAM_MIN men (then it stays on its files'
+## part, tied on). Returns whether it broke.
+func _seam_through(u) -> bool:
 	var g := FootSplit.grid(u)
-	var fr := float(Rules.KINDS[u.type]["frontage"])
-	var half: float = u.w * 0.5
-	var f0: int = clampi(roundi((u.dent_x0 + half) / fr), 0, g.x)
-	var f1: int = clampi(roundi((u.dent_x1 + half) / fr), 0, g.x)
-	u.dent_owed = 0.0
-	if f1 <= f0 or (f0 == 0 and f1 == g.x):
-		u.dent = 0.0
-		return
-	var dent: float = u.dent
+	if u.sb.size() != g.x or u.ss.size() != g.y:
+		return false
+	var cut_f: Array = []
+	var cut_r: Array = []
+	for c in g.x:
+		cut_f.append(absf(u.sb[c]) >= u.depth() - 0.01)
+	for r in g.y:
+		cut_r.append(absf(u.ss[r]) >= u.width() - 0.01)
+	var fs: Array = _runs(cut_f)
+	var rs: Array = _runs(cut_r)
+	if fs.size() < 2 and rs.size() < 2:
+		return false
+	if fs.size() >= 2 and rs.size() >= 2:
+		# both ways at once: a corner pocket (files cut and rows cut) breaks off only with SEAM_MIN men or more
+		for f in fs:
+			for r in rs:
+				if f[2] and r[2] and (f[1] - f[0]) * (r[1] - r[0]) < SEAM_MIN:
+					rs = [[0, g.y, false]]
 	var parts: Array = []
-	for r in [[0, f0], [f0, f1], [f1, g.x]]:
-		if r[1] > r[0]:
-			parts.append([r[0], r[1], 0, g.y])
+	for f in fs:
+		for r in rs:
+			parts.append([f[0], f[1], r[0], r[1]])
+	if parts.size() < 2:
+		return false
 	var n0: float = u.fight_n0
 	var men0: float = u.men
 	var bar0: float = u.bar
 	var at0: Vector2 = u.pos
 	var rot0: float = u.angle + PI / 2.0
-	var back: Vector2 = -u.facing()
+	var fr := float(Rules.KINDS[u.type]["frontage"])
+	var rd := float(Rules.KINDS[u.type]["rank_depth"])
+	var sb0: PackedFloat32Array = u.sb.duplicate()
+	var ss0: PackedFloat32Array = u.ss.duplicate()
 	var before: Array = units.duplicate()
-	u.dent = 0.0
+	var q0: int = u.face_q
+	_seam_clear(u)
 	_split_foot(u, {"grid": [g.x, g.y], "parts": parts, "forced": true})
 	var made: Array = [u]
 	for x in units:
 		if not (x in before):
 			made.append(x)
 	if made.size() < 2:
-		u.dent = dent
-		return
+		return false
 	for x in made:
 		var share: float = x.men / maxf(men0, 1.0)
 		x.fight_n0 = n0 * share
@@ -2355,15 +2618,49 @@ func _seam_break(u) -> void:
 		x.cleared.clear()
 		x.push_owed = 0.0
 		x.pushed_owed = 0.0
-		x.dent = 0.0
-		x.dent_x0 = 0.0
-		x.dent_x1 = 0.0
-		# (the part pushed back stands where its files were pushed to)
-		var c: float = (x.pos - at0).rotated(-rot0).x
-		if c > -half + f0 * fr + 0.01 and c < -half + f1 * fr - 0.01:
-			x.pos += back * dent
-			x.move_target = x.pos
-	_add_event_for(u.side, "%s are pushed through: the files pushed back are cut off from the rest, and the group breaks apart into %s." % [made[0].name, ", ".join(made.map(func(x): return x.name))])
+		x.face_q = q0   # (its men still face the way they faced)
+		_seam_clear(x)
+		# (each part stands where its files and rows were pushed to)
+		var l: Vector2 = (x.pos - at0).rotated(-rot0)
+		var c: int = clampi(floori((l.x + g.x * fr * 0.5) / fr), 0, g.x - 1)
+		var r: int = clampi(floori((l.y + g.y * rd * 0.5) / rd), 0, g.y - 1)
+		var off := Vector2(ss0[r] if r < ss0.size() else 0.0, sb0[c] if c < sb0.size() else 0.0)
+		x.pos += off.rotated(rot0)
+		x.move_target = x.pos
+	_add_event_for(u.side, "%s are pushed through: the files or rows pushed away are cut off from the rest, and the group breaks apart into %s." % [made[0].name, ", ".join(made.map(func(x): return x.name))])
+	return true
+
+
+## Runs of the same in a list of true/false: [first, last + 1, value] each.
+func _runs(cut: Array) -> Array:
+	var out: Array = []
+	var i := 0
+	while i < cut.size():
+		var j := i
+		while j < cut.size() and cut[j] == cut[i]:
+			j += 1
+		out.append([i, j, cut[i]])
+		i = j
+	return out
+
+
+## No seam: every file and row in line.
+func _seam_clear(u) -> void:
+	u.sb = PackedFloat32Array()
+	u.ss = PackedFloat32Array()
+	u.sb_owed = PackedFloat32Array()
+	u.ss_owed = PackedFloat32Array()
+	u.seam_hold = {}
+
+
+## The most any of u's files or rows stand off their places (m).
+func seam_most(u) -> float:
+	var m := 0.0
+	for x in u.sb:
+		m = maxf(m, absf(x))
+	for x in u.ss:
+		m = maxf(m, absf(x))
+	return m
 
 
 ## Men put out of the fight (8.2, 8.3). Each enemy man in contact puts out k of ours a minute,
@@ -2392,8 +2689,8 @@ func _resolve_combat(dt: float) -> void:
 				dead = Rules.DEAD_FRONT if edge == "front" else Rules.DEAD_OTHER
 			var out: float = float(t["foe_men"]) * k * dt / 60.0
 			_lose(u, out, dead)
-			if u.state != "routing" and t["edge"] == "front" and t["foe_edge"] == "front":
-				_clearing(u, foe, out)   # (PUSH: a rank cleared, they step in, 7.3)
+			if u.state != "routing" and t["edge"] in ["front", "side"] and t["foe_edge"] == "front":
+				_clearing(u, foe, out)   # (PUSH: a rank cleared, they step in, 7.3; at its front or a side, 16 Dec 2026)
 
 
 ## Arrows (Game Design 9, 9.1, 9.2). Archers shoot only where they were ordered: at one group, or
@@ -2663,8 +2960,8 @@ func _shields_against(t, p: Vector2) -> bool:
 	if t.type == "archers" or t.fleeing or not t.touches.is_empty():
 		return false
 	var v: Vector2 = p - t.pos
-	var fwd: float = v.dot(t.facing())
-	var rt: float = v.dot(Vector2.from_angle(t.angle + PI / 2.0))
+	var fwd: float = v.dot(fight_facing(t))   # (the way its men face, 16 Dec 2026)
+	var rt: float = v.dot(Vector2.from_angle(fight_angle(t) + PI / 2.0))
 	if t.turn > 0.5:   # (turned about: their front is the other way)
 		fwd = -fwd
 		rt = -rt
@@ -3907,6 +4204,7 @@ func _start_rout(u, why: String) -> void:
 		u.pos -= u.facing() * u.depth() * 0.5
 	u.join_with = null
 	u.state = "routing"
+	u.face_q = 0   # (out of its ranks: when it forms again its men face its front)
 	u.has_move = false
 	u.attack_target = null
 	u.withdrawing = false
@@ -6362,7 +6660,7 @@ func sel_order_on_way(u, id: int) -> bool:
 	for p in u.pending:
 		all.append(p[1])
 	for o in all:
-		if o["kind"] == "shell_all" or (o["kind"] in ["shell_on", "shell_del"] and int(o.get("sel", -1)) == id):
+		if o["kind"] == "shell_all" or (o["kind"] in ["shell_on", "shell_del", "shell_mode"] and int(o.get("sel", -1)) == id):
 			return true
 	return false
 
@@ -6702,7 +7000,9 @@ func _split_foot(u, o: Dictionary) -> void:
 	if total != g.z or blocks.size() < 2 or at.size() != g.z * 3:
 		_add_event_for(u.side, "%s have lost too many men since the order: the parts can't be made as chosen." % u.name)
 		return
-	sels_clear(u)   # (split, or broken apart: each part its own grid, none kept)
+	_grid_new(u)   # (split, or broken apart: each part its own grid, none kept)
+	u.face_lock = -1
+	u.lock_fresh = true   # (your words: "each resulting group evaluates its own touching attackers independently")
 	var keep := 0
 	for i in blocks.size():
 		if FootSplit.men_in(blocks[i], g.x, g.z) > FootSplit.men_in(blocks[keep], g.x, g.z):
@@ -6813,6 +7113,141 @@ func _split_foot(u, o: Dictionary) -> void:
 		_add_event_for(u.side, "%s split into %d groups where they stand: %s." % [u.name, made.size() + 1, ", ".join(names)])
 
 
+# ---------------------------------------------------------------- the first attacker's facing lock (16 Dec 2026)
+# Your words: "When an unengaged normal group is attacked by `Attacker A`, lock onto `Attacker A` and turn in place to
+# face `Attacker A` immediately—keeping the group's exact existing shape, width, and depth"; "If `Attacker B` arrives
+# from another direction, do not turn toward `Attacker B`"; "Applies to infantry, archers and cavalry only when they're
+# in formation." The turn is the walk every change of facing is (_face_target): each man to his place, none crossing.
+
+const LOCK_GRACE := 3.0   # seconds the locked enemy may have no man touching before the lock lets go (your "short grace buffer")
+
+
+## In formation (your words: "Infantry, and archers are usually in formation except when fall back or fleeing. Cavalry
+## start with being in formation, then run like a column"): not in a column, running, re-forming or in a manoeuvre.
+func in_formation(u) -> bool:
+	return u.is_active() and u.state != "routing" and not u.fleeing and not u.col and not u.trail_ride and u.reform_t >= 1.0 and not u.feign and not u.withdrawing and u.bend <= 0.0 and u.turn <= 0.0
+
+
+## How many of foe's men touch u.
+func _men_touching(u, foe) -> float:
+	var n := 0.0
+	for t in u.touches:
+		if t["foe"] == foe:
+			n += float(t["foe_men"])
+	return n
+
+
+## Of the enemies fighting u, the one to lock on (your words: "by most live men touching the group, then shortest
+## center-to-center distance, then lowest group ID"), or null. `but`: one not to take.
+func _first_attacker(u, but = null):
+	var best = null
+	var bm := -1.0
+	var bd := INF
+	for e in u.engaged:
+		if e == but or not e.is_active() or e.state == "routing":
+			continue
+		var m := _men_touching(u, e)
+		var d: float = u.pos.distance_to(e.pos)
+		if best == null or m > bm or (m == bm and d < bd) or (m == bm and d == bd and e.id < best.id):
+			best = e
+			bm = m
+			bd = d
+	return best
+
+
+## Each step, after the fights are found: a group in formation out of every fight locks on the first enemy to attack it
+## and turns to face him; it keeps facing him while it fights him, whoever else comes; he gone, running, or touching it
+## no more for LOCK_GRACE, the lock goes to another still at it (turning to him), or none (holding its facing).
+func _update_locks() -> void:
+	for u in units:
+		if not in_formation(u) or u.engaged.is_empty():
+			u.face_lock = -1
+			u.lock_quiet = 0.0
+			if u.engaged.is_empty() and u.is_active():
+				u.lock_fresh = true   # (out of every fight: the next to attack it is the first)
+			continue
+		if u.face_lock >= 0:
+			var a = unit_by_id(u.face_lock)
+			var gone: bool = a == null or not a.is_active() or a.state == "routing" or not (a in u.engaged)
+			if not gone and _men_touching(u, a) <= 0.0:
+				u.lock_quiet += Rules.STEP
+				gone = u.lock_quiet > LOCK_GRACE
+			else:
+				u.lock_quiet = 0.0
+			if gone:
+				# (your words: "If `Attacker B` is still touching when the lock releases, immediately lock onto
+				# `Attacker B`; otherwise hold the current heading")
+				u.face_lock = -1
+				var b = _first_attacker(u, a)
+				if b != null and _men_touching(u, b) > 0.0:
+					_lock_on(u, b)
+			continue
+		if u.lock_fresh:
+			# (attacked: his men touch it; one still riding in, none touching yet, is not the first)
+			var a = _first_attacker(u)
+			if a != null and _men_touching(u, a) > 0.0:
+				u.lock_fresh = false
+				_lock_on(u, a)
+
+
+func _lock_on(u, a) -> void:
+	u.face_lock = a.id
+	u.lock_quiet = 0.0
+	# not in shield wall (your words: "Never auto-turns on attack"), nor while an order of yours takes it elsewhere
+	if u.shield or u.has_move or u.both or (u.attack_target != null and u.attack_target != a and u.attack_target.is_active()):
+		return
+	_turn_to_face(u, a)
+
+
+## Turn u's men where they stand to face a (your words: "every man turns left on his existing `place[i]` coordinate
+## without reshaping"; "a true turn in place where nobody moves (`0 m` walked)"): face_q, a quarter turn either way or
+## about, toward the edge of the block a strikes. The block, its grid and every man's place stay as they were; a line
+## of 40 by 10 struck on its left end fights with that end for its front, 10 men across, its 40 ranks running back
+## from it. Its ties go with the men's facing (the crowd ties each man to the nearest on his right and behind him).
+func _turn_to_face(u, a) -> void:
+	var k: int = _quarter_toward(u, a)
+	if k == u.face_q:
+		return   # (he strikes the edge its men face already)
+	u.face_q = k
+	_add_event_for(u.side, "%s turn to face %s." % [u.name, _who(a, u.side)])
+
+
+## The quarter turns (against the group's own front: 0, 1 to its right, -1 to its left, 2 about) to the edge of u's block
+## that a's block stands at.
+func _quarter_toward(u, a) -> int:
+	var lo: Vector2 = (u.pos - a.pos).rotated(-a.angle)
+	lo.x = clampf(lo.x, -a.d * 0.5, a.d * 0.5)
+	lo.y = clampf(lo.y, -a.w * 0.5, a.w * 0.5)
+	var p: Vector2 = a.pos + lo.rotated(a.angle)
+	var l: Vector2 = (p - u.pos).rotated(-u.angle)
+	if l.length() < 0.01:
+		l = (a.pos - u.pos).rotated(-u.angle)
+	var fx: float = l.x / maxf(u.d * 0.5, 0.1)
+	var fy: float = l.y / maxf(u.w * 0.5, 0.1)
+	if absf(fx) >= absf(fy):
+		return 0 if fx > 0.0 else 2
+	return 1 if fy > 0.0 else -1
+
+
+## The way u's men face in a fight: the group's own facing, turned by its men's quarter turns (face_q, the first-attacker
+## lock). What counts as its front, sides and rear in a fight, its files and its rows, go by this.
+func fight_angle(u) -> float:
+	return u.angle + u.face_q * PI * 0.5
+
+
+func fight_facing(u) -> Vector2:
+	return Vector2.from_angle(fight_angle(u))
+
+
+## Its width across the front its men face, and its depth back from it.
+func fight_w(u) -> float:
+	return u.d if absi(u.face_q) == 1 else u.w
+
+
+func fight_d(u) -> float:
+	return u.w if absi(u.face_q) == 1 else u.d
+
+
 # ---------------------------------------------------------------- shield selections, drawn by hand (7.4, Part 4; so named 16 Dec 2026)
 # Your words (13 Dec 2026): "Using the same frozen visual snapshot and 3D grid snapping as Split, drag along any outer
 # edge"; widened 15 Dec 2026: "you can select any soldier in the group, even the ones in the middle"; "you can turn
@@ -6830,7 +7265,7 @@ func begin_shell(u) -> void:
 	# its colour, the lowest free, fixed as the drag starts (your words: "Lock in the slice's color the moment the player
 	# starts dragging")
 	order_mode = {"kind": "shell_pick", "unit": u, "snap": FootSplit.snap(u), "legs": [], "cur": {}, "drag": false,
-		"phase": "draw", "target": -1, "why": "", "at": Vector2.ZERO, "from": Vector2i.ZERO, "colour": Shell.free_colour(u)}
+		"phase": "draw", "target": -1, "mode": "out", "why": "", "at": Vector2.ZERO, "from": Vector2i.ZERO, "colour": Shell.free_colour(u)}
 	if _shell_view == null:
 		_shell_view = Node2D.new()
 		_shell_view.name = "ShellBoxes"
@@ -6892,14 +7327,16 @@ func _shell_input(event: InputEvent) -> bool:
 					# his file, is the way the cursor first goes
 					m["legs"] = []
 					m["target"] = -1
+					m["mode"] = "out"
 					m["phase"] = "draw"
 					m["drag"] = true
 					m["from"] = c
 					m["cur"] = {}
 				elif m["phase"] == "face":
 					var e = _unit_at(_order_mouse(), 1 - u.side)
-					if e != null and e.is_active() and e.state != "routing":
-						m["target"] = e.id   # (the shell will face this group)
+					if e != null and e.state != "gone" and not e.fleeing:
+						m["target"] = e.id   # (Focus Selected Enemy: the selection will face this group, falling back or not)
+						m["mode"] = "focus"
 				m["why"] = ""
 			elif m["drag"]:
 				_shell_drag()
@@ -6967,6 +7404,7 @@ func _shell_drag() -> void:
 func shell_outward() -> void:
 	if shelling():
 		order_mode["target"] = -1
+		order_mode["mode"] = "out"
 		_shell_changed()
 
 
@@ -6976,8 +7414,52 @@ func redraw_shell() -> void:
 		order_mode["cur"] = {}
 		order_mode["phase"] = "draw"
 		order_mode["target"] = -1
+		order_mode["mode"] = "out"
 		order_mode["why"] = ""
 		_shell_changed()
+
+
+## Lock to Closest Enemy (your words, 16 Dec 2026): the selection will turn to whichever enemy is nearest it, as that changes.
+func shell_closest() -> void:
+	if shelling():
+		order_mode["target"] = -1
+		order_mode["mode"] = "closest"
+		_shell_changed()
+
+
+## Focus Selected Enemy on a kept selection: the next enemy group you click is the one it faces (by messenger, as every
+## order: your words, "Switching between `Focus Selected Enemy` and `Lock to Closest Enemy` works directly on an existing
+## horizontal bar via general/messenger delivery without deleting (`×`) or re-dragging the slice").
+func begin_sel_focus(u, sel: int) -> void:
+	if u == null or not u.is_active() or not mine(u):
+		return
+	order_mode = {"kind": "sel_focus", "unit": u, "sel": sel}
+
+
+func sel_focusing(u, sel: int) -> bool:
+	return not order_mode.is_empty() and order_mode["kind"] == "sel_focus" and order_mode["unit"] == u and int(order_mode["sel"]) == sel
+
+
+func _sel_focus_input(event: InputEvent) -> bool:
+	var u = order_mode["unit"]
+	if not u.is_active() or Shell.sel_of(u, int(order_mode["sel"])).is_empty():
+		order_mode = {}
+		return false
+	if event is InputEventMouseButton and event.pressed:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			order_mode = {}
+			return true
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			var e = _unit_at(_order_mouse(), 1 - u.side)
+			if e != null and e.state != "gone" and not e.fleeing:
+				command({"kind": "shell_mode", "unit": u.id, "sel": int(order_mode["sel"]), "mode": "focus", "target": e.id})
+				order_mode = {}
+			return true
+	if event is InputEventKey and event.pressed and (event as InputEventKey).keycode == KEY_ESCAPE:
+		order_mode = {}
+		return true
+	return false
 
 
 ## Confirm: the order goes by the general and his messengers, as every order.
@@ -6991,8 +7473,9 @@ func confirm_shell() -> void:
 	var legs: Array = Shell.to_edges(m["legs"], m["snap"]["g"])
 	var tg: int = m["target"]
 	var c: int = m["colour"]
+	var mode: String = m["mode"]
 	cancel_shell()
-	command({"kind": "shell", "unit": u.id, "legs": legs, "target": tg, "colour": c})
+	command({"kind": "shell", "unit": u.id, "legs": legs, "target": tg, "colour": c, "mode": mode})
 
 
 func _shell_frame(_delta: float) -> void:
@@ -7290,7 +7773,7 @@ func _join_foot(u, o: Dictionary) -> void:
 		others.append(unit_by_id(int(id)))
 	var all: Array = [u] + others
 	for x in all:
-		sels_clear(x)   # (one new grid)
+		_grid_new(x)   # (one new grid)
 	if bodies == null:
 		bodies = Bodies.new(self)
 	var f: Vector2 = u.facing()
@@ -7457,6 +7940,8 @@ func _order_mode_input(event: InputEvent) -> bool:
 		return _join_input(event)
 	if order_mode["kind"] == "shell_pick":
 		return _shell_input(event)
+	if order_mode["kind"] == "sel_focus":
+		return _sel_focus_input(event)
 	if not u.is_active():
 		order_mode = {}
 		return false
@@ -7609,8 +8094,8 @@ func _move_ghost(u) -> Dictionary:
 ## with how far it is and about how long it will take.
 func _draw_order_mode(z: float) -> void:
 	var u = order_mode["unit"]
-	if order_mode["kind"] in ["split_pick", "join_pick", "shell_pick"]:
-		return   # (drawn over the men: _draw_split, _draw_join, _draw_shell)
+	if order_mode["kind"] in ["split_pick", "join_pick", "shell_pick", "sel_focus"]:
+		return   # (drawn over the men: _draw_split, _draw_join, _draw_shell; picking an enemy to face: nothing to draw)
 	if not u.is_active():
 		return
 	if order_mode["kind"] == "route":

@@ -156,6 +156,25 @@ func _run() -> void:
 	u = s[2]
 	e = s[3]
 	await _order(b, u, U_LEGS)
+	# (already fighting one at its front, so it faces him: your words, "If `Attacker B` arrives from another direction, do not
+	# turn toward `Attacker B`")
+	var ef = null
+	for x in b.units:
+		if x.side == 1 and x != e and x.type == "infantry" and ef == null:
+			ef = x
+	ef.state = "idle"
+	ef.men = 300.0
+	ef.wide = 30
+	ef.ranks = 10
+	ef.w = ef.width()
+	ef.d = ef.depth()
+	ef.angle = u.angle + PI
+	ef.pos = u.pos + u.facing() * (u.d * 0.5 + ef.d * 0.5 + 0.3)
+	b.bodies.place_all()
+	b.begin_fight(u, ef)
+	t0 = b.time
+	while b.time - t0 < 20.0 and u.face_lock != ef.id:
+		b.advance(0.1)
 	e.state = "idle"
 	e.men = 300.0
 	e.wide = 30
@@ -206,10 +225,11 @@ func _run() -> void:
 	e.pos += u.facing() * 120.0
 	b.advance(0.5)
 	_check(absf(_face(b, u, i_r) - f0) > 0.3, "he moves: they turn after him (%.2f to %.2f)" % [f0, _face(b, u, i_r)])
+	var f1: float = _face(b, u, i_r)
 	e.state = "routing"
 	e.fleeing = true
 	b.advance(0.3)
-	_check(u.sels.size() == 1 and not u.sels[0]["on"] and absf(_face(b, u, i_r)) < 0.01, "he runs: that selection goes OFF, kept, and they face the front again")
+	_check(u.sels.size() == 1 and u.sels[0]["on"] and absf(_face(b, u, i_r) - f1) < 0.01, "he runs from the field: they hold their last facing (your words, 16 Dec 2026: \"hold last facing until the player picks a new target\")")
 	_free(s)
 
 	# 6. on the march; falling back; Split
