@@ -161,8 +161,9 @@ func _run() -> void:
 			b.advance(Rules.STEP)
 			for t in foe.touches:
 				if t["foe"] == foot and t["foe_edge"] == "front":
-					# (the rate by who strikes and which side, your table of 13 Dec 2026)
-					want += float(t["foe_men"]) * b._kill(foe, b._edge_for(foe, t["edge"]), false, foot) * Rules.STEP / 60.0
+					# (the rate by who strikes and which side, your table of 13 Dec 2026; with the pressure on his men, 3.4d, as
+					# the combat checks count it: 16 Dec 2026, our front no longer gapped, his men are pressed now and then)
+					want += float(t["foe_men"]) * b._kill(foe, b._edge_for(foe, t["edge"]), true, foot) * Rules.STEP / 60.0
 			for t in foot.touches:
 				if t["edge"] == "rear":
 					on_back += float(t["foe_men"]) * Rules.STEP / 60.0

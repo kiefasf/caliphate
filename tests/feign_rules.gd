@@ -430,6 +430,8 @@ func _run_c() -> void:
 	a = s[2]
 	e = s[3]
 	rk0 = a.ranks   # (the depth it was made with)
+	b.running_rules = false   # (the U's shape, not his running: 16 Dec 2026, our front no longer left holes while a man
+	                          # walked up from the far end of the back rank, so he falls back before the U is read)
 	_meet(b, a, e)
 	b.advance(2.0)
 	b.command({"kind": "backstep", "unit": a.id, "pos": a.pos - a.facing() * 20.0, "speed": 0.96})

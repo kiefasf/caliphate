@@ -2730,12 +2730,20 @@ static void m_kill(Crowd *c, Args *a, void *r) {
 		int p = pos[v];
 		if (files > 0) {
 			int h = p;
-			while (h + files < m) { order[h] = order[h + files]; pos[order[h]] = h; h += files; }
 			int last0 = ((m - 1) / files) * files;   /* the back rank begins here */
+			for (;;) {
+				while (h + files < m) { order[h] = order[h + files]; pos[order[h]] = h; h += files; }
+				if (h >= last0 || h == m - 1 || h % files == 0) break;
+				/* no man behind him in his file: the man beside him steps across (your words: "The closest man basically
+				 * replaces them, in any situation"), and so the row closes along to the next file with a man behind; found
+				 * 16 Dec 2026: the last of the back rank came up instead, from as far as the other end of the line, and
+				 * while he walked the enemy at that end stepped into the empty places */
+				order[h] = order[h - 1]; pos[order[h]] = h; h--;
+			}
 			if (h >= last0) {
 				for (int j = h; j < m - 1; j++) { order[j] = order[j + 1]; pos[order[j]] = j; }   /* the back rank closes along */
 			} else if (h != m - 1) {
-				order[h] = order[m - 1]; pos[order[h]] = h;   /* (no man behind him: the last of the back rank comes up) */
+				order[h] = order[m - 1]; pos[order[h]] = h;   /* (none beside him either: the last of the back rank comes up) */
 			}
 		} else {
 			for (int j = p; j < m - 1; j++) { order[j] = order[j + 1]; pos[order[j]] = j; }
