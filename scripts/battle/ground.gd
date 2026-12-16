@@ -871,6 +871,26 @@ func _build_visible(budget: float) -> void:
 			break
 
 
+## How many squares in view are not made yet (the loading bar waits for none: loading.gd).
+func left_in_view() -> int:
+	if field == null or not is_inside_tree() or _woods == null:
+		return 0
+	var inv := get_viewport().get_canvas_transform().affine_inverse()
+	var vp := get_viewport().get_visible_rect().size
+	var view := Rect2(inv * Vector2.ZERO, Vector2.ZERO).expand(inv * vp).grow(field.CHUNK * 0.5)
+	view = view.intersection(field.world_rect())
+	if view.size == Vector2.ZERO:
+		return 0
+	var lo: Vector2i = field.chunk_of(view.position)
+	var hi: Vector2i = field.chunk_of(view.end)
+	var n := 0
+	for y in range(lo.y, hi.y + 1):
+		for x in range(lo.x, hi.x + 1):
+			if not _done.has(Vector2i(x, y)):
+				n += 1
+	return n
+
+
 ## How many squares are made so far (for tests).
 func built() -> int:
 	return _done.size()

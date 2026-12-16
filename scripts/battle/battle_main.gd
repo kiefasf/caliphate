@@ -146,3 +146,12 @@ func _ready() -> void:
 	join_bar.battle = battle
 	hud.add_child(join_bar)
 	battle.join_bar = join_bar
+
+	# the loading bar (17 Dec 2026): the battle drawn once everywhere you will first look before you see it
+	if get_tree().get_script() == null or Engine.has_meta("loading_test"):   # (not under the test scripts, unless one asks)
+		var loading := preload("res://scripts/battle/loading.gd").new()
+		loading.battle = battle
+		loading.cam = cam
+		loading.ground = field._ground
+		loading.men = men
+		add_child(loading)
