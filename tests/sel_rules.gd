@@ -3,7 +3,7 @@ extends SceneTree
 ## straight away on our infantry, 400 men, 40 files x 10:
 ## 1. Colours: each new one the lowest free; × frees its colour; the order carries the colour fixed at the drag.
 ## 2. OFF keeps it (the men face the front); ON turns them again; × deletes it.
-## 3. Activate All / Deactivate All with some ON and some OFF; two groups, one order to each.
+## 3. Activate All / Deactivate All with some ON and some OFF; a card's Shield tab and its two buttons for its own group only.
 ## 4. Where two ON selections hold a man, the newer turns him.
 ## 5. Kept from the nearer edges: the back rank stays the back rank as the group thins.
 ## 6. Too few men: the newest goes OFF, its ON greyed "too few men remaining"; under 100, all OFF.
@@ -138,7 +138,8 @@ func _run() -> void:
 	_check(u.sels.is_empty() and absf(_face(b, u, i_l)) < 0.01, "×: gone from the list, the men face the front")
 	_free(s)
 
-	# 3. Activate All / Deactivate All, mixed; two groups, one order each
+	# 3. Activate All / Deactivate All, mixed; only the card's own group (your words, 16 Dec 2026: "Keep Activate All /
+	#    Deactivate All scoped to that card's group only"), its Shield tab showing only its own bars though both are selected
 	s = await _make()
 	b = s[1]
 	u = s[2]
@@ -149,18 +150,41 @@ func _run() -> void:
 	_add(b, u2, BACK)
 	_turn(b, u, 1, false)
 	_check(_ons(u) == [true, false, true], "some ON, some OFF: %s" % str(_ons(u)))
-	b.command({"kind": "shell_all", "unit": u.id, "on": false})
-	b.command({"kind": "shell_all", "unit": u2.id, "on": false})
+	u.selected = true
+	u2.selected = true
+	var layer := CanvasLayer.new()
+	root.add_child(layer)
+	var pop = preload("res://scripts/battle/order_popup.gd").new()
+	pop.battle = b
+	layer.add_child(pop)
+	b.popup = pop
+	pop.open(u, Vector2(400, 300), Rect2(380, 280, 40, 40))
+	pop._tab = 6
+	pop._fill()
+	var bars := 0
+	var other_named := false
+	var off_all = null
+	for n in _all_nodes(b.popup):
+		if n is Button and n.text == "Lock to closest enemy":
+			bars += 1
+		if n is Label and String(n.text).contains(u2.name):
+			other_named = true
+		if n is Button and n.text == "Deactivate All":
+			off_all = n
+	_check(bars == 3 and not other_named, "%s's Shield tab, %s selected too: its own %d bars only, no %s" % [u.name, u2.name, bars, u2.name])
+	off_all.pressed.emit()
 	b.advance(0.2)
-	_check(b.order_on_way(u, "shell_all") != null and b.order_on_way(u2, "shell_all") != null, "Deactivate All for two groups: an order on its way to each")
+	_check(b.order_on_way(u, "shell_all") != null and b.order_on_way(u2, "shell_all") == null, "Deactivate All on its card: an order to %s alone" % u.name)
+	pop.close()
+	b.popup = null
+	layer.free()
 	_wait(b)
 	b.advance(5.0)
-	_check(_ons(u) == [false, false, false] and _ons(u2) == [false], "every one OFF in both, still kept (%s, %s)" % [str(_ons(u)), str(_ons(u2))])
+	_check(_ons(u) == [false, false, false] and _ons(u2) == [true], "every one of its own OFF, still kept; %s's still ON (%s, %s)" % [u2.name, str(_ons(u)), str(_ons(u2))])
 	b.command({"kind": "shell_all", "unit": u.id, "on": true})
-	b.command({"kind": "shell_all", "unit": u2.id, "on": true})
 	_wait(b)
 	b.advance(5.0)
-	_check(_ons(u) == [true, true, true] and _ons(u2) == [true], "Activate All: every one ON in both")
+	_check(_ons(u) == [true, true, true] and _ons(u2) == [true], "Activate All: every one of its own ON")
 	_free(s)
 
 	# 4. the newer turns a man two hold
@@ -376,6 +400,13 @@ func _run() -> void:
 	_free(s)
 	quit()
 
+
+
+static func _all_nodes(n: Node) -> Array:
+	var out: Array = [n]
+	for c in n.get_children():
+		out.append_array(_all_nodes(c))
+	return out
 
 static func _said(b) -> float:
 	return b.speak_secs(b.speech.back()["text"]) if not b.speech.is_empty() else 0.0

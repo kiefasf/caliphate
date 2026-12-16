@@ -1,6 +1,6 @@
 extends SceneTree
-## The list of shield selections in pictures (7.4, 16 Dec 2026): two of our groups selected, the Shield tab with each
-## one's bars under its name, two bars lit (one OFF, fainter) and their men ringed on the field; then a new one drawn
+## The list of shield selections in pictures (7.4, 16 Dec 2026): two of our groups selected, the one card's Shield tab with
+## only its own group's bars, two bars lit (one OFF, fainter) and their men ringed on the field; then a new one drawn
 ## in the next free colour.
 ## Run: --resolution 1600x900 --path . --script res://tests/sel_shots.gd -- <folder>
 
@@ -112,7 +112,7 @@ func _run() -> void:
 	for i in 4:
 		await process_frame
 	b.popup._scroll.scroll_vertical = 10000   # (down to the list)
-	await _shot(out, "s1_tab_two_groups")
+	await _shot(out, "s1_tab_own_group")
 	b.popup.close()
 	u2.selected = false
 	cam.position = u.pos

@@ -834,53 +834,37 @@ func _foot_split_box() -> Control:
 ## Shield selections (7.4; so named 16 Dec 2026): drawn on the group itself along any of its rows and files
 ## (battle.begin_shell), and kept below as bars (your words: "displayed as stacked horizontal pill bars inside that specific
 ## group's `Shield` tab"), each ON or OFF and × to delete; a click on a bar lights its men on the field, a second puts the
-## light out. Several groups selected: each one's under its name, Activate All and Deactivate All for all of them.
+## light out. Only this card's own group (your words, 16 Dec 2026: "Infantry 3's Shield tab must show only Infantry 3's own
+## shield bars"); Activate All and Deactivate All for it alone.
 func _shell_box() -> Control:
 	_sel_sig = _shield_sig()
 	var box := _head("Shield selections", "Turn chosen men to face out, shields up, while the rest stand as they are. Drag along any row or file; right-click while dragging to turn there, at any man. Then click an enemy group to face, or Outward. Click a kept one to light its men on the field.")
-	var groups: Array = [unit]
-	for g in battle.selected_units():
-		if g != unit and battle.mine(g) and g.takes_orders() and (g.type == "infantry" or g.type == "spearmen"):
-			groups.append(g)
-	var multi := groups.size() > 1
 	var any_on := false
 	var any_off := false
-	for g in groups:
-		for s in g.sels:
-			if s["on"]:
-				any_on = true
-			else:
-				any_off = true
+	for s in unit.sels:
+		if s["on"]:
+			any_on = true
+		else:
+			any_off = true
 	if any_on or any_off:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 6)
 		for want in [true, false]:
 			var b := Button.new()
-			b.text = ("Activate All" if want else "Deactivate All") + ((" (%d groups)" % groups.size()) if multi else "")
+			b.text = "Activate All" if want else "Deactivate All"
 			b.custom_minimum_size = Vector2(0, 34)
 			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			b.focus_mode = Control.FOCUS_NONE
 			b.disabled = not (any_off if want else any_on)
 			b.pressed.connect(func() -> void:
-				for g in groups:   # (one order to each group, each by its own messenger)
-					for s in g.sels:
-						if bool(s["on"]) != want:
-							battle.command({"kind": "shell_all", "unit": g.id, "on": want})
-							break
+				battle.command({"kind": "shell_all", "unit": unit.id, "on": want})   # (one order, to this group alone)
 				_fill())
 			row.add_child(b)
 		box.add_child(row)
-	for g in groups:
-		if multi:
-			var h := _label(g.name, true)
-			h.add_theme_font_size_override("font_size", 15)
-			box.add_child(h)
-		if g.shield and not g.sels.is_empty():
-			box.add_child(_note("Held by the shield wall: they stand as the wall does until it is lowered."))
-		for s in g.sels:
-			box.add_child(_sel_bar(g, s))
-		if multi and g.sels.is_empty():
-			box.add_child(_note("None kept."))
+	if unit.shield and not unit.sels.is_empty():
+		box.add_child(_note("Held by the shield wall: they stand as the wall does until it is lowered."))
+	for s in unit.sels:
+		box.add_child(_sel_bar(unit, s))
 	if not battle.mine(unit):
 		return box
 	var why: String = Shell.why_not(unit)
@@ -894,7 +878,7 @@ func _shell_box() -> Control:
 		box.add_child(l)
 		return box
 	var go := Button.new()
-	go.text = ("Select more men of %s" % unit.name) if multi else ("Select more men" if not unit.sels.is_empty() else "Select men")
+	go.text = "Select more men" if not unit.sels.is_empty() else "Select men"
 	go.custom_minimum_size = Vector2(0, 38)
 	go.focus_mode = Control.FOCUS_NONE
 	go.pressed.connect(func() -> void:
@@ -908,7 +892,7 @@ func _shell_box() -> Control:
 ## What the Shield tab shows, to see when it changes.
 func _shield_sig() -> String:
 	var a: Array = []
-	for g in [unit] + battle.selected_units():
+	for g in [unit]:
 		a.append([g.id, g.shield, g.men >= Shell.MIN_MEN])
 		for s in g.sels:
 			a.append([s["id"], s["on"], battle.is_pinned(g, int(s["id"])), battle.sel_order_on_way(g, int(s["id"])), s["target"], s.get("mode", "out"), s.get("cur", -1), battle.sel_focusing(g, int(s["id"]))])
