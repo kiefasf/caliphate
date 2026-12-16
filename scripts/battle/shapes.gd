@@ -10,8 +10,8 @@ extends RefCounted
 const Rules = preload("res://scripts/rules/rules.gd")
 
 const NAMES := {"line": "Line", "column": "Column", "wedge": "Wedge", "bowl": "U-Shape", "square": "Hollow Square",
-	"circle": "Circle", "lbend": "Refused Flank", "echelon": "Echelon"}
-const LISTED := ["wedge", "square", "circle", "bowl", "lbend", "echelon"]
+	"circle": "Circle", "lbend": "Refused Flank", "echelon": "Echelon", "free": "the shape they stood in"}
+const LISTED := ["wedge", "square", "circle", "bowl", "lbend", "echelon", "free"]
 const WEDGE_TIP := 3      # men in a wedge's front rank
 const SQUARE_RANKS := 4   # a hollow square's depth
 const ECHELON_BLOCKS := 4
@@ -73,7 +73,13 @@ static func rowed_place(formation: String, kind: String, lx: float, ly: float, f
 ## order; the places emptied as men fell are gone, 4.2), centred on the box they stand in. {"pos", "face", "bh", "bs",
 ## "rk", "fm", "size"}, each list one to a man, the links as numbers in `left`.
 static func listed_from(formation: String, kind: String, built: int, left: PackedInt32Array, ranks := 8) -> Dictionary:
-	var full: Dictionary = _full(formation, kind, built, ranks)
+	return cut(_full(formation, kind, built, ranks), left, kind)
+
+
+## A shape's places (`full`, as _build gives them) less those emptied: the places in `left`, each list one to a man, the
+## links as numbers in `left`; centred on the box they stand in unless `centre` is false (a group frozen where its men
+## stood: its places stay under them).
+static func cut(full: Dictionary, left: PackedInt32Array, kind: String, centre := true) -> Dictionary:
 	var n := left.size()
 	var at := {}
 	for i in n:
@@ -111,7 +117,7 @@ static func listed_from(formation: String, kind: String, built: int, left: Packe
 	if n == 0:
 		lo = Vector2.ZERO
 		hi = Vector2.ZERO
-	var mid := (lo + hi) * 0.5
+	var mid := (lo + hi) * 0.5 if centre else Vector2.ZERO
 	for i in n:
 		pos[i] -= mid
 	var kd: Dictionary = Rules.KINDS[kind]
@@ -259,3 +265,174 @@ static func _behind_by_nearest(pos: PackedVector2Array, face: PackedFloat32Array
 			if d.length_squared() < best:
 				best = d.length_squared()
 				bh[i] = j
+
+
+## A group stopped where its men stand on their way into a new shape (0.6 step 3, your words: "immediately freeze the
+## pattern transition where everyone currently stands, redraw right/rear ties on their current positions"): a place under
+## each man (`pos`, in the group's frame; `face`, how each faces), and the links the fill needs drawn from them as they
+## are: the man behind him, the nearest more behind him than beside him within 3 m; the man on his right, the nearest
+## more beside than ahead within 2 m; a front man, nobody ahead of him; his rank, how many men are ahead of him in his file.
+static func free_full(pos: PackedVector2Array, face: PackedFloat32Array) -> Dictionary:
+	var n := pos.size()
+	var cell := {}
+	for i in n:
+		var c := Vector2i(floori(pos[i].x / 3.0), floori(pos[i].y / 3.0))
+		if not cell.has(c):
+			cell[c] = []
+		cell[c].append(i)
+	var bh := PackedInt32Array()
+	var bs := PackedInt32Array()
+	var rk := PackedInt32Array()
+	var fm := PackedByteArray()
+	bh.resize(n)
+	bs.resize(n)
+	rk.resize(n)
+	fm.resize(n)
+	for i in n:
+		var f := Vector2(sin(face[i]), -cos(face[i]))
+		var rt := Vector2(-f.y, f.x)
+		var best_b := INF
+		var best_s := INF
+		var ahead := false
+		bh[i] = -1
+		bs[i] = -1
+		var c := Vector2i(floori(pos[i].x / 3.0), floori(pos[i].y / 3.0))
+		for dy in range(-1, 2):
+			for dx in range(-1, 2):
+				for j in cell.get(c + Vector2i(dx, dy), []):
+					if j == i:
+						continue
+					var d: Vector2 = pos[j] - pos[i]
+					var al := d.dot(f)
+					var ac := d.dot(rt)
+					if al > 0.5 and al < 3.0 and absf(ac) < al:
+						ahead = true
+					if -al > 0.5 and -al < 3.0 and absf(ac) < -al and d.length_squared() < best_b:
+						best_b = d.length_squared()
+						bh[i] = j
+					if ac > 0.5 and ac < 2.0 and absf(al) < ac and d.length_squared() < best_s:
+						best_s = d.length_squared()
+						bs[i] = j
+		fm[i] = 0 if ahead else 1
+	# his rank: down each file from its front man
+	rk.fill(-1)
+	for i in n:
+		if fm[i] == 1:
+			var h := i
+			var r := 0
+			while h >= 0 and rk[h] < 0 and r < n:
+				rk[h] = r
+				h = bh[h]
+				r += 1
+	for i in n:
+		rk[i] = maxi(rk[i], 0)
+	return {"pos": pos.duplicate(), "face": face.duplicate(), "bh": bh, "bs": bs, "rk": rk, "fm": fm}
+
+
+## Which man walks to each place (0.6 step 3: "marches soldiers into their new place[i] positions using your existing
+## non-crossing spatial pairing"): men and places are halved again and again across the way they spread most, the same
+## number of each on each side, so the men on one side of each cut walk to the places on that side and nobody's way
+## crosses the cut. `men` and `places` in one frame; for each place, the number of its man.
+static func pair(men: PackedVector2Array, places: PackedVector2Array) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	out.resize(places.size())
+	out.fill(0)
+	var n := mini(men.size(), places.size())
+	if n == 0:
+		return out
+	var stack: Array = [[range(n), range(places.size()).slice(0, n)]]
+	if places.size() > n:
+		stack = [[range(n), range(places.size())]]
+	while not stack.is_empty():
+		var job: Array = stack.pop_back()
+		var mi: Array = job[0]
+		var pi: Array = job[1]
+		if pi.is_empty():
+			continue
+		if pi.size() == 1 or mi.size() <= 1:
+			for k in pi.size():
+				out[pi[k]] = mi[mini(k, mi.size() - 1)] if not mi.is_empty() else 0
+			continue
+		var lo := Vector2(INF, INF)
+		var hi := -lo
+		for m in mi:
+			lo = lo.min(men[m])
+			hi = hi.max(men[m])
+		for p in pi:
+			lo = lo.min(places[p])
+			hi = hi.max(places[p])
+		var ax := 0 if hi.x - lo.x >= hi.y - lo.y else 1
+		var km: Array = []
+		for m in mi:
+			km.append([men[m][ax], men[m][1 - ax], m])
+		km.sort()
+		var kp: Array = []
+		for p in pi:
+			kp.append([places[p][ax], places[p][1 - ax], p])
+		kp.sort()
+		var hm := mi.size() / 2
+		var hp := hm if pi.size() == mi.size() else pi.size() / 2
+		var m0: Array = []
+		var m1: Array = []
+		var p0: Array = []
+		var p1: Array = []
+		for k in km.size():
+			(m0 if k < hm else m1).append(km[k][2])
+		for k in kp.size():
+			(p0 if k < hp else p1).append(kp[k][2])
+		stack.append([m0, p0])
+		stack.append([m1, p1])
+	_untangle(men, places, out)
+	return out
+
+
+## Two men near each other (where they stand, or where they are going) whose ways would be shorter swapped trade places
+## before they set off (the spec's "Dynamic Place Swap": "if ... Man A closer to Man B's assigned place than Man B is
+## (reducing combined walk distance), swap their assigned places"); two ways that cross are always shorter swapped, so
+## by the squares of the ways, as the places slide together: two places that would meet on the way are always nearer
+## swapped. Each against those near his new place and the men standing near him; again till none is left, at most 40 times.
+static func _untangle(men: PackedVector2Array, places: PackedVector2Array, out: PackedInt32Array) -> void:
+	var n := out.size()
+	var by_place := {}
+	var by_man := {}
+	for i in n:
+		var c := Vector2i(floori(places[i].x / 3.0), floori(places[i].y / 3.0))
+		if not by_place.has(c):
+			by_place[c] = []
+		by_place[c].append(i)
+	for m in men.size():
+		var c := Vector2i(floori(men[m].x / 3.0), floori(men[m].y / 3.0))
+		if not by_man.has(c):
+			by_man[c] = []
+		by_man[c].append(m)
+	var where := PackedInt32Array()   # (the place each man goes to)
+	where.resize(men.size())
+	for rep in 40:
+		var swaps := 0
+		for i in n:
+			where[out[i]] = i
+		for i in n:
+			var cands: Array = []
+			var cp := Vector2i(floori(places[i].x / 3.0), floori(places[i].y / 3.0))
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					cands.append_array(by_place.get(cp + Vector2i(dx, dy), []))
+			var cm := Vector2i(floori(men[out[i]].x / 3.0), floori(men[out[i]].y / 3.0))
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					for m in by_man.get(cm + Vector2i(dx, dy), []):
+						cands.append(where[m])   # (the places of the men standing near him)
+			for j in cands:
+				if j == i:
+					continue
+				var mi: Vector2 = men[out[i]]
+				var mj: Vector2 = men[out[j]]
+				if mi.distance_squared_to(places[j]) + mj.distance_squared_to(places[i]) < mi.distance_squared_to(places[i]) + mj.distance_squared_to(places[j]) - 0.01:
+					var t := out[i]
+					out[i] = out[j]
+					out[j] = t
+					where[out[i]] = i
+					where[out[j]] = j
+					swaps += 1
+		if swaps == 0:
+			break

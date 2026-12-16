@@ -126,7 +126,7 @@ func begin(dt: float, later: bool) -> void:
 		# crosses the block (found 11 Dec 2026, 3.4e: without it a man's place began up to 34 m off,
 		# across the block, and the men walking across met head-on)
 		var seen = _ranks_seen.get(u.id)
-		if seen != null and seen != u.ranks and u.reform_t < 1.0 and u.reform_from > 0 and u.state != "routing" and not (u.col or _shifting(u) or u.trail_ride):
+		if seen != null and seen != u.ranks and u.reform_t < 1.0 and u.reform_from > 0 and u.form_start.is_empty() and u.state != "routing" and not (u.col or _shifting(u) or u.trail_ride):
 			crowd.permute(u.id, Ride.reform_order(u.type, n, seen, u.ranks))
 		_ranks_seen[u.id] = u.ranks
 		if u.state == "routing" or not (u.col or _shifting(u) or u.trail_ride):
@@ -333,6 +333,8 @@ func _take_fallen(u) -> void:
 					u.shape_left.remove_at(int(d))
 			u.shape_ver += 1
 	u.fallen = 0
+	if sz != null and n < sz[0] and battle.shape_walking(u):
+		_walk_on(u, n)
 	if sz == null or sz[0] != n or sz[1] != k:
 		var b: Vector2 = RIDER_BODY if k == 2 else (ARCHER_BODY if k == 1 else FOOT_BODY)
 		crowd.group(u.id, u.side, k, n, b.x, b.y, RIDER_MASS if k == 2 else 1.0)
@@ -575,9 +577,14 @@ func local_places(u, n: int, reforming: bool) -> PackedFloat32Array:
 		var sh: Dictionary = u.shape_now()
 		var lo := PackedFloat32Array()
 		lo.resize(n * 3)
+		var walk: bool = reforming and u.form_start.size() == n   # (on their way into it by an order: each place slides from where its man stood, 0.6)
+		var e := smoothstep(0.0, 1.0, u.reform_t)
 		for i in n:
-			lo[i * 3] = sh["pos"][i].x
-			lo[i * 3 + 1] = sh["pos"][i].y
+			var p: Vector2 = sh["pos"][i]
+			if walk:
+				p = u.form_start[i].lerp(p, e)
+			lo[i * 3] = p.x
+			lo[i * 3 + 1] = p.y
 			lo[i * 3 + 2] = sh["face"][i]
 		return lo
 	var k: Dictionary = Rules.KINDS[u.type]
@@ -588,7 +595,7 @@ func local_places(u, n: int, reforming: bool) -> PackedFloat32Array:
 	var rows: int = ceili(float(n) / files)
 	var banded: bool = Rules.banded(u.type)
 	var sl := Rules.slots_of(u.type, n, u.shape()) if banded else PackedVector2Array()
-	var start := Ride.reform_starts(u.type, n, u.reform_from, u.ranks) if reforming else PackedVector2Array()
+	var start: PackedVector2Array = (u.form_start if u.form_start.size() == n else Ride.reform_starts(u.type, n, u.reform_from, u.ranks)) if reforming else PackedVector2Array()
 	var ease := smoothstep(0.0, 1.0, u.reform_t)
 	var bend: float = u.bend
 	var half_w: float = s.x * 0.5
@@ -646,3 +653,22 @@ func _shell_key(u) -> Array:
 		out.append(s.get("mode", "out"))
 		out.append(s.get("aim", []))   # (the point faced, in the group's frame, to a quarter metre)
 	return out
+
+
+## Men fell on the way into a new shape (0.6 step 3; arrows don't stop it): the places are numbered again, so each starts
+## again from where its man is now, on the same clock, and they all still get there together.
+func _walk_on(u, n: int) -> void:
+	var at: PackedFloat32Array = crowd.bodies(u.id)
+	if at.size() != n * 3:
+		return
+	var e := smoothstep(0.0, 1.0, u.reform_t)
+	u.form_start = PackedVector2Array()
+	var to := local_places(u, n, false)
+	var frame: float = -(u.angle + PI * 0.5)
+	var start := PackedVector2Array()
+	start.resize(n)
+	for i in n:
+		var p: Vector2 = (Vector2(at[i * 3], at[i * 3 + 1]) - u.pos).rotated(frame)
+		var t := Vector2(to[i * 3], to[i * 3 + 1])
+		start[i] = t if e > 0.95 else (p - t * e) / (1.0 - e)
+	u.form_start = start

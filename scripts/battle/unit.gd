@@ -63,6 +63,9 @@ var shape_n := 0           # a listed shape (wedge, square, circle): the men it 
 var shape_ranks := 8        # (the U, L-Bend and Echelon: the ranks of the Line they were bent from)
 var shape_left := PackedInt32Array()   # a listed shape: the places of it still kept, as men fall (shapes.gd listed_from)
 var shape_ver := 0        # (bumped whenever shape_left changes)
+var form_start := PackedVector2Array()   # walking into a new shape by an order (0.6 step 3): where each place started, in the group's frame (its man where he stood); empty otherwise
+var form_was := {}        # (the shape it stood in before that order: back to it if they fall back on the way)
+var free := {}            # frozen where they stood on the way (formation "free"): the places under them, Shapes.free_full
 var _shape_at := -1
 var _shape_now := {}
 var manoeuvre := ""        # the scripted manoeuvre under way (0.6 framework; none built yet), ended only by battle.end_manoeuvre
@@ -248,11 +251,13 @@ func shape_now() -> Dictionary:
 		if shape_left.size() > n:
 			shape_left = shape_left.slice(0, n)
 		else:
+			if formation == "free" and free.has("pos") and free["pos"].size() < n:
+				n = free["pos"].size()   # (no places for more men than stood there)
 			shape_left = PackedInt32Array(range(n))
 			shape_n = maxi(shape_n, n)
 		shape_ver += 1
 	if _shape_at != shape_ver:
-		_shape_now = Shapes.listed_from(formation, type, shape_n, shape_left, shape_ranks)
+		_shape_now = Shapes.cut(free, shape_left, type, false) if formation == "free" else Shapes.listed_from(formation, type, shape_n, shape_left, shape_ranks)
 		_shape_at = shape_ver
 	return _shape_now
 

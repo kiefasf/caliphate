@@ -332,7 +332,7 @@ func _apply_order(u, o: Dictionary) -> void:
 		# (0.6 framework: a manoeuvre reaching a group not formed in the shape it needs is not carried out)
 		_add_event_for(u.side, "%s can't: %s." % [u.name, Manoeuvres.why_locked(u, o["kind"]).to_lower()])
 		return
-	if o["kind"] in ["move", "attack", "halt", "arrange", "route", "split", "join", "join_foot", "shield", "stance"]:
+	if o["kind"] in ["move", "attack", "halt", "arrange", "shape", "route", "split", "join", "join_foot", "shield", "stance"]:
 		end_manoeuvre(u, "your order")   # (your words: "a manual move, Split, Join, Shield, or HOLD/PUSH order")
 	if o["kind"] == "split" and o.has("parts"):
 		_split_foot(u, o)   # (foot split by hand, 6.6b: nothing else about the group changes: a fight goes on)
@@ -340,10 +340,10 @@ func _apply_order(u, o: Dictionary) -> void:
 	if o["kind"] == "cancel":
 		_cancel(u)
 		return
-	if o["kind"] in ["move", "attack", "halt", "arrange", "backstep", "wings", "shield", "both", "route", "split", "join"]:
+	if o["kind"] in ["move", "attack", "halt", "arrange", "shape", "backstep", "wings", "shield", "both", "route", "split", "join"]:
 		u.fought_at = -1.0e9   # an order takes them out of the press: only a new fight draws them in again (3.4b)
 		u.halted = o["kind"] == "halt"   # Halt: they stand in their ranks, and still fight those who touch them (a group following a U too: found 12 Dec 2026, it walked on into the U)
-	if u.loose and o["kind"] in ["move", "attack", "halt", "arrange", "backstep", "wings", "shield", "both", "route", "split", "join"]:
+	if u.loose and o["kind"] in ["move", "attack", "halt", "arrange", "shape", "backstep", "wings", "shield", "both", "route", "split", "join"]:
 		# back into formation (3.4b): the ranks form again where the men stand, then the order
 		u.loose = false
 		u.regroup = true
@@ -369,27 +369,27 @@ func _apply_order(u, o: Dictionary) -> void:
 		u.last_order = "route"
 		_add_event_for(u.side, "%s ride on as a column." % u.name)
 		return
-	if u.col and o["kind"] in ["move", "attack", "arrange", "route", "split", "join"]:
+	if u.col and o["kind"] in ["move", "attack", "arrange", "shape", "route", "split", "join"]:
 		# another order ends the ride: they form line facing the way they rode (6.5); sent at an enemy,
 		# they go straight in as a column (12 Dec 2026)
 		_form_line(u, o["kind"] == "attack")
-	if o["kind"] in ["move", "attack", "arrange", "halt", "route", "split", "feign", "backstep", "wings"]:
+	if o["kind"] in ["move", "attack", "arrange", "shape", "halt", "route", "split", "feign", "backstep", "wings"]:
 		u.join_with = null
-	if o["kind"] in ["move", "attack", "arrange", "both", "feign", "backstep", "wings", "route", "split", "join", "join_foot"]:
+	if o["kind"] in ["move", "attack", "arrange", "shape", "both", "feign", "backstep", "wings", "route", "split", "join", "join_foot"]:
 		# your order overrides the facing lock (your words: "Delivered orders (`Move`, `Turn`, `Split`, `Join`,
 		# `Arrangement`, including any order to rearrange frontage) override the facing lock"); out of every fight, the
 		# next to attack it is the first again
 		u.face_lock = -1
 		u.lock_fresh = false
 		u.face_q = 0   # (its men face its front again)
-	if o["kind"] in ["move", "arrange", "halt", "route", "split", "join", "feign", "backstep", "wings"]:
+	if o["kind"] in ["move", "arrange", "shape", "halt", "route", "split", "join", "feign", "backstep", "wings"]:
 		u.deep_col = false   # (another order than attack: no more spreading along the enemy's line)
 		u.trail_ride = false
 	if u.shield and o["kind"] in ["move", "attack", "feign", "backstep", "wings"]:
 		# a group in shield wall can't move: it must leave the shield wall first (4.3)
 		_add_event_for(u.side, "%s are in shield wall: they must leave it before they can move." % u.name)
 		return
-	if o["kind"] in ["move", "attack", "arrange", "shield", "halt"] and (u.feign or u.bend > 0.0):
+	if o["kind"] in ["move", "attack", "arrange", "shape", "shield", "halt"] and (u.feign or u.bend > 0.0):
 		# another order switches from the U (6.7): the run stops; for any but Halt the ends
 		# step back level with the centre as the new order begins
 		u.feign = false
@@ -405,7 +405,12 @@ func _apply_order(u, o: Dictionary) -> void:
 		"join_foot":
 			_join_foot(u, o)   # (foot join, 6.6c)
 		"arrange":
-			_arrange(u, int(o["ranks"]))
+			if u.formation != "line" or not u.form_start.is_empty():
+				_shape_order(u, "line", int(o["ranks"]))   # (a depth for a group in another shape: a Line that deep, walked into as any shape, 0.6)
+			else:
+				_arrange(u, int(o["ranks"]))
+		"shape":
+			_shape_order(u, String(o["formation"]))
 		"shield":
 			u.shield = bool(o["on"])
 			if u.shield:
@@ -702,32 +707,190 @@ func _arrange(u, ranks: int) -> void:
 	_reform_dists(u)
 
 
-## u stands in shape f where it is, its men on their new places at once (0.6, step 2; walking into a shape by an order is
-## step 3). A Column is set twice as deep as wide; the rest are built for the men it has (the U, L-Bend and Echelon bent
-## from its Line as deep as it stands now).
+## u stands in shape f where it is, its men on their new places at once (0.6, step 2: for the tests; an order walks them
+## there, _shape_order).
 func form_now(u, f: String) -> void:
+	_set_shape(u, f)
+	_grid_new(u)
+	bodies.crowd.reset(u.id)
+
+
+## u's shape becomes f (0.6): a Column set twice as deep as wide; a Line `ranks` deep (or as deep as the Line its shape was
+## bent from); the rest built for the men it has (the U, L-Bend and Echelon bent from its Line as deep as it stands now).
+func _set_shape(u, f: String, ranks := -1) -> void:
+	var line_ranks: int = ranks if ranks > 0 else (u.ranks if u.formation == "line" else u.shape_ranks)
 	u.formation = f
 	u.both = false
 	u.shape_n = u.count() if Shapes.listed(f) else 0
 	u.shape_left = PackedInt32Array(range(u.count())) if Shapes.listed(f) else PackedInt32Array()
 	u.shape_ver += 1
-	u.shape_ranks = Rules.ranks_of(u.count(), u.shape())
-	if f == "column":
-		u.wide = Shapes.column_files(u.type, u.count())
-	u.ranks = Rules.ranks_of(u.count(), u.shape())
+	match f:
+		"line":
+			u.wide = 0
+			u.ranks = clampi(line_ranks, 1, maxi(u.count(), 1))
+		"column":
+			u.wide = Shapes.column_files(u.type, u.count())
+			u.ranks = Rules.ranks_of(u.count(), u.shape())
+		_:
+			u.ranks = Rules.ranks_of(u.count(), u.shape())
+	u.shape_ranks = line_ranks if f != "line" else u.ranks
 	u.w = u.width()
 	u.d = u.depth()
-	_grid_new(u)
-	bodies.crowd.reset(u.id)
+
+
+## Apply to Whole Group (0.6 step 3, your words: "Scales the chosen formation shape to the entire group's live headcount
+## and marches soldiers into their new place[i] positions using your existing non-crossing spatial pairing"): each man
+## is paired with a new place the short way (Shapes.pair), and the places slide from under the men to the new shape
+## together, as the Line's do re-forming to a new depth (4.1), so they walk there side by side at the walk. Shield
+## selections are cleared. Refused if the new shape would run into another group (3.3).
+func _shape_order(u, f: String, ranks := -1) -> void:
+	if not Shapes.NAMES.has(f) or f == "free" or u.is_cav() or u.type == "archers":
+		return   # (the riders' and archers' presets are step 5)
+	var n: int = u.count()
+	if n == 0 or bodies == null:
+		return
+	if f == u.formation and u.form_start.is_empty() and (f != "line" or ranks <= 0 or ranks == u.ranks):
+		return
+	var at: PackedFloat32Array = bodies.men_now(u)
+	if at.size() != n * 3:
+		return
+	var was := {"formation": u.formation, "wide": u.wide, "ranks": u.ranks, "shape_ranks": u.shape_ranks, "free": u.free}
+	var others: Array = []
+	var gap := {}
+	for o in units:
+		if o != u and o.state != "gone" and o.state != "routing":
+			others.append(o)
+			gap[o.id] = _depth(u, o)
+	_set_shape(u, f, ranks)
+	if not _clear(u, others, gap):
+		_set_shape_back(u, was)
+		_add_event_for(u.side, "%s have no room to form a %s: another group is in the way." % [u.name, String(Shapes.NAMES[f])])
+		return
+	u.form_was = was
+	_grid_new(u)   # (a new shape, another grid; the shield selections cleared)
+	var frame: float = -(u.angle + PI * 0.5)
+	var men := PackedVector2Array()
+	men.resize(n)
+	for i in n:
+		men[i] = (Vector2(at[i * 3], at[i * 3 + 1]) - u.pos).rotated(frame)
+	u.form_start = PackedVector2Array()   # (the new places themselves, to pair the men with)
+	u.reform_from = 0
+	var to: PackedFloat32Array = bodies.local_places(u, n, false)
+	var places := PackedVector2Array()
+	places.resize(n)
+	for i in n:
+		places[i] = Vector2(to[i * 3], to[i * 3 + 1])
+	var map := Shapes.pair(men, places)
+	var order := PackedFloat32Array()
+	order.resize(n)
+	var start := PackedVector2Array()
+	start.resize(n)
+	var far := 0.0
+	for i in n:
+		order[i] = map[i]
+		start[i] = men[map[i]]
+		far = maxf(far, start[i].distance_to(places[i]))
+	bodies.crowd.permute(u.id, order)
+	u.form_start = start
+	u.reform_from = maxi(u.ranks, 1)   # (re-forming: the walk, Manoeuvres greyed till they are there)
+	u.reform_t = 0.0
+	u.reform_len = maxf(far / Rules.walk_speed(u.type), 3.0)
+	u.reform_d = {}
+	u.last_order = ""   # (no Cancel for it: not asked for)
+	u.before = {}
+	_add_event_for(u.side, "%s form a %s." % [u.name, String(Shapes.NAMES[f])])
+
+
+func _set_shape_back(u, was: Dictionary) -> void:
+	u.free = was["free"]
+	_set_shape(u, String(was["formation"]), int(was["ranks"]))
+	u.wide = int(was["wide"])
+	u.shape_ranks = int(was["shape_ranks"])
+	u.w = u.width()
+	u.d = u.depth()
+
+
+## An enemy man touches one of u's men, or one of u's an enemy (the men, not the ground the group will stand on: on the way
+## into a new shape its ground is the new shape's already, and found 16 Dec 2026 an enemy 13 m off met a Square's ground and
+## stopped the men forming it before any man touched).
+func _men_touch(u) -> bool:
+	if bodies == null:
+		return false
+	var h: Dictionary = bodies.hits_of(u)
+	for id in h:
+		if float(h[id][3]) > 0.0 or float(h[id][0]) + float(h[id][1]) + float(h[id][2]) > 0.0:
+			return true
+	for x in u.engaged:
+		if float(bodies.hits_of(x).get(u.id, [0.0, 0.0, 0.0, 0.0])[3]) > 0.0:
+			return true
+	return false
+
+
+## Still walking into a shape ordered (0.6 step 3).
+func shape_walking(u) -> bool:
+	return not u.form_start.is_empty() and u.reform_t < 1.0
+
+
+## An enemy touches a group on its way into a new shape (0.6 step 3, your words: "immediately freeze the pattern transition
+## where everyone currently stands, redraw right/rear ties on their current positions, and transition straight into live
+## melee/Danger Bar checks. Soldiers never keep walking sideways across enemy blades to reach unfinished place[i] slots"):
+## each man's place is where he stands, facing as his new place faces; the ties are drawn from those places.
+func _freeze_shape(u) -> void:
+	var n: int = u.count()
+	var at: PackedFloat32Array = bodies.men_now(u)
+	var going := String(Shapes.NAMES.get(u.formation, u.formation))
+	if at.size() == n * 3:
+		var to: PackedFloat32Array = bodies.local_places(u, n, false)
+		var frame: float = -(u.angle + PI * 0.5)
+		var pos := PackedVector2Array()
+		var face := PackedFloat32Array()
+		pos.resize(n)
+		face.resize(n)
+		for i in n:
+			pos[i] = (Vector2(at[i * 3], at[i * 3 + 1]) - u.pos).rotated(frame)
+			face[i] = to[i * 3 + 2]
+		u.free = Shapes.free_full(pos, face)
+		u.shape_ranks = u.shape_ranks if u.formation != "line" else u.ranks
+		u.formation = "free"
+		u.shape_n = n
+		u.shape_left = PackedInt32Array(range(n))
+		u.shape_ver += 1
+		u.w = u.width()
+		u.d = u.depth()
+	u.form_start = PackedVector2Array()
+	u.form_was = {}
+	u.reform_t = 1.0
+	u.reform_from = 0
+	_seam_clear(u)
+	_add_event_about(u, "%s are attacked while forming a " + going + " and stand to where they are.")
+
+
+## Falling back or fleeing on the way into a new shape cancels it (0.6 step 3, your words: "immediately cancels the
+## formation walk and triggers retreat"): the group is in the shape it had before the order again.
+func _give_up_shape(u) -> void:
+	if u.form_was.is_empty():
+		u.form_start = PackedVector2Array()
+		return
+	var going := String(Shapes.NAMES.get(u.formation, u.formation))
+	_set_shape_back(u, u.form_was)
+	u.form_start = PackedVector2Array()
+	u.form_was = {}
+	u.reform_t = 1.0
+	u.reform_from = 0
+	_add_event_about(u, "%s give up forming a " + going + ".")
 
 
 ## The men re-forming get on towards their new places.
 func _update_reform(dt: float) -> void:
 	for u in units:
+		if shape_walking(u) and _men_touch(u):
+			_freeze_shape(u)
 		if u.reform_t < 1.0:
 			u.reform_t = minf(u.reform_t + dt / maxf(u.reform_len, 0.1), 1.0)
 			if u.reform_t >= 1.0:
 				u.reform_from = 0
+				u.form_start = PackedVector2Array()
+				u.form_was = {}
 
 
 ## Do u's men fight on this edge? Only men facing the enemy fight (8.2): those on the front,
@@ -4246,6 +4409,8 @@ func _start_rout(u, why: String) -> void:
 		u.route.clear()
 		u.pos -= u.facing() * u.depth() * 0.5
 	end_manoeuvre(u, "they fall back")
+	if shape_walking(u):
+		_give_up_shape(u)
 	u.join_with = null
 	u.state = "routing"
 	u.face_q = 0   # (out of its ranks: when it forms again its men face its front)
@@ -6803,6 +6968,12 @@ func order_stance(u, stance: String, force := 1.0) -> void:
 func order_arrangement(u, ranks: int) -> void:
 	if u != null and u.is_active() and mine(u):
 		command({"kind": "arrange", "unit": u.id, "ranks": ranks})
+
+
+## Apply to Whole Group (0.6 step 3): a preset shape, by messenger.
+func order_shape(u, f: String) -> void:
+	if u != null and u.is_active() and mine(u) and Shapes.NAMES.has(f) and f != "free":
+		command({"kind": "shape", "unit": u.id, "formation": f})
 
 
 ## Split from the pop-up (6.6): `men` riders form the new part.

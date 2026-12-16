@@ -13,7 +13,7 @@ const BATTLE_SCENE := "res://scenes/battle.tscn"
 const START_SCENE := "res://scenes/start.tscn"
 const SEND_EVERY := 50     # ms between pictures of the battle sent to the others
 const KEEP_ALIVE := 300    # ms: sent this often even when nothing moves (pause, speed)
-const ORDERS := ["move", "attack", "halt", "arrange", "shield", "both", "stance", "shell", "shell_on", "shell_del", "shell_all", "shell_mode", "feign", "backstep", "wings", "feign_end", "cancel", "route", "split", "join", "join_foot", "general", "fire_box", "stop_fire"]
+const ORDERS := ["move", "attack", "halt", "arrange", "shield", "both", "stance", "shell", "shell_on", "shell_del", "shell_all", "shell_mode", "feign", "backstep", "wings", "feign_end", "cancel", "route", "split", "join", "join_foot", "general", "fire_box", "stop_fire", "shape"]
 
 signal changed(text: String)   # for the Start screen: what the connection is doing
 signal roster_changed          # for the Start screen: who is in, on which side
@@ -444,6 +444,11 @@ func clean_order(order: Dictionary, side: int, seat: int) -> Dictionary:
 		clean["on"] = bool(order["on"])
 	if clean["kind"] == "arrange" and not clean.has("ranks"):
 		return {}
+	if clean["kind"] == "shape":
+		# a preset shape (0.6 step 3): one of the foot shapes by name
+		clean["formation"] = str(order.get("formation", ""))
+		if not clean["formation"] in ["line", "column", "wedge", "bowl", "square", "circle", "lbend", "echelon"]:
+			return {}
 	if clean["kind"] in ["shield", "both"] and not clean.has("on"):
 		return {}
 	if clean["kind"] == "shell":

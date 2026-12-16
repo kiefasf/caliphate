@@ -51,6 +51,7 @@ func _run() -> void:
 		{"kind": "attack", "unit": u.id, "target": foe.id, "fast": false},
 		{"kind": "halt", "unit": u.id},
 		{"kind": "arrange", "unit": u.id, "ranks": 6},
+		{"kind": "shape", "unit": u.id, "formation": "wedge"},
 		{"kind": "shield", "unit": u.id, "on": true},
 		{"kind": "both", "unit": u.id, "on": true},
 		{"kind": "stance", "unit": u.id, "stance": "push", "force": 0.5},

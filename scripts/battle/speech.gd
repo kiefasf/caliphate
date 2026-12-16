@@ -6,6 +6,7 @@ extends RefCounted
 ## "Let just the orders be said."). Both sides say the same words: both armies are the same.
 
 const Rules = preload("res://scripts/rules/rules.gd")
+const SHAPE_WORDS := {"line": "line", "column": "column", "wedge": "wedge", "bowl": "bowl", "square": "hollow square", "circle": "circle", "lbend": "line and bend back the left", "echelon": "line in echelon, right forward"}
 
 
 static func chief(side: int) -> String:
@@ -69,6 +70,8 @@ static func words(u, o: Dictionary, battle) -> String:
 					return "Stand and fight where you are!"
 		"arrange":
 			return "Form %d deep!" % int(o.get("ranks", u.ranks))
+		"shape":
+			return "Form a %s!" % String(SHAPE_WORDS.get(String(o.get("formation", "line")), "line"))
 		"feign":
 			return "Wheel about and ride back as if beaten! Then turn on them!"
 		"backstep":

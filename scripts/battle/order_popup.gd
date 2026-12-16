@@ -12,6 +12,7 @@ const ArrowsBar = preload("res://scripts/ui/arrows_bar.gd")
 const FootSplit = preload("res://scripts/battle/foot_split.gd")
 const FootJoin = preload("res://scripts/battle/foot_join.gd")
 const Shell = preload("res://scripts/battle/shell.gd")
+const Shapes = preload("res://scripts/battle/shapes.gd")
 const INK := Color("3b2611")
 
 signal chosen(kind: String, unit)
@@ -37,7 +38,7 @@ const ORDERS := {
 
 ## The tabs of each kind of group (6.2). Split has a tab of its own (your words, 13 Dec 2026).
 const TABS := {
-	"infantry": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["backstep", "wings"]], ["Split", ["split"]], ["Join", ["join_foot"]], ["Arrangement", ["rect", "both"]], ["Engagement", ["slider"]], ["Shield", ["shield", "shell"]]],
+	"infantry": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["backstep", "wings"]], ["Split", ["split"]], ["Join", ["join_foot"]], ["Arrangement", ["shapes", "rect", "both"]], ["Engagement", ["slider"]], ["Shield", ["shield", "shell"]]],
 	"mobile": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["route", "feign", "join"]], ["Split", ["split"]], ["Arrangement", ["rect"]], ["Engagement", ["slider"]]],
 	"archers": [["Movement", ["move", "halt", "general"]], ["Manoeuvres", ["fire_box", "stop_fire"]], ["Split", ["split"]], ["Join", ["join_foot"]]],
 }
@@ -205,7 +206,9 @@ func _fill() -> void:
 			_place())
 		_tab_row.add_child(t)
 	for key in tabs[_tab][1]:
-		if key == "rect":
+		if key == "shapes":
+			_list.add_child(_shapes_box())
+		elif key == "rect":
 			_list.add_child(_arrange_box())
 		elif key == "slider":
 			_list.add_child(_engage_box())
@@ -1255,4 +1258,31 @@ func _manoeuvre_box(key: String) -> Control:
 	pad.add_theme_constant_override("margin_right", 6)
 	pad.add_child(row)
 	box.add_child(pad)
+	return box
+
+
+# ---------------------------------------------------------------- the shapes (0.6)
+
+## The standard shapes for foot (0.6 step 3: Apply to Whole Group): one click sends the order by messenger, and the whole
+## group walks into it. The shape it stands formed in is greyed.
+func _shapes_box() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	box.add_child(_label("Shapes: apply to the whole group", true))
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 6)
+	row.add_theme_constant_override("v_separation", 6)
+	for f in ["line", "column", "wedge", "bowl", "square", "circle", "lbend", "echelon"]:
+		var ff: String = f
+		var b := _small(String(Shapes.NAMES[f]), func() -> void:
+			var u = unit
+			close()
+			if battle != null:
+				battle.order_shape(u, ff))
+		b.disabled = unit.formation == f and unit.form_start.is_empty()
+		if b.disabled:
+			b.tooltip_text = "They stand in it now"
+		row.add_child(b)
+	box.add_child(row)
+	box.add_child(_gap(4))
 	return box
