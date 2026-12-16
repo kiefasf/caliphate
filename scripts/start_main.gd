@@ -507,6 +507,7 @@ const SECTIONS := [
 		["worn", "Group look", ["Plain colours", "Worn paint"], "Worn paint: each group a solid block of old, chipped painted metal, deep green and deep maroon. Plain colours: flat, bright and clean."],
 		["see_through", "Symbols", ["Solid", "See-through"], "Solid: each group a solid block until you zoom in far enough to see its men. See-through: as you zoom in, the blocks fade and the men show beneath them."],
 		["rounded", "Piece edges", ["Sharp", "Rounded"], "Sharp: each group's pieces are crisp blocks with a narrow bevel. Rounded: their corners and edges are smoothed into soft, noticeably curved shapes."],
+		["move_marks", "Where your groups are going", ["Hidden", "Shown"], "A soft glowing outline of the place each of your groups was ordered to, and a fainter way to it from the group, until it stands there. Helps you line the next group up beside it."],
 	]],
 	["Orders heard", [
 		["speech", "Generals' words", ["Not shown", "Speech bubbles"], "What the generals say as orders reach them and as the fight goes, in bubbles over their banners."],

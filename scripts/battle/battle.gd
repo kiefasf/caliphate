@@ -4743,6 +4743,8 @@ func _draw_all() -> void:
 			_draw_box(u.fire_box, z)
 			draw_dashed_line(u.pos, u.fire_box["pos"], Color(0.15, 0.1, 0.05, 0.55), 1.5 / z, 6.0 / z)
 
+	_draw_move_marks(z)   # (on the ground, under the groups)
+
 	# far groups first, so a nearer group's raised block stands in front of one behind it
 	var far_first: Array = units.duplicate()
 	var fl0 := _flip()
@@ -4756,8 +4758,8 @@ func _draw_all() -> void:
 	if _sym_layer == null:
 		_make_symbol_layer.call_deferred()
 	for u in units:
-		if u.side == me and u.has_move and u.is_active() and not film:
-			_draw_move_arrow(u, z)
+		if u.side == me and u.has_move and u.is_active() and not film and not move_marks:
+			_draw_move_arrow(u, z)   # (with the marks on, their way shows it instead)
 	# (drawn before the banners: a messenger leaving or coming back passes behind his general's
 	# flag, not over it; Playtest notes, 9 Dec)
 	# your messengers riding out and back (Game Design 5): close in, each a rider of his own
@@ -6309,6 +6311,75 @@ func _draw_move_arrow(u, z: float) -> void:
 	poly.append(poly[0])
 	draw_polyline(poly, Color(INK, 0.7), 1.5 * px, true)
 	draw_set_transform(Vector2.ZERO)
+
+
+## Where your groups are going (Settings, on at first; your words, 16 Dec 2026: "always see a slight glowing outline of
+## [where] you have instructed your group to go to. and slight lesser glowing pathway ... It must be subtle. And not
+## disturb the view"). Each group of yours with a move ordered, from the order (its messenger still riding: fainter) till
+## it stands there: the block it will stand in, its size, shape and facing, softly glowing on the ground, its front a
+## touch brighter; and a fainter way from the group to it, fading toward the group. Drawn under the groups.
+var move_marks: bool = Rules.Settings.get_v("battle", "move_marks", true):
+	set(v):
+		move_marks = v
+		Rules.Settings.put("battle", "move_marks", v)
+		queue_redraw()
+
+const MARK_GLOW := Color(1.0, 0.93, 0.74)   # (warm pale light: reads on grass and on the dry ground alike)
+
+
+func _draw_move_marks(z: float) -> void:
+	if not move_marks or film or not (z > 0.0 and is_finite(z)):
+		return
+	var px := 1.0 / z
+	var view := _view_rect().grow(200.0)
+	for u in units:
+		if u.side != me or not u.is_active() or u.state == "routing" or u.fleeing:
+			continue
+		var to := Vector2.INF
+		var faint := 1.0
+		var o = order_on_way(u, "move")
+		if o != null:
+			to = o["pos"]
+			faint = 0.6   # (on its way to them)
+		elif u.has_move:
+			to = u.move_target
+		if to == Vector2.INF or u.pos.distance_to(to) * z < 14.0:
+			continue
+		if not (view.has_point(to) or view.has_point(u.pos)):
+			continue
+		var f: Vector2 = u.facing()
+		var poly: PackedVector2Array = Rules.poly_of(u.type, u.count(), u.shape(), to, u.angle + PI / 2.0)
+		var soft: Array = Geometry2D.offset_polygon(poly, 2.5 * px, Geometry2D.JOIN_ROUND)
+		var ring: PackedVector2Array = soft[0] if not soft.is_empty() else poly
+		ring.append(ring[0])
+		# the way: from the group's edge toward the place to the place's edge, a wide faint glow and a thin core, both
+		# fading toward the group
+		var dir: Vector2 = (to - u.pos).normalized()
+		var a0: Vector2 = u.pos + dir * _edge_reach(u, dir)
+		var a1: Vector2 = to - dir * _edge_reach(u, dir)
+		if (a1 - a0).dot(dir) * z > 10.0:
+			var pts := PackedVector2Array([a0, a0.lerp(a1, 0.5), a1])
+			for layer in [[12.0, 0.035], [6.0, 0.07], [1.6, 0.42]]:
+				var al: float = layer[1] * faint
+				draw_polyline_colors(pts, PackedColorArray([Color(MARK_GLOW, 0.0), Color(MARK_GLOW, al * 0.7), Color(MARK_GLOW, al)]), layer[0] * px, true)
+		# the place: a breath of light inside, a soft glow round it, a fine bright line
+		draw_colored_polygon(poly, Color(MARK_GLOW, 0.07 * faint))
+		for layer in [[16.0, 0.03], [9.0, 0.055], [4.5, 0.1], [1.4, 0.6]]:
+			draw_polyline(ring, Color(MARK_GLOW, layer[1] * faint), layer[0] * px, true)
+		# its front, the way it will face
+		var w: float = Rules.size_of(u.type, u.count(), u.shape()).x * 0.5
+		var side := Vector2.from_angle(u.angle + PI / 2.0)
+		var front: Vector2 = to + f * (Rules.size_of(u.type, u.count(), u.shape()).y * 0.5 + 2.5 * px)
+		draw_line(front - side * (w - 1.0 * px), front + side * (w - 1.0 * px), Color(MARK_GLOW, 0.8 * faint), 2.2 * px, true)
+
+
+## How far from u's centre its block's edge lies, going the way dir.
+func _edge_reach(u, dir: Vector2) -> float:
+	var h: Vector2 = Rules.size_of(u.type, u.count(), u.shape()) * 0.5
+	var loc: Vector2 = dir.rotated(-(u.angle + PI / 2.0))
+	var tx: float = h.x / absf(loc.x) if absf(loc.x) > 0.0001 else INF
+	var ty: float = h.y / absf(loc.y) if absf(loc.y) > 0.0001 else INF
+	return minf(tx, ty)
 
 
 var _vr_frame := -1   # (the view, worked out once a frame: it is asked for by every group)

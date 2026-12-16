@@ -19,6 +19,7 @@ const DEFAULTS := {
 		"worn": true,              # map symbols in worn paint (false: the plain colours)
 		"see_through": false,      # map symbols fade over the men as you zoom in (false: solid)
 		"rounded": false,          # map pieces with rounded edges (false: sharp)
+		"move_marks": true,         # where your groups are going: a soft outline of the place and the way there (16 Dec 2026)
 		"tilted": true,            # the camera looking down at a slant
 		"speech": "bubbles",       # how orders are heard: "bubbles" or "off"
 		"bubble_font": "Patrick Hand",

@@ -242,7 +242,8 @@ func _make_settings() -> void:
 			["tilted", "Tilted camera   (V)"],
 			["worn", "Groups in worn paint"],
 			["see_through", "See-through symbols (men beneath)"],
-			["rounded", "Pieces with rounded edges"]]:
+			["rounded", "Pieces with rounded edges"],
+			["move_marks", "Where your groups are going"]]:
 		var c := CheckBox.new()
 		c.text = row[1]
 		c.focus_mode = Control.FOCUS_NONE
@@ -373,6 +374,8 @@ func _apply_setting(what: String, on: bool) -> void:
 			battle.see_through = on
 		"rounded":
 			battle.rounded = on
+		"move_marks":
+			battle.move_marks = on
 		"news":
 			Rules.Settings.put("battle", "news", on)
 
@@ -398,6 +401,8 @@ func _now(what: String) -> bool:
 			return battle.see_through
 		"rounded":
 			return battle.rounded
+		"move_marks":
+			return battle.move_marks
 		"news":
 			return bool(Rules.Settings.get_v("battle", "news"))
 	return false
