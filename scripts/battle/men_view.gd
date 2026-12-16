@@ -10,6 +10,7 @@ const Rules = preload("res://scripts/rules/rules.gd")
 const SHADER = preload("res://shaders/men.gdshader")
 const DUST = preload("res://scripts/battle/dust.gd")
 const Ride = preload("res://scripts/battle/ride.gd")
+const Shapes = preload("res://scripts/battle/shapes.gd")
 const MEN_ZOOM := 3.2   # pixels per metre at which the pieces show (below it, the shaded block)
 
 # paints (men.gdshader paint())
@@ -398,6 +399,9 @@ var _marks: Array = []   # groups in view, standing in their ranks
 ## out, as the ground under a real army looks (drawn under the pieces: they are children).
 func _draw() -> void:
 	for u in _marks:
+		if Shapes.listed(u.formation) and not u.col:
+			_draw_shape_shade(u)
+			continue
 		var poly: PackedVector2Array = Rules.u_poly(u.type, u.count(), u.shape(), u.pos, u.angle, u.bend, u.hollow, u.wrap, u.wrap_on, u.held)
 		# a U closing round an enemy folds back on itself: drawn as a band along the middle of
 		# its ranks instead, which never crosses itself
@@ -419,3 +423,146 @@ func _draw() -> void:
 			for p in parts:
 				if not Geometry2D.is_polygon_clockwise(p) or mid.is_empty():
 					draw_colored_polygon(p, Color(0.17, 0.12, 0.06, g[1]))
+
+
+## A group in a shape (0.6): the same soft trodden shade, under the places its men are taking (your words, 17 Dec 2026:
+## "don't you notice that the shadow is still rectangle when it's supposed to be a triangle? It should adapt to the
+## positions the men are taking"). Its outline is drawn from the places themselves (as they slide while the men walk into
+## a new shape, or are shoved back), so a Wedge is shaded as a triangle and a Hollow Square's middle stays bare.
+var _shade_held := {}   # group id -> [key, the layers' outlines in the group's frame]
+
+func _draw_shape_shade(u) -> void:
+	var n: int = u.count()
+	var key := [u.formation, u.shape_ver, n, snappedf(u.reform_t, 0.05), u.fpush.size(), u.form_start.size()]
+	if u.fpush.size() == n:
+		var push := 0.0
+		for f in u.fpush:
+			push += f
+		key.append(snappedf(push, 0.5))
+	var held: Array = _shade_held.get(u.id, [])
+	var layers: Array
+	if not held.is_empty() and held[0] == key:
+		layers = held[1]
+	else:
+		var lo: PackedFloat32Array = battle.bodies.local_places(u, n, u.reform_t < 1.0)
+		var pts := PackedVector2Array()
+		pts.resize(n)
+		for i in n:
+			pts[i] = Vector2(lo[i * 3], lo[i * 3 + 1])
+		var k: Dictionary = Rules.KINDS[u.type]
+		var body := shade_outline(pts, float(k["frontage"]) * 0.5 + 0.35, float(k["rank_depth"]) * 0.5 + 0.35)
+		layers = []
+		for g in [3.0, 1.6, 0.5]:
+			var grown: Array = []
+			for p in body:
+				for q in Geometry2D.offset_polygon(p, g, Geometry2D.JOIN_ROUND):
+					if not Geometry2D.is_polygon_clockwise(q):
+						grown.append(q)
+			layers.append(grown)
+		_shade_held[u.id] = [key, layers]
+	var xf := Transform2D(u.angle + PI / 2.0, u.pos)
+	var alpha := [0.05, 0.07, 0.09]
+	for j in layers.size():
+		for p in layers[j]:
+			draw_colored_polygon(xf * (p as PackedVector2Array), Color(0.17, 0.12, 0.06, alpha[j]))
+
+
+## The ground under men standing at `pts` (each man hx across and hy deep), as polygons without holes: strips 1 m apart
+## front to back, the same strips one after another joined, then all joined into one outline; a hole in it (a Hollow
+## Square's middle) is cut open down its middle, so each part can be filled and the hole stays bare.
+static func shade_outline(pts: PackedVector2Array, hx: float, hy: float) -> Array:
+	if pts.is_empty():
+		return []
+	var g := 1.0
+	var lo := Vector2(INF, INF)
+	var hi := -lo
+	for p in pts:
+		lo = Vector2(minf(lo.x, p.x - hx), minf(lo.y, p.y - hy))
+		hi = Vector2(maxf(hi.x, p.x + hx), maxf(hi.y, p.y + hy))
+	var nx := maxi(1, ceili((hi.x - lo.x) / g))
+	var ny := maxi(1, ceili((hi.y - lo.y) / g))
+	var cells := PackedByteArray()
+	cells.resize(nx * ny)
+	for p in pts:
+		var x0 := clampi(floori((p.x - hx - lo.x) / g), 0, nx - 1)
+		var x1 := clampi(ceili((p.x + hx - lo.x) / g) - 1, 0, nx - 1)
+		var y0 := clampi(floori((p.y - hy - lo.y) / g), 0, ny - 1)
+		var y1 := clampi(ceili((p.y + hy - lo.y) / g) - 1, 0, ny - 1)
+		for iy in range(y0, y1 + 1):
+			for ix in range(x0, x1 + 1):
+				cells[iy * nx + ix] = 1
+	# strips front to back, each its runs across; the same runs one after another make one rectangle
+	var rects: Array = []
+	var open: Array = []
+	var start := 0
+	for iy in ny + 1:
+		var runs: Array = []
+		if iy < ny:
+			var ix := 0
+			while ix < nx:
+				if cells[iy * nx + ix] == 1:
+					var j := ix
+					while j < nx and cells[iy * nx + j] == 1:
+						j += 1
+					runs.append(Vector2i(ix, j))
+					ix = j
+				else:
+					ix += 1
+		if iy == 0:
+			open = runs
+		elif runs != open or iy == ny:
+			for r in open:
+				var a := Vector2(lo.x + (r as Vector2i).x * g, lo.y + start * g)
+				var b := Vector2(lo.x + (r as Vector2i).y * g, lo.y + iy * g)
+				rects.append(PackedVector2Array([a, Vector2(b.x, a.y), b, Vector2(a.x, b.y)]))
+			open = runs
+			start = iy
+	# all joined
+	var polys: Array = []
+	for r in rects:
+		var cur: PackedVector2Array = r
+		var rest: Array = []
+		for p in polys:
+			if Geometry2D.is_polygon_clockwise(p):
+				rest.append(p)
+				continue
+			var joined: Array = Geometry2D.merge_polygons(cur, p)
+			var outer: Array = joined.filter(func(q): return not Geometry2D.is_polygon_clockwise(q))
+			if outer.size() == 1:
+				cur = outer[0]
+				for q in joined:
+					if Geometry2D.is_polygon_clockwise(q):
+						rest.append(q)   # (a hole it closed: kept, to be cut open below)
+			else:
+				rest.append(p)
+		rest.append(cur)
+		polys = rest
+	var outers: Array = polys.filter(func(q): return not Geometry2D.is_polygon_clockwise(q))
+	var holes: Array = polys.filter(func(q): return Geometry2D.is_polygon_clockwise(q))
+	if holes.is_empty():
+		return outers
+	var out: Array = []
+	for o in outers:
+		var mine: Array = holes.filter(func(h): return Geometry2D.is_point_in_polygon((h as PackedVector2Array)[0], o))
+		if mine.is_empty():
+			out.append(o)
+			continue
+		# cut down the middle of its first hole: each half is open, and the holes are taken out of each half
+		var hx0 := 0.0
+		for q in mine[0]:
+			hx0 += q.x / (mine[0] as PackedVector2Array).size()
+		var big := 1.0e5
+		for half in [PackedVector2Array([Vector2(-big, -big), Vector2(hx0, -big), Vector2(hx0, big), Vector2(-big, big)]),
+				PackedVector2Array([Vector2(hx0, -big), Vector2(big, -big), Vector2(big, big), Vector2(hx0, big)])]:
+			var parts: Array = Geometry2D.intersect_polygons(o, half)
+			for h in mine:
+				var cut: Array = []
+				for p in parts:
+					if Geometry2D.is_polygon_clockwise(p):
+						continue
+					cut.append_array(Geometry2D.clip_polygons(p, h))
+				parts = cut
+			for p in parts:
+				if not Geometry2D.is_polygon_clockwise(p):
+					out.append(p)
+	return out

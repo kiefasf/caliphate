@@ -5931,16 +5931,149 @@ func _boxes(u, z: float) -> Dictionary:
 	return out
 
 
+## A group deeper than one box (a Column, a deep block, a shape) has rows of boxes, each about as deep as it is wide, so
+## every block is the same size and height on the screen whatever the group's depth; a shape's boxes are cut to the
+## shape's own outline (your words, 17 Dec 2026, of a Wedge drawn as three huge blocks: "fix the shadows as well, so they
+## adapt to every scenario. also makin arrangements causes the zoomed out to look like this"). "s" is the whole
+## symbol's depth, "bs" one row's, "mask" the shape's outline (empty for the Line and the Column).
 func _boxes_now(u, z: float) -> Dictionary:
-	var w: float = maxf(u.width(), Rules.size_of(u.type, maxi(roundi(u.max_men), 1), u.shape()).x)
+	var foot := _full_footprint(u)
+	var w: float
+	var dep: float
+	if foot.is_empty():
+		w = maxf(u.width(), Rules.size_of(u.type, maxi(roundi(u.max_men), 1), u.shape()).x)
+		dep = u.depth()
+	else:
+		w = foot["size"].x
+		dep = foot["size"].y
 	# never under 20 m on the ground: closer in, the symbols are only fading out over the men,
 	# and more, smaller boxes cost frames (Game Design 3.6)
-	var s: float = maxf(MAP_PX / minf(z, 1.2), u.depth())
-	var n: int = maxi(1, roundi(w / s))
-	var bw: float = maxf(w / n, s) if n == 1 else w / n
-	var front: float = u.depth() * 0.5
+	var b0: float = MAP_PX / minf(z, 1.2)
+	var s: float = maxf(b0, dep)
+	var rows: int = 1 if Rules.KINDS[u.type]["cav"] else maxi(1, roundi(s / b0))
+	var bs: float = s / rows
+	var n: int = maxi(1, roundi(w / bs))
+	var bw: float = (maxf(w / n, s) if n == 1 else w / n) if rows == 1 else w / n
+	var front: float = dep * 0.5
 	var tenths := clampi(ceili(u.men / maxf(u.max_men, 1.0) * MAP_STEPS - 0.001), 1, MAP_STEPS)
-	return {"s": s, "n": n, "bw": bw, "front": front, "d": s * tenths / MAP_STEPS, "fill": float(tenths) / MAP_STEPS}
+	return {"s": s, "n": n, "bw": bw, "front": front, "d": s * tenths / MAP_STEPS, "fill": float(tenths) / MAP_STEPS,
+		"rows": rows, "bs": bs, "mask": foot.get("mask", [])}
+
+
+## A shape's outline as it was built (all its men), in the symbol's frame (x forward, y along the line), centred: strips
+## of the ground its men stand on, 1 m apart front to back, as rectangles (the same strips one after another joined).
+## {} for the Line, the Column and riders.
+var _foot_held := {}
+
+func _full_footprint(u) -> Dictionary:
+	if not Shapes.listed(u.formation) or Rules.KINDS[u.type]["cav"]:
+		return {}
+	var nf: int = (u.free["pos"] as PackedVector2Array).size() if u.formation == "free" and u.free.has("pos") else 0
+	var key := [u.formation, u.shape_n, u.shape_ranks, u.type, nf]
+	var held: Array = _foot_held.get(u.id, [])
+	if not held.is_empty() and held[0] == key:
+		return held[1]
+	var sh: Dictionary
+	if u.formation == "free":
+		if nf == 0:
+			return {}
+		sh = Shapes.cut(u.free, PackedInt32Array(range(nf)), u.type, false)
+	else:
+		var built := maxi(u.shape_n, 1)
+		sh = Shapes.listed_from(u.formation, u.type, built, PackedInt32Array(range(built)), u.shape_ranks)
+	var kd: Dictionary = Rules.KINDS[u.type]
+	var hx: float = float(kd["rank_depth"]) * 0.5 + 0.3   # each man's ground, forward (a little over, so no gaps)
+	var hy: float = float(kd["frontage"]) * 0.5 + 0.3
+	var pts := PackedVector2Array()
+	var lo := Vector2(INF, INF)
+	var hi := -lo
+	for p in sh["pos"]:
+		var q := Vector2(-(p as Vector2).y, (p as Vector2).x)   # (places: x right, y back; the symbol: x forward, y right)
+		pts.append(q)
+		lo = Vector2(minf(lo.x, q.x - hx), minf(lo.y, q.y - hy))
+		hi = Vector2(maxf(hi.x, q.x + hx), maxf(hi.y, q.y + hy))
+	var g := 1.0
+	var nx := maxi(1, ceili((hi.x - lo.x) / g))
+	var ny := maxi(1, ceili((hi.y - lo.y) / g))
+	var cells := PackedByteArray()
+	cells.resize(nx * ny)
+	for q in pts:
+		var x0 := clampi(floori((q.x - hx - lo.x) / g), 0, nx - 1)
+		var x1 := clampi(ceili((q.x + hx - lo.x) / g) - 1, 0, nx - 1)
+		var y0 := clampi(floori((q.y - hy - lo.y) / g), 0, ny - 1)
+		var y1 := clampi(ceili((q.y + hy - lo.y) / g) - 1, 0, ny - 1)
+		for ix in range(x0, x1 + 1):
+			for iy in range(y0, y1 + 1):
+				cells[ix * ny + iy] = 1
+	var mid := (lo + hi) * 0.5
+	var mask: Array = []
+	var open: Array = []   # [the strip's runs, where it starts] while the same runs go on
+	var start := 0
+	for ix in nx + 1:
+		var runs: Array = []
+		if ix < nx:
+			var iy := 0
+			while iy < ny:
+				if cells[ix * ny + iy] == 1:
+					var j := iy
+					while j < ny and cells[ix * ny + j] == 1:
+						j += 1
+					runs.append(Vector2i(iy, j))
+					iy = j
+				else:
+					iy += 1
+		if ix == 0:
+			open = runs
+			start = 0
+		elif runs != open or ix == nx:
+			for r in open:
+				mask.append(Rect2(Vector2(lo.x + start * g, lo.y + (r as Vector2i).x * g) - mid, Vector2((ix - start) * g, ((r as Vector2i).y - (r as Vector2i).x) * g)))
+			open = runs
+			start = ix
+	var out := {"size": Vector2(hi.y - lo.y, hi.x - lo.x), "mask": mask}
+	_foot_held[u.id] = [key, out]
+	return out
+
+
+## A box cut to a shape's outline: the parts of it the shape covers, each one polygon (strips side by side joined).
+func _clip_to_mask(sq: Rect2, mask: Array) -> Array:
+	var bits: Array = []
+	for m in mask:
+		var r: Rect2 = sq.intersection(m)
+		if r.size.x > 0.01 and r.size.y > 0.01:
+			bits.append(PackedVector2Array([r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)]))
+	var out: Array = []
+	for b in bits:
+		var merged: Array = [b]
+		var rest: Array = []
+		for o in out:
+			var joined: Array = Geometry2D.merge_polygons(merged[0], o)
+			if joined.size() == 1:
+				merged = joined
+			else:
+				rest.append(o)
+		rest.append(merged[0])
+		out = rest
+	# (a hole left in a box, the middle of a Hollow Square bigger than a box can be: drawn filled)
+	var kept: Array = []
+	for p in out:
+		var hole := false
+		for o in out:
+			if not is_same(o, p) and _poly_area(o) > _poly_area(p) and Geometry2D.is_point_in_polygon((p as PackedVector2Array)[0], o):
+				hole = true
+				break
+		if not hole:
+			kept.append(p)
+	return kept
+
+
+func _poly_area(p: PackedVector2Array) -> float:
+	var a := 0.0
+	for k in p.size():
+		var p0: Vector2 = p[k]
+		var p1: Vector2 = p[(k + 1) % p.size()]
+		a += p0.x * p1.y - p1.x * p0.y
+	return absf(a) * 0.5
 
 
 ## Map view: where the symbols are drawn, nudged from where the groups stand so no two overlap
@@ -5961,7 +6094,24 @@ func _symbol_shape(u, z: float, lift: float) -> PackedVector2Array:
 	var front: float = b["front"]
 	var pts := PackedVector2Array()
 	var up := Vector2(0.0, lift * _flip())
-	for c in [Vector2(front, -half), Vector2(front, half), Vector2(front - s, half), Vector2(front - s, -half)]:
+	# (a shape: round what it covers, so a Wedge's empty corners don't hold its neighbours off; 17 Dec 2026)
+	var corners: Array = [Vector2(front, -half), Vector2(front, half), Vector2(front - s, half), Vector2(front - s, -half)]
+	if not (b["mask"] as Array).is_empty():
+		corners = []
+		for m in b["mask"]:
+			var r: Rect2 = m
+			corners.append_array([r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)])
+		var hull := Geometry2D.convex_hull(PackedVector2Array(corners))
+		corners = Array(hull).slice(0, hull.size() - 1)
+		var pts2 := PackedVector2Array()
+		for c in corners:
+			var p: Vector2 = u.pos + (c as Vector2).rotated(u.angle)
+			pts2.append(p)
+			if lift > 0.0:
+				pts2.append(p - up)
+		var h2 := Geometry2D.convex_hull(pts2)
+		return h2.slice(0, h2.size() - 1)
+	for c in corners:
 		var p: Vector2 = u.pos + c.rotated(u.angle)
 		pts.append(p)
 		if lift > 0.0:
@@ -6027,7 +6177,7 @@ func _settle_symbols(z: float) -> void:
 		if u.state != "gone" and u.spotted and not u.col and not _standing_column(u) and not _riders_strung_out(u):   # (riders drawn where their men are, a circle a small group, are not nudged either: their circles meet the enemy's symbol and stop at its edge, so they touch at every zoom; 13 Dec 2026. Running groups too: an enemy is never drawn inside one. A column is drawn at its true size: nothing to nudge)
 			var lift := 0.0
 			if tilt < 0.999:
-				lift = float(_boxes(u, z)["s"]) * 0.45 / tilt
+				lift = float(_boxes(u, z)["bs"]) * 0.45 / tilt   # (one block's height, whatever the group's depth)
 			var sh := _symbol_shape(u, z, lift)
 			var r := Rect2(sh[0], Vector2.ZERO)
 			for p in sh:
@@ -6190,14 +6340,14 @@ func _draw_symbol(u, z: float, shadow: bool) -> void:
 	var tilt := _tilt()
 	var lift := 0.0   # the block's height, in world units along y (screen up)
 	if tilt < 0.999:
-		lift = s * z * 0.45 / (z * tilt)
+		lift = float(b["bs"]) * 0.45 / tilt   # (a block's height is its own size, never the whole group's depth: 17 Dec 2026)
 	var total := bw * n
 	var known: bool = u.side == me or u.identified
 	var cav: bool = Rules.KINDS[u.type]["cav"] and known   # (riders not yet made out: plain boxes)
 	if routing:
 		_draw_symbol_running(u, shadow, at, s, n, bw, front, total, col, a, px)
 		return
-	_draw_pieces(u, shadow, at, lift, s, n, bw, front, total, fill, col, a, px, cav, known)
+	_draw_pieces(u, shadow, at, lift, s, n, bw, front, total, fill, col, a, px, cav, known, b)
 
 
 ## The symbol as real pieces (7 Dec 2026; your words: "they don't look real. They just look
@@ -6220,9 +6370,9 @@ func _draw_symbol(u, z: float, shadow: bool) -> void:
 ## marks itself must still be floating even though the box or cylinders have been eaten. They
 ## must always be in their original size."): cut into what is left, and where its piece is eaten
 ## away, the rest of it floats over the gap as before.
-func _draw_pieces(u, shadow: bool, at: Vector2, lift: float, s: float, n: int, bw: float, front: float, total: float, fill: float, col: Color, a: float, px: float, cav: bool, known: bool) -> void:
+func _draw_pieces(u, shadow: bool, at: Vector2, lift: float, s: float, n: int, bw: float, front: float, total: float, fill: float, col: Color, a: float, px: float, cav: bool, known: bool, b: Dictionary) -> void:
 	var back := front - s
-	var pieces: Array = _piece_shapes(u, s, n, bw, back, total, fill, cav)
+	var pieces: Array = _piece_shapes(u, s, n, bw, back, total, fill, cav, b["rows"], b["bs"], b["mask"])
 	var fl := _flip()
 	var rot: float = u.angle
 	var base: Color = SIDE_STRONG[u.side]
@@ -6247,7 +6397,7 @@ func _draw_pieces(u, shadow: bool, at: Vector2, lift: float, s: float, n: int, b
 	c.fill(tint)
 	RenderingServer.canvas_item_add_triangle_array(ci, mesh["i"], v, c, mesh["u"])
 	if fill < 0.999 and known:
-		_draw_floating_signs(u, pieces, at - Vector2(0.0, lift * fl), rot, s, n, bw, back, total, cav, a, px)
+		_draw_floating_signs(u, pieces, at - Vector2(0.0, lift * fl), rot, s, n, bw, back, total, cav, a, px, b["rows"], b["bs"], b["mask"])
 
 
 ## A group's pieces as one mesh in its own frame, ready for the piece shader: each piece's side
@@ -6349,17 +6499,40 @@ func _piece_side(v: PackedVector2Array, uv: PackedVector2Array, idx: PackedInt32
 ## (the box, or the circle's own square), round, which piece]. Kept while nothing changes.
 var _piece_cache := {}
 
-func _piece_shapes(u, s: float, n: int, bw: float, back: float, total: float, fill: float, cav: bool) -> Array:
+func _piece_shapes(u, s: float, n: int, bw: float, back: float, total: float, fill: float, cav: bool, rows := 1, bs := -1.0, mask: Array = []) -> Array:
+	if bs < 0.0:
+		bs = s
 	# a drum's outline has as many corners as it needs on the screen (fewer far out)
-	var segs := 2 * clampi(roundi(minf(s, bw) * 0.46 * _zoom() * 0.45), 5, 14)
-	var key := [s, n, bw, back, total, fill, cav, segs, rounded]
+	var segs := 2 * clampi(roundi(minf(bs, bw) * 0.46 * _zoom() * 0.45), 5, 14)
+	var key := [s, n, bw, back, total, fill, cav, segs, rounded, rows, bs, mask.size(), u.formation, u.shape_n]
 	var held: Array = _piece_cache.get(u.id, [])
 	if not held.is_empty() and held[0] == key:
 		return held[1]
 	var out: Array = []
 	var shape := PackedVector2Array()
 	if fill < 0.999:
-		shape = _bitten_group(back, s, total, n, fill, u.id)
+		shape = _bitten_group(back, s, total, n, _shape_fill(u, back, s, total, n, fill, mask), u.id)
+	if rows > 1 or not mask.is_empty():
+		# rows of blocks, each cut to the shape's outline; slivers too small to see left out
+		for r in rows:
+			for i in n:
+				var sq := Rect2(back + bs * r, -total * 0.5 + bw * i, bs, bw)
+				var whole: Array
+				if mask.is_empty():
+					whole = [_round_rect(sq, minf(bs, bw) * ROUND_R, maxi(segs / 4, 3)) if rounded else PackedVector2Array([sq.position, Vector2(sq.end.x, sq.position.y), sq.end, Vector2(sq.position.x, sq.end.y)])]
+				else:
+					whole = _clip_to_mask(sq, mask)
+				for poly in whole:
+					if _poly_area(poly) < sq.get_area() * 0.04:
+						continue
+					if shape.is_empty():
+						out.append([poly, sq, false, r * n + i])
+					else:
+						for part in Geometry2D.intersect_polygons(poly, shape):
+							if part.size() >= 3:
+								out.append([part, sq, false, r * n + i])
+		_piece_cache[u.id] = [key, out]
+		return out
 	for i in n:
 		var y := -total * 0.5 + bw * i
 		var poly := PackedVector2Array()
@@ -6385,6 +6558,31 @@ func _piece_shapes(u, s: float, n: int, bw: float, back: float, total: float, fi
 					out.append([part, sq, cav, i])
 	_piece_cache[u.id] = [key, out]
 	return out
+
+
+## How deep to bite a shape's symbol so that what is left of its outline is `fill` of it (the bites are measured on the
+## box round it, and a Wedge's narrow tip loses less than a Line's front would): the men left, exactly, as the Line.
+func _shape_fill(u, back: float, s: float, total: float, n: int, fill: float, mask: Array) -> float:
+	if mask.is_empty() or fill >= 0.999:
+		return fill
+	var whole := 0.0
+	for m in mask:
+		whole += (m as Rect2).get_area()
+	var lo := 0.0
+	var hi := 1.0
+	for it in 14:
+		var mid := (lo + hi) * 0.5
+		var bite := _bitten_group(back, s, total, n, mid, u.id)
+		var kept := 0.0
+		for m in mask:
+			var r: Rect2 = m
+			for part in Geometry2D.intersect_polygons(PackedVector2Array([r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)]), bite):
+				kept += _poly_area(part)
+		if kept / maxf(whole, 0.001) < fill:
+			lo = mid
+		else:
+			hi = mid
+	return (lo + hi) * 0.5
 
 
 const ROUND_R := 0.26   # a rounded piece's corner radius, of its size (as ROUND in shaders/piece.gdshader)
@@ -6414,7 +6612,9 @@ func _piece_uvs(poly: PackedVector2Array, sq: Rect2, face: int, sgn: int, pack: 
 
 ## Where a piece has been eaten away, the rest of its sign floats over the gap, light, as big as
 ## it was on the whole piece.
-func _draw_floating_signs(u, pieces: Array, top: Vector2, rot: float, s: float, n: int, bw: float, back: float, total: float, cav: bool, a: float, px: float) -> void:
+func _draw_floating_signs(u, pieces: Array, top: Vector2, rot: float, s: float, n: int, bw: float, back: float, total: float, cav: bool, a: float, px: float, rows := 1, bs := -1.0, mask: Array = []) -> void:
+	if bs < 0.0:
+		bs = s
 	var light := Color(0.97, 0.94, 0.85, a * 0.85)
 	_cv.draw_set_transform(top, rot, Vector2.ONE)
 	if cav:
@@ -6430,9 +6630,10 @@ func _draw_floating_signs(u, pieces: Array, top: Vector2, rot: float, s: float, 
 				_cv.draw_circle(c, minf(s, bw) * 0.46 * 0.30, light)
 		_cv.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		return
-	var lw := maxf(2.0 * px, minf(s, bw) * 0.124)
-	for i in n:
-		var r := Rect2(back, -total * 0.5 + bw * i, s, bw)
+	var lw := maxf(2.0 * px, minf(bs, bw) * 0.124)
+	for k in rows * n:
+		var i := k   # (the piece: its row times n, and its place along the row)
+		var r := Rect2(back + bs * (k / n), -total * 0.5 + bw * (k % n), bs, bw)
 		var inset := r.grow(-minf(r.size.x, r.size.y) * 0.22)
 		var strokes: Array = []
 		if u.type == "archers":
@@ -6447,8 +6648,20 @@ func _draw_floating_signs(u, pieces: Array, top: Vector2, rot: float, s: float, 
 		for pc in pieces:
 			if int(pc[3]) == i:
 				mine.append(pc[0])
+		var whole: Array = []   # (a shape: the sign only where the box is on the shape's ground)
+		if not mask.is_empty():
+			for wp in _clip_to_mask(r, mask):
+				if _poly_area(wp) >= r.get_area() * 0.04:
+					whole.append(wp)
+			if whole.is_empty():
+				continue
 		for st in strokes:
 			var parts: Array = [PackedVector2Array(st)]
+			if not whole.is_empty():
+				var inside: Array = []
+				for wp in whole:
+					inside.append_array(Geometry2D.intersect_polyline_with_polygon(PackedVector2Array(st), wp))
+				parts = inside
 			for poly in mine:
 				var outside: Array = []
 				for part in parts:
@@ -7029,7 +7242,7 @@ func _draw_labels(z: float, names: bool) -> void:
 ## (worked out afresh only when the group, the zoom or the tilt has changed: it is asked every frame)
 var _tag_cache := {}   # group id -> [what it depended on, the tag]
 func _tag(u, z: float) -> Dictionary:
-	var key := [u.pos, u.angle, u.men, u.ranks, z, _tilt(), map_off.get(u.id, Vector2.ZERO), u.name, u.identified, me, commander(u), seat]
+	var key := [u.pos, u.angle, u.men, u.ranks, z, _tilt(), map_off.get(u.id, Vector2.ZERO), u.name, u.identified, me, commander(u), seat, u.formation, u.shape_ver, u.wide]   # (its shape too: a Wedge's tag stood where its Line's had, on the Wedge's tip; 17 Dec 2026)
 	var c = _tag_cache.get(u.id)
 	if c != null and c[0] == key:
 		return (c[1] as Dictionary).duplicate()
@@ -7057,7 +7270,7 @@ func _tag_fresh(u, z: float) -> Dictionary:
 		for q in [Vector2(b["front"], -half), Vector2(b["front"], half), Vector2(b["front"] - b["s"], -half), Vector2(b["front"] - b["s"], half)]:
 			top = minf(top, (u.pos + map_off.get(u.id, Vector2.ZERO) + (q as Vector2).rotated(u.angle)).y * fl)
 		if _tilt() < 0.999:
-			top -= b["s"] * 0.45 / _tilt()   # (the block stands up from the ground: above its lifted top)
+			top -= b["bs"] * 0.45 / _tilt()   # (the block stands up from the ground: above its lifted top)
 	var anchor := Vector2(u.pos.x, (minf(top, u.pos.y * fl - 8.0 / z) + 18.0 / z) * fl)
 	var sw := _text_w(text, fs)
 	# side by side in the line, groups are often narrower on screen than their full name:
