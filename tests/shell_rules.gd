@@ -1,14 +1,15 @@
 extends SceneTree
-## The shield shell (Game Design 7.4; your specification of 13 Dec 2026, Parts 4 and 6, built 15 Dec 2026), each
+## Shield selections (Game Design 7.4; your specification of 13 Dec 2026, Parts 4 and 6, built 15 Dec 2026; so named 16
+## Dec 2026), each
 ## situation set up straight away:
 ## 1. Who may: under 100 men, or too thin for a core, refused; the order goes by messenger.
-## 2. A U shell (left, front, right), outward: the men on the sides face out, the front men forward; out of the
+## 2. A U selection (left, front, right), outward: the men on the sides face out, the front men forward; out of the
 ##    Effective Rows go the turned men and the two side files.
-## 3. Struck on its left side by an enemy: the shell men take him on their front, at HOLD (0.5), not the side rate.
-##    Struck from behind (no shell there): the full rear rate.
-## 4. Archers on its right: the right shell's men hold their shields to them (fewer hit).
-## 5. Facing one enemy: the men turn to his centre, and turn again as he moves; he runs: the shell is lowered.
-## 6. It marches with the group, every man in the block; falling back lowers it; opening Split lowers it.
+## 3. Struck on its left side by an enemy: the turned men take him on their front, at HOLD (0.5), not the side rate.
+##    Struck from behind (none turned there): the full rear rate.
+## 4. Archers on its right: the right file's men hold their shields to them (fewer hit).
+## 5. Facing one enemy: the men turn to his centre, and turn again as he moves; he runs: that selection goes OFF, kept.
+## 6. It marches with the group, every man in the block; opening Split and falling back put it OFF, kept.
 
 const BattlefieldScript = preload("res://scripts/battle/battlefield.gd")
 const BattleScript = preload("res://scripts/battle/battle.gd")
@@ -68,7 +69,7 @@ func _free(s: Array) -> void:
 
 
 func _order(b, u, legs: Array, target := -1) -> void:
-	b.command({"kind": "shell", "unit": u.id, "legs": Shell.pack(legs), "target": target})
+	b.command({"kind": "shell", "unit": u.id, "legs": Shell.to_edges(legs, Shell.grid(u)), "target": target})
 	b.advance(Rules.ORDER_DELAY + _said(b) + 0.3)
 
 
@@ -90,9 +91,9 @@ func _run() -> void:
 	# 1. who may
 	var small_men: float = u.men
 	u.men = 90.0
-	_check(Shell.why_not(u) != "", "90 men: no shell (%s)" % Shell.why_not(u))
+	_check(Shell.why_not(u) != "", "90 men: none (%s)" % Shell.why_not(u))
 	u.men = small_men
-	_check(Shell.why_not(u) == "", "400 men, 40 x 10: a shell may be drawn")
+	_check(Shell.why_not(u) == "", "400 men, 40 x 10: one may be drawn")
 	_check(not Shell.core_left(u, [{"line": "row", "at": 0, "a": 0, "b": 39}, {"line": "file", "at": 39, "a": 0, "b": 9}, {"line": "row", "at": 9, "a": 39, "b": 0}, {"line": "file", "at": 0, "a": 9, "b": 0}]) == false, "a closed ring leaves a core (%d of 400 in it)" % Shell.men(u, [{"line": "row", "at": 0, "a": 0, "b": 39}, {"line": "file", "at": 39, "a": 0, "b": 9}, {"line": "row", "at": 9, "a": 39, "b": 0}, {"line": "file", "at": 0, "a": 9, "b": 0}]).size())
 	# 1b. any men, the middle too, turning anywhere (your words, 15 Dec 2026): a stroke along row 6 from file 10 to file
 	# 25, turned at that man and on up file 25 to rank 2. Outward: row 6 of 10 (the back half) faces the back, file 25
@@ -104,16 +105,16 @@ func _run() -> void:
 	ok_mid = ok_mid and is_equal_approx(absf(float(mid_m[6 * g0.x + 12])), PI) and is_equal_approx(float(mid_m[4 * g0.x + 25]), PI / 2.0)
 	ok_mid = ok_mid and absf(wrapf(float(mid_m[6 * g0.x + 25]) - PI * 0.75, -PI, PI)) < 0.01
 	_check(ok_mid, "the middle: a row and a file turned within it, %d men; row 6 faces the back, file 25 right, the man where they turn %d°" % [mid_m.size(), roundi(rad_to_deg(float(mid_m.get(6 * g0.x + 25, 0.0))))])
-	var pk: Array = Shell.unpack(Shell.pack(mid_legs))
-	_check(pk == mid_legs, "the order carries it whole")
-	# 2. a U shell, outward
+	var pk: Array = Shell.legs_now(u, Shell.to_edges(mid_legs, Shell.grid(u)))
+	_check(pk == mid_legs, "kept from the nearer edges, it comes back whole (%s)" % str(Shell.to_edges(mid_legs, Shell.grid(u))))
+	# 2. a U selection, outward
 	var rows0: float = b.eff_rows(u)
-	b.command({"kind": "shell", "unit": u.id, "legs": Shell.pack(U_LEGS), "target": -1})
+	b.command({"kind": "shell", "unit": u.id, "legs": Shell.to_edges(U_LEGS, Shell.grid(u)), "target": -1})
 	b.advance(0.2)
-	_check(u.shell.is_empty() and b.order_on_way(u, "shell") != null, "the order is on its way first")
+	_check(u.sels.is_empty() and b.order_on_way(u, "shell") != null, "the order is on its way first")
 	b.advance(Rules.ORDER_DELAY + _said(b) + 0.3)
-	var m: Dictionary = Shell.men(u, u.shell)
-	_check(u.shell.size() == 3 and m.size() == 40 + 2 * 9, "it arrives: the shell holds %d men (40 + 9 + 9)" % m.size())
+	var m: Dictionary = b.shield_men(u)
+	_check(u.sels.size() == 1 and u.sels[0]["legs"].size() == 3 and m.size() == 40 + 2 * 9, "it arrives: the selection holds %d men (40 + 9 + 9)" % m.size())
 	_check(absf(_face(b, u, 40 * 5) + PI / 2.0) < 0.01 and absf(_face(b, u, 40 * 5 + 39) - PI / 2.0) < 0.01 and absf(_face(b, u, 20)) < 0.01, "the left file faces left, the right file right, the front forward (%.2f, %.2f, %.2f)" % [_face(b, u, 200), _face(b, u, 239), _face(b, u, 20)])
 	var want: float = (400.0 - 18.0) / 38.0
 	_check(absf(b.eff_rows(u) - want) < 0.01, "Effective Rows %.2f: without the 18 turned men and the 2 side files ((400 - 18) / 38 = %.2f; %.2f before)" % [b.eff_rows(u), want, rows0])
@@ -200,7 +201,7 @@ func _run() -> void:
 	await _order(b, u, [{"line": "file", "at": 39, "a": 0, "b": 9}], e.id)
 	var i_r: int = 5 * 40 + 39
 	var want_a: float = wrapf((e.pos - (u.pos + Vector2(u.w * 0.5 - 0.5, -u.d * 0.5 + 5.5 * 1.5).rotated(u.angle + PI / 2.0))).angle() - u.angle, -PI, PI)
-	_check(u.shell_target == e.id and absf(_face(b, u, i_r) - want_a) < 0.02, "facing him: the right file turns to his centre (%.2f, %.2f)" % [_face(b, u, i_r), want_a])
+	_check(int(u.sels[0]["target"]) == e.id and absf(_face(b, u, i_r) - want_a) < 0.02, "facing him: the right file turns to his centre (%.2f, %.2f)" % [_face(b, u, i_r), want_a])
 	var f0: float = _face(b, u, i_r)
 	e.pos += u.facing() * 120.0
 	b.advance(0.5)
@@ -208,7 +209,7 @@ func _run() -> void:
 	e.state = "routing"
 	e.fleeing = true
 	b.advance(0.3)
-	_check(u.shell.is_empty() and absf(_face(b, u, i_r)) < 0.01, "he runs: the shell is lowered, they face the front again")
+	_check(u.sels.size() == 1 and not u.sels[0]["on"] and absf(_face(b, u, i_r)) < 0.01, "he runs: that selection goes OFF, kept, and they face the front again")
 	_free(s)
 
 	# 6. on the march; falling back; Split
@@ -224,16 +225,18 @@ func _run() -> void:
 	for i in u.count():
 		var at: Vector2 = u.pos + Vector2(pl[i * 3], pl[i * 3 + 1]).rotated(u.angle + PI / 2.0)
 		worst = maxf(worst, at.distance_to(Vector2(mm[i * 3], mm[i * 3 + 1])))
-	_check(not u.shell.is_empty() and worst < 1.5, "it marches with the group, the shell kept, every man within %.2f m of his place" % worst)
+	_check(b.has_shields(u) and worst < 1.5, "it marches with the group, the selection up, every man within %.2f m of his place" % worst)
 	b.begin_split(u, 2)
 	b.cancel_split()
 	b.advance(Rules.ORDER_DELAY + _said(b) + 0.3)
-	_check(u.shell.is_empty(), "opening Split lowers the shell")
-	await _order(b, u, U_LEGS)
+	_check(not b.has_shields(u) and u.sels.size() == 1, "opening Split puts it OFF, kept")
+	b.command({"kind": "shell_on", "unit": u.id, "sel": int(u.sels[0]["id"]), "on": true})
+	b.advance(Rules.ORDER_DELAY + _said(b) + 0.3)
+	_check(b.has_shields(u), "ON again")
 	u.stance = "hold"
 	u.state = "routing"
 	b.advance(0.3)
-	_check(u.shell.is_empty(), "falling back lowers the shell")
+	_check(not b.has_shields(u) and u.sels.size() == 1 and not u.sels[0]["on"], "falling back puts it OFF, kept")
 	_free(s)
 	quit()
 

@@ -1,5 +1,5 @@
 extends SceneTree
-## The shield shell in pictures (7.4): the Shield tab; drawing a U along the left, front and right edges (turning
+## Shield selections in pictures (7.4): the Shield tab; drawing a U along the left, front and right edges (turning
 ## each corner with a right-click); facing an enemy; the shell up, the men turned.
 ## Run: --path . --script res://tests/shell_shots.gd -- <folder>
 
@@ -101,7 +101,7 @@ func _run() -> void:
 	b.confirm_shell()
 	b.dbg_mouse = Vector2.INF
 	b.advance(12.0)
-	print("shell: ", u.shell.size(), " legs, ", b.events.slice(-2))
+	print("selections: ", u.sels.size(), ", ", b.events.slice(-2))
 	cam.position = u.pos + Vector2.from_angle(u.angle + PI / 2.0) * u.w * 0.12
 	cam._set_zoom(22.0)
 	await _shot(out, "h4_up")

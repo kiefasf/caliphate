@@ -537,7 +537,7 @@ func _col_waiting(u, a: PackedFloat32Array) -> void:
 ## faces, against the group's facing. Laid out again only when the shape changes.
 func _send_layout(u, n: int) -> void:
 	var reforming: bool = u.reform_t < 1.0 and u.reform_from > 0 and u.state != "routing"
-	var key := [u.type, n, u.shape(), u.bend, u.hollow, u.wrap, u.wrap_on, u.held, u.turn, u.both, u.reform_from, u.reform_t if reforming else 1.0, snappedf(u.dent, 0.01), u.dent_x0, u.dent_x1, u.shell, _shell_aim(u)]
+	var key := [u.type, n, u.shape(), u.bend, u.hollow, u.wrap, u.wrap_on, u.held, u.turn, u.both, u.reform_from, u.reform_t if reforming else 1.0, snappedf(u.dent, 0.01), u.dent_x0, u.dent_x1, _shell_key(u)]
 	if _layout.get(u.id) == key:
 		return
 	_layout[u.id] = key
@@ -560,7 +560,7 @@ func local_places(u, n: int, reforming: bool) -> PackedFloat32Array:
 	var front_ly: float = -s.y * 0.5 + rd * 0.5
 	var back_from: int = rows - rows / 2 if u.both else 1 << 30
 	var close_len: float = Rules.u_close_len(half_w, front_ly, s.y, fr, bend, u.hollow, u.wrap_on, rd, u.held) if u.wrap > 0.0 and bend > 0.0 else 0.0
-	var shell: Dictionary = Shell.men(u, u.shell, battle.shell_target_of(u)) if not u.shell.is_empty() and n == u.count() else {}
+	var shell: Dictionary = battle.shield_men(u) if n == u.count() else {}
 	var out := PackedFloat32Array()
 	out.resize(n * 3)
 	for i in n:
@@ -585,7 +585,7 @@ func local_places(u, n: int, reforming: bool) -> PackedFloat32Array:
 			ly = q.y
 			face += q.z
 		if shell.has(i):
-			face = float(shell[i])   # a man of the shield shell: out from his edge, or toward the enemy it faces (7.4, Part 4)
+			face = float(shell[i])   # a man of a shield selection: out from his line, or toward the enemy it faces (7.4)
 		if u.dent > 0.0 and lx > u.dent_x0 and lx < u.dent_x1:
 			ly += u.dent   # the files an enemy pushes back, as one block: the stair-step seam (7.3, Part 3)
 		if r >= back_from:
@@ -596,10 +596,14 @@ func local_places(u, n: int, reforming: bool) -> PackedFloat32Array:
 	return out
 
 
-## Where the enemy a shell faces stands, against the group, to half a metre and a degree: its men turn again as
-## either moves (7.4, Part 4).
-func _shell_aim(u) -> Vector2:
-	var t = battle.shell_target_of(u) if not u.shell.is_empty() else null
-	if t == null:
-		return Vector2.ZERO
-	return Vector2(snappedf(wrapf((t.pos - u.pos).angle() - u.angle, -PI, PI), 0.017), snappedf(t.pos.distance_to(u.pos), 0.5))
+## What turns u's men by its shield selections (7.4): those up, their legs, and where each enemy they face stands, against
+## the group, to half a metre and a degree: its men turn again as either moves. Laid out again only when it changes.
+func _shell_key(u) -> Array:
+	var out: Array = []
+	for s in battle.sels_up(u):
+		out.append(s["id"])
+		out.append(s["legs"])
+		var t = battle.unit_by_id(int(s["target"])) if int(s["target"]) >= 0 else null
+		if t != null:
+			out.append(Vector2(snappedf(wrapf((t.pos - u.pos).angle() - u.angle, -PI, PI), 0.017), snappedf(t.pos.distance_to(u.pos), 0.5)))
+	return out

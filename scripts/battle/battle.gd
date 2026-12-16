@@ -383,21 +383,62 @@ func _apply_order(u, o: Dictionary) -> void:
 				u.attack_target = null
 				u.fast = false
 		"shell":
-			# the shield shell (7.4, Part 4): its legs, and the enemy it faces or -1 (out); no legs: lowered
-			var legs: Array = Shell.unpack(o.get("legs", []))
+			# a new shield selection (7.4): its legs from the nearer edges, the enemy it faces or -1 (outward), its colour
+			var legs: Array = Shell.valid(o.get("legs", []))
 			var why: String = Shell.why_not(u)
 			var tg = unit_by_id(int(o.get("target", -1))) if int(o.get("target", -1)) >= 0 else null
 			if legs.is_empty():
-				_shell_off(u, "")
+				pass
 			elif why != "":
-				_add_event_for(u.side, "%s can't make the shell: %s." % [u.name, why])
-			elif not Shell.core_left(u, legs):
-				_add_event_for(u.side, "%s can't make the shell: no men would be left inside it." % u.name)
+				_add_event_for(u.side, "%s can't turn their shields so: %s." % [u.name, why])
+			elif u.sels.size() >= Shell.MAX:
+				_add_event_for(u.side, "%s already keep %d shield selections: delete one first." % [u.name, Shell.MAX])
 			elif tg != null and (tg.side == u.side or not tg.is_active() or tg.state == "routing"):
-				_add_event_for(u.side, "%s can't face that group with the shell: it is gone or running." % u.name)
+				_add_event_for(u.side, "%s can't face that group: it is gone or running." % u.name)
+			elif not _core_with(u, legs):
+				_add_event_for(u.side, "%s can't turn their shields so: no men would be left out of the selections." % u.name)
 			else:
-				u.shell = legs
-				u.shell_target = tg.id if tg != null else -1
+				var c: int = int(o.get("colour", -1))
+				for s in u.sels:
+					if int(s["colour"]) == c:
+						c = -1   # (taken since: the lowest free instead)
+				if c < 0 or c >= Shell.COLOURS.size():
+					c = Shell.free_colour(u)
+				u.sels.append({"id": u.sel_next, "legs": legs, "target": tg.id if tg != null else -1, "on": true, "colour": c})
+				u.sel_next += 1
+		"shell_on":
+			# one selection ON or OFF (your words: "Deactivating keeps the selection saved")
+			var s: Dictionary = Shell.sel_of(u, int(o.get("sel", -1)))
+			if not s.is_empty():
+				if not bool(o.get("on", false)):
+					s["on"] = false
+				elif not s["on"]:
+					var why: String = _sel_why(u, s)
+					if why != "":
+						_add_event_for(u.side, "%s can't raise that shield selection: %s." % [u.name, why])
+					else:
+						s["on"] = true
+		"shell_del":
+			# deleted for good (your words: "clicking `×` deletes that specific bar")
+			var s: Dictionary = Shell.sel_of(u, int(o.get("sel", -1)))
+			if not s.is_empty():
+				u.sels.erase(s)
+				pinned.erase(_pin_key(u, int(s["id"])))
+		"shell_all":
+			# Activate All / Deactivate All, for this group (one order, one messenger, to each group chosen)
+			var want: bool = bool(o.get("on", false))
+			var refused := ""
+			for s in u.sels:
+				if not want:
+					s["on"] = false
+				elif not s["on"]:
+					var why: String = _sel_why(u, s)
+					if why == "":
+						s["on"] = true
+					elif refused == "":
+						refused = why
+			if refused != "":
+				_add_event_for(u.side, "%s can't raise every shield selection: %s." % [u.name, refused])
 		"both":
 			u.both = bool(o["on"])
 		"stance":
@@ -597,6 +638,7 @@ func _arrange(u, ranks: int) -> void:
 		u.d = u.depth()
 		_add_event_for(u.side, "%s have no room to stand %d deep: another group is in the way." % [u.name, ranks])
 		return
+	sels_clear(u)   # (new ranks, another grid: your words, "clear the saved horizontal bar list and pinned highlights")
 	var so := Rules.size_of(u.type, u.count(), old)
 	var sn := Rules.size_of(u.type, u.count(), ranks)
 	var far := Vector2(absf(sn.x - so.x) * 0.5, absf(sn.y - so.y)).length()
@@ -666,10 +708,11 @@ func _kill(u, edge: String, pressed := true, foe = null, forecast := false, ride
 ## it drains smoothly as men fall.
 func eff_rows(u) -> float:
 	var files: int = maxi(Rules.files_of(u.count(), u.shape()), 1)
-	if u.shell.is_empty():
+	var m: Dictionary = shield_men(u)
+	if m.is_empty():
 		return u.men / float(files)
 	# (your words: "excludes any outer rows/columns turned sideways or backward by Dynamic Shielding")
-	var c: Vector3i = Shell.counts(u, shell_target_of(u))
+	var c: Vector3i = Shell.counts(u, m)
 	return maxf(u.men - c.y, 0.0) / float(maxi(files - c.z, 1))
 
 
@@ -695,10 +738,10 @@ func stance_in(u) -> float:
 func front_factor(u, foe, t: Dictionary) -> float:
 	if t["edge"] != "front" or t["foe_edge"] != "front" or _edge_for(u, "front") != "front":
 		return 1.0
-	# shell men (7.4, Part 4): struck on their front while the group's edge toward him is not its front, they are men of
-	# the shell turned to him; they fight at HOLD, and no rows stand behind them
-	var u_shell: bool = not u.shell.is_empty() and String(t.get("my_block", "front")) != "front"
-	var f_shell: bool = not foe.shell.is_empty() and String(t.get("foe_block", "front")) != "front"
+	# men of a shield selection (7.4, Part 4): struck on their front while the group's edge toward him is not its front,
+	# they are men turned to him; they fight at HOLD, and no rows stand behind them
+	var u_shell: bool = has_shields(u) and String(t.get("my_block", "front")) != "front"
+	var f_shell: bool = has_shields(foe) and String(t.get("foe_block", "front")) != "front"
 	if u_shell or f_shell:
 		return (Rules.HOLD_OUT if f_shell else stance_out(foe)) * (Rules.HOLD_IN if u_shell else stance_in(u))
 	return eff_rows(foe) / maxf(eff_rows(u), 0.01) * stance_out(foe) * stance_in(u)
@@ -792,6 +835,7 @@ func _update_generals(dt: float) -> void:
 var dbg_adv_us := 0.0
 func _process(delta: float) -> void:
 	_volley_frame()
+	_pin_frame()
 	if splitting():
 		_split_frame(delta)
 	if shelling():
@@ -2065,37 +2109,96 @@ func _stance_off(u) -> void:
 	u.push_owed = 0.0
 
 
-## The shield shell lowered (7.4, Part 4): its men turn back to the group's facing, back into its Effective Rows.
-## `why`: said in the log, or "" (you lowered it).
-func _shell_off(u, why: String) -> void:
-	if u.shell.is_empty():
-		return
-	u.shell = []
-	u.shell_target = -1
+## Are u's selections up as it stands: ON, and not held by the shield wall (your words: "Toggling whole-group `Shield
+## Wall` `ON` temporarily overrides/suspends individual ... slices") nor by running?
+func sels_up(u) -> Array:
+	var out: Array = []
+	if u.shield or u.state == "routing" or u.sels.is_empty():
+		return out
+	for s in u.sels:
+		if s["on"]:
+			out.append(s)
+	return out
+
+
+func has_shields(u) -> bool:
+	return not sels_up(u).is_empty()
+
+
+## Each man of u turned by its selections that are up: index -> the way he faces, against the group's facing; where two
+## hold the same man, the newer turns him.
+func shield_men(u) -> Dictionary:
+	var out := {}
+	for s in sels_up(u):
+		var t = unit_by_id(int(s["target"])) if int(s["target"]) >= 0 else null
+		var m: Dictionary = Shell.men(u, Shell.legs_now(u, s["legs"]), t)
+		for i in m:
+			out[i] = m[i]
+	return out
+
+
+## Would some man of u be left out if these legs (kept, from the edges) were up beside its other ON selections?
+## `but`: a selection not to count (the one being raised).
+func _core_with(u, legs: Array, but := -1) -> bool:
+	var all: Array = Shell.legs_now(u, legs)
+	for s in u.sels:
+		if s["on"] and int(s["id"]) != but:
+			all.append_array(Shell.legs_now(u, s["legs"]))
+	return Shell.core_left(u, all)
+
+
+## Why selection s of u can't be raised now, or "".
+func _sel_why(u, s: Dictionary) -> String:
+	var why: String = Shell.why_not(u)
 	if why != "":
-		_add_event_for(u.side, "%s lower the shell: %s." % [u.name, why])
+		return why
+	var t = unit_by_id(int(s["target"])) if int(s["target"]) >= 0 else null
+	if int(s["target"]) >= 0 and (t == null or not t.is_active() or t.state == "routing"):
+		return "the enemy it faced is gone"
+	if not _core_with(u, s["legs"], int(s["id"])):
+		return "too few men remaining"   # (your words: "leave fewer than `1` interior core row/column")
+	return ""
 
 
-## Each step (Part 6 guards): falling back or fleeing drops the shell; the enemy it faces gone or running, it is
-## dropped too, its men turning back.
+## Each step (your edge cases, 16 Dec 2026): fleeing clears them all; falling back puts them all OFF, kept; the enemy
+## one faces gone or running, that one OFF; too few men (or none left out), OFF too, the newest first.
 func _update_shells() -> void:
 	for u in units:
-		if u.shell.is_empty():
+		if u.sels.is_empty():
 			continue
-		if u.state == "gone" or u.state == "routing":
-			_shell_off(u, "")
+		if u.state == "gone" or u.fleeing:
+			sels_clear(u)   # (your words: "On `Flee (40%)`, clear all active shields and highlights permanently")
 			continue
-		if u.shell_target >= 0:
-			var t = unit_by_id(u.shell_target)
-			if t == null or t.state == "gone" or t.state == "routing":
-				_shell_off(u, "the enemy they faced is gone")
-			continue
-		if Shell.why_not(u) != "" or not Shell.core_left(u, u.shell):
-			_shell_off(u, "too few men are left for it")
+		var off: Array = []
+		for s in u.sels:
+			if not s["on"]:
+				continue
+			if u.state == "routing" or Shell.why_not(u) != "":
+				off.append(s)   # (your words: "On `Fall Back (20%)`, automatically toggle all active slices on that group to `OFF`")
+				continue
+			if int(s["target"]) >= 0:
+				var t = unit_by_id(int(s["target"]))
+				if t == null or not t.is_active() or t.state == "routing":
+					s["on"] = false
+					_add_event_for(u.side, "%s turn back from %s: that group is gone." % [u.name, _who(t, u.side) if t != null else "the enemy"])
+		for s in off:
+			s["on"] = false
+		if not off.is_empty() and u.state != "routing":
+			_add_event_for(u.side, "%s lower their shield selections: %s." % [u.name, Shell.why_not(u)])
+		var on: Array = sels_up(u)
+		var lowered := false
+		while not on.is_empty() and not _core_with(u, [], -1):
+			on.pop_back()["on"] = false   # (the newest first)
+			lowered = true
+		if lowered:
+			_add_event_for(u.side, "%s lower a shield selection: too few men remaining." % u.name)
 
 
-func shell_target_of(u):
-	return unit_by_id(u.shell_target) if u.shell_target >= 0 else null
+## Its selections gone for good (fleeing; split, joined, new ranks or broken apart: the grid is another).
+func sels_clear(u) -> void:
+	for s in u.sels:
+		pinned.erase(_pin_key(u, int(s["id"])))
+	u.sels = []
 
 
 func _update_push() -> void:
@@ -2536,10 +2639,10 @@ func arrow_chance(u, t, d: float) -> float:
 	var near_k: float = (Rules.SHIELD_ARROWS if t.shield else Rules.SHIELD_NEAR) if shielded else 1.0
 	var far_k: float = (Rules.SHIELD_ARROWS if t.shield else Rules.SHIELD_FAR) if shielded else 1.0
 	var c: float = near_share * Rules.ARROW_HIT * near_k + (1.0 - near_share) * Rules.ARROW_HIT_FAR * far_k
-	# the shell (7.4, Part 4): its men turned toward the archers hold their shields to them, as a front (x0.10 lobbed,
+	# shield selections (7.4, Part 4): their men turned toward the archers hold their shields to them, as a front (x0.10 lobbed,
 	# x0.25 straight), even while they fight; the rest as the group
-	if not t.shell.is_empty() and not t.fleeing and t.state != "routing":
-		var sm: Dictionary = Shell.men(t, t.shell, shell_target_of(t))
+	var sm: Dictionary = shield_men(t) if not t.fleeing else {}
+	if not sm.is_empty():
 		var to: float = (u.pos - t.pos).angle() - t.angle
 		var facing := 0
 		for i in sm:
@@ -4193,8 +4296,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				# a right-click on one of your groups (or its general) opens its orders (6.1)
 				var own = _own_at(get_global_mouse_position())
 				if popup != null and own != null and own.takes_orders() and (get_global_mouse_position() - _right_start).length() * _zoom() < 20.0:
-					for o in units:
-						o.selected = o == own
+					if not own.selected:   # (one of several selected: they stay selected, for its Shield tab, 16 Dec 2026)
+						for o in units:
+							o.selected = o == own
 					popup.open(own, mb.position, _screen_rect(own))
 				else:
 					_finish_order(get_global_mouse_position(), mb.ctrl_pressed)
@@ -6247,6 +6351,22 @@ func begin_order(kind: String, u) -> void:
 ## A new width and depth from the pop-up's arrangement tab (4.1).
 ## The latest order of this kind still on its way to group u (with the general, riding with a
 ## messenger, or passing along the ranks), or null.
+## Is an order about u's shield selection `id` on its way (ON, OFF, ×, or all of them)?
+func sel_order_on_way(u, id: int) -> bool:
+	var all: Array = []
+	for o in u.msg_queue:
+		all.append(o)
+	for c in couriers:
+		if c["unit"] == u and not c["back"]:
+			all.append(c["order"])
+	for p in u.pending:
+		all.append(p[1])
+	for o in all:
+		if o["kind"] == "shell_all" or (o["kind"] in ["shell_on", "shell_del"] and int(o.get("sel", -1)) == id):
+			return true
+	return false
+
+
 func order_on_way(u, kind: String):
 	var found = null
 	for o in u.msg_queue:
@@ -6295,8 +6415,8 @@ var _split_view: Node2D = null
 func begin_split(u, want: int) -> void:
 	if u == null or not u.is_active() or not mine(u) or FootSplit.why_not(u) != "":
 		return
-	if not u.shell.is_empty():
-		command({"kind": "shell", "unit": u.id, "legs": [], "target": -1})   # (opening Split lowers the shell, 7.4 Part 6)
+	if has_shields(u):
+		command({"kind": "shell_all", "unit": u.id, "on": false})   # (opening Split puts its shield selections OFF, 7.4 Part 6)
 	var s := FootSplit.snap(u)
 	var g: Vector3i = s["g"]
 	order_mode = {"kind": "split_pick", "unit": u, "want": want, "snap": s,
@@ -6582,6 +6702,7 @@ func _split_foot(u, o: Dictionary) -> void:
 	if total != g.z or blocks.size() < 2 or at.size() != g.z * 3:
 		_add_event_for(u.side, "%s have lost too many men since the order: the parts can't be made as chosen." % u.name)
 		return
+	sels_clear(u)   # (split, or broken apart: each part its own grid, none kept)
 	var keep := 0
 	for i in blocks.size():
 		if FootSplit.men_in(blocks[i], g.x, g.z) > FootSplit.men_in(blocks[keep], g.x, g.z):
@@ -6692,23 +6813,24 @@ func _split_foot(u, o: Dictionary) -> void:
 		_add_event_for(u.side, "%s split into %d groups where they stand: %s." % [u.name, made.size() + 1, ", ".join(names)])
 
 
-# ---------------------------------------------------------------- the shield shell, drawn by hand (7.4, Part 4)
+# ---------------------------------------------------------------- shield selections, drawn by hand (7.4, Part 4; so named 16 Dec 2026)
 # Your words (13 Dec 2026): "Using the same frozen visual snapshot and 3D grid snapping as Split, drag along any outer
 # edge"; widened 15 Dec 2026: "you can select any soldier in the group, even the ones in the middle"; "you can turn
 # corners even within the middle of the group or anywhere in the group"; "Clicking Right-Click while still holding Left-Click pins the current leg at that corner and switches the drag
 # axis 90°" (at any man now); on release, "Click directly on an enemy group" to face it, or "Outward"; "Click Confirm to dispatch the
 # order via general and messengers."
 
-const SHELL_COLOUR := Color("f2c14e")
 var shell_bar = null         # shell_bar.gd, made by battle_main.gd
 var _shell_view: Node2D = null
 
 
 func begin_shell(u) -> void:
-	if u == null or not u.is_active() or not mine(u) or Shell.why_not(u) != "":
+	if u == null or not u.is_active() or not mine(u) or Shell.why_not(u) != "" or Shell.free_colour(u) < 0:
 		return
+	# its colour, the lowest free, fixed as the drag starts (your words: "Lock in the slice's color the moment the player
+	# starts dragging")
 	order_mode = {"kind": "shell_pick", "unit": u, "snap": FootSplit.snap(u), "legs": [], "cur": {}, "drag": false,
-		"phase": "draw", "target": -1, "why": "", "at": Vector2.ZERO, "from": Vector2i.ZERO}
+		"phase": "draw", "target": -1, "why": "", "at": Vector2.ZERO, "from": Vector2i.ZERO, "colour": Shell.free_colour(u)}
 	if _shell_view == null:
 		_shell_view = Node2D.new()
 		_shell_view.name = "ShellBoxes"
@@ -6738,13 +6860,13 @@ func _shell_changed() -> void:
 		_shell_view.queue_redraw()
 
 
-## What is wrong with the shell as drawn, or "".
+## What is wrong with the selection as drawn, or "".
 func _shell_why() -> String:
 	var m: Dictionary = order_mode
 	if m["legs"].is_empty():
 		return "draw it along the group's rows and files"
-	if not Shell.core_left(m["unit"], m["legs"]):
-		return "no men would be left out of it"
+	if not _core_with(m["unit"], Shell.to_edges(m["legs"], m["snap"]["g"])):
+		return "no men would be left out of the selections"
 	return Shell.why_not(m["unit"])
 
 
@@ -6866,10 +6988,11 @@ func confirm_shell() -> void:
 	if m["drag"] or m["legs"].is_empty() or _shell_why() != "":
 		return
 	var u = m["unit"]
-	var legs: Array = Shell.pack(m["legs"])
+	var legs: Array = Shell.to_edges(m["legs"], m["snap"]["g"])
 	var tg: int = m["target"]
+	var c: int = m["colour"]
 	cancel_shell()
-	command({"kind": "shell", "unit": u.id, "legs": legs, "target": tg})
+	command({"kind": "shell", "unit": u.id, "legs": legs, "target": tg, "colour": c})
 
 
 func _shell_frame(_delta: float) -> void:
@@ -6897,20 +7020,89 @@ func _draw_shell() -> void:
 	if not m["cur"].is_empty():
 		legs.append(m["cur"])
 	var bad: bool = m["why"] != ""
+	var col: Color = Shell.COLOURS[int(m["colour"])]
 	for l in legs:
-		_split_box(v, FootSplit.corners(s, Shell.block(l)), up, Color(0.92, 0.18, 0.12) if bad else SHELL_COLOUR, 0.45, z)
+		_split_box(v, FootSplit.corners(s, Shell.block(l)), up, Color(0.92, 0.18, 0.12) if bad else col, 0.45, z)
 	var e = unit_by_id(m["target"]) if m["target"] >= 0 else null
 	if e != null and e.is_active():
 		var w := 2.0 / z
-		v.draw_line(s["pos"], e.pos, Color(SHELL_COLOUR, 0.9), w)
+		v.draw_line(s["pos"], e.pos, Color(col, 0.9), w)
 		var outline := PackedVector2Array()
 		for c in [Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(0.5, 0.5), Vector2(-0.5, 0.5), Vector2(-0.5, -0.5)]:
 			outline.append(e.pos + Vector2(c.x * e.w, c.y * e.d).rotated(e.angle + PI / 2.0))
-		v.draw_polyline(outline, Color(SHELL_COLOUR, 0.9), w * 1.5)   # (the group the shell will face, outlined)
+		v.draw_polyline(outline, Color(col, 0.9), w * 1.5)   # (the group it will face, outlined)
 	if not legs.is_empty():
 		var men: int = Shell.men(u, legs).size()
-		var txt: String = String(m["why"]) if bad else "%d men in the shell" % men
+		var txt: String = String(m["why"]) if bad else "%d men selected" % men
 		_split_label(v, FootSplit.corners(s, [0, g.x, 0, g.y]), up, txt, Color(1.0, 0.75, 0.7) if bad else Color.WHITE, z, t)
+
+
+# ---------------------------------------------------------------- pinned highlights of shield selections (16 Dec 2026)
+# Your words: "clicking a horizontal bar once pins the highlight on those soldiers while you continue playing; clicking that
+# same bar a second time turns its highlight off"; "you can click multiple bars to highlight all of them simultaneously";
+# "the pinned highlight uses the exact color shown when you originally dragged that selection"; OFF, "keep the highlight
+# pinned on those soldiers (perhaps slightly dimmed or dashed)"; they stay while you command other groups. Yours alone.
+
+var pinned := {}             # "group id:selection id" -> true
+var _pin_view: Node2D = null
+
+
+func _pin_key(u, id: int) -> String:
+	return "%d:%d" % [u.id, id]
+
+
+func is_pinned(u, id: int) -> bool:
+	return pinned.has(_pin_key(u, id))
+
+
+## A bar clicked: its men lit on the field, or put out.
+func pin_toggle(u, id: int) -> void:
+	var k := _pin_key(u, id)
+	if pinned.has(k):
+		pinned.erase(k)
+	elif not Shell.sel_of(u, id).is_empty():
+		pinned[k] = true
+	if _pin_view != null:
+		_pin_view.queue_redraw()
+
+
+func _pin_frame() -> void:
+	if pinned.is_empty():
+		if _pin_view != null and _pin_view.visible:
+			_pin_view.visible = false
+		return
+	if _pin_view == null:
+		_pin_view = Node2D.new()
+		_pin_view.name = "PinnedShields"
+		add_child(_pin_view)
+		_pin_view.draw.connect(_draw_pins)
+	if _pin_view.get_index() != get_child_count() - 1:
+		move_child(_pin_view, get_child_count() - 1)   # (over the men)
+	_pin_view.visible = true
+	_pin_view.queue_redraw()   # (the men move)
+
+
+## A ring of the selection's colour round each man of it, where he stands; fainter while it is OFF.
+func _draw_pins() -> void:
+	if bodies == null:
+		return
+	var z := _zoom()
+	var w := maxf(1.6 / z, 0.07)
+	for k in pinned.keys():
+		var parts: PackedStringArray = String(k).split(":")
+		var u = unit_by_id(int(parts[0]))
+		var s: Dictionary = Shell.sel_of(u, int(parts[1])) if u != null else {}
+		if s.is_empty() or not u.is_active():
+			pinned.erase(k)   # (deleted, or the group gone)
+			continue
+		var col: Color = Shell.COLOURS[int(s["colour"])]
+		col.a = 0.95 if s["on"] else 0.5
+		var at: PackedFloat32Array = bodies.crowd.bodies(u.id)   # (only read: the battle the same drawn or not)
+		if at.size() / 3 != u.count():
+			continue
+		var r: float = float(Rules.KINDS[u.type]["frontage"]) * 0.42
+		for i in Shell.men(u, Shell.legs_now(u, s["legs"])):
+			_pin_view.draw_arc(Vector2(at[int(i) * 3], at[int(i) * 3 + 1]), r, 0.0, TAU, 10, col, w)
 
 
 # ---------------------------------------------------------------- foot join (6.6c)
@@ -6923,8 +7115,8 @@ var _join_view: Node2D = null
 func begin_join(u) -> void:
 	if u == null or not mine(u) or FootJoin.why_not(self, u) != "":
 		return
-	if not u.shell.is_empty():
-		command({"kind": "shell", "unit": u.id, "legs": [], "target": -1})   # (opening Join lowers the shell, 7.4 Part 6)
+	if has_shields(u):
+		command({"kind": "shell_all", "unit": u.id, "on": false})   # (opening Join puts its shield selections OFF, 7.4 Part 6)
 	order_mode = {"kind": "join_pick", "unit": u, "chosen": [], "final": false, "at": Vector2.ZERO}
 	if _join_view == null:
 		_join_view = Node2D.new()
@@ -7097,6 +7289,8 @@ func _join_foot(u, o: Dictionary) -> void:
 	for id in o["with"]:
 		others.append(unit_by_id(int(id)))
 	var all: Array = [u] + others
+	for x in all:
+		sels_clear(x)   # (one new grid)
 	if bodies == null:
 		bodies = Bodies.new(self)
 	var f: Vector2 = u.facing()

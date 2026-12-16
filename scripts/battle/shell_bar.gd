@@ -1,5 +1,5 @@
 extends PanelContainer
-## While you draw a shield shell (7.4, Part 4): what to do, and once you let go, Outward, Confirm, Re-draw and Cancel.
+## While you draw a shield selection (7.4, Part 4): what to do, and once you let go, Outward, Confirm, Re-draw and Cancel.
 ## At the top of the screen while you drag; beside where you let go after.
 
 const Parchment = preload("res://scripts/ui/parchment.gd")
@@ -69,13 +69,13 @@ func refresh() -> void:
 	var m: Dictionary = battle.order_mode
 	var u = m["unit"]
 	var drawn: bool = m["phase"] == "face"
-	_title.text = "Shield shell: %s" % u.name
+	_title.text = "Shield selection: %s" % u.name
 	if m["drag"]:
 		_line.text = "Along the row or file. Right-click (still holding) to turn there, at any man." + ((" %s." % String(m["why"]).capitalize()) if m["why"] != "" else "")
 	elif not drawn:
 		_line.text = "Drag along any row or file of the group, from any man."
 	elif m["why"] != "":
-		_line.text = "Not a shell: %s. Re-draw, or drag again." % m["why"]
+		_line.text = "Not yet: %s. Re-draw, or drag again." % m["why"]
 	else:
 		var e = battle.unit_by_id(m["target"]) if m["target"] >= 0 else null
 		_line.text = ("Facing %s. Click another enemy group, or Outward; then Confirm." % e.name) if e != null else "Facing outward. Click an enemy group to face it instead; then Confirm."

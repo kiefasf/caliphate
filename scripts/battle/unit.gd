@@ -48,8 +48,9 @@ var dent := 0.0           # the stair-step seam (7.3, Part 3): metres the files 
 var dent_owed := 0.0      # metres those files are still to be shoved back
 var dent_x0 := 0.0        # those files, across the front in the group's own frame (m, from its centre)
 var dent_x1 := 0.0
-var shell: Array = []      # the shield shell (7.4, Part 4): its legs along the outer edges (shell.gd); empty: none
-var shell_target := -1    # the enemy group its men face, or -1: each faces out from his edge
+var sels: Array = []       # its shield selections (7.4): each {"id", "legs" (counted from the nearer edges, shell.gd), "target"
+                           # (an enemy group's id, or -1: outward), "on", "colour" (an index into Shell.COLOURS)}
+var sel_next := 0         # the id the next selection gets
 var shield := false       # in shield wall: arrows hit a tenth as often; it can't move or push (4.3)
 var cover := false        # foot under arrows, shields raised on their own (9.1, 9.2); they go on with their orders
 var arrow_quiet := 0.0    # seconds since the last arrow reached it, while its shields are up

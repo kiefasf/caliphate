@@ -44,6 +44,7 @@ const TABS := {
 
 var battle
 var unit = null
+var _sel_sig := ""   # (what the Shield tab showed)
 var _title: Label
 var _about: Label
 var _danger   # the group's danger bar (8.5), under its name
@@ -306,6 +307,11 @@ func _process(_delta: float) -> void:
 	# (fire orders grey out while the archers are empty, and come back once they can shoot: 9.2)
 	if visible and unit != null and bool(unit.ammo_lock) != _lock_seen:
 		_fill()
+	# the Shield tab follows its selections: an order arrived, a selection lowered by itself, the wall raised
+	if visible and unit != null and TABS[_kind(unit)][_tab][1].has("shell"):
+		var sig := _shield_sig()
+		if sig != _sel_sig:
+			_fill()
 	if visible and (unit == null or not unit.takes_orders()):
 		close()
 
@@ -825,34 +831,70 @@ func _foot_split_box() -> Control:
 	return box
 
 
-## The shield shell (7.4, Part 4): drawn on the group itself along any of its rows and files (battle.begin_shell); or, while
-## it has one, lowered.
+## Shield selections (7.4; so named 16 Dec 2026): drawn on the group itself along any of its rows and files
+## (battle.begin_shell), and kept below as bars (your words: "displayed as stacked horizontal pill bars inside that specific
+## group's `Shield` tab"), each ON or OFF and × to delete; a click on a bar lights its men on the field, a second puts the
+## light out. Several groups selected: each one's under its name, Activate All and Deactivate All for all of them.
 func _shell_box() -> Control:
-	var box := _head("Shield shell", "Turn chosen men to face out, shields up, while the rest stand as they are. Drag along any row or file; right-click while dragging to turn there, at any man. Then click an enemy group to face, or Outward.")
+	_sel_sig = _shield_sig()
+	var box := _head("Shield selections", "Turn chosen men to face out, shields up, while the rest stand as they are. Drag along any row or file; right-click while dragging to turn there, at any man. Then click an enemy group to face, or Outward. Click a kept one to light its men on the field.")
+	var groups: Array = [unit]
+	for g in battle.selected_units():
+		if g != unit and battle.mine(g) and g.takes_orders() and (g.type == "infantry" or g.type == "spearmen"):
+			groups.append(g)
+	var multi := groups.size() > 1
+	var any_on := false
+	var any_off := false
+	for g in groups:
+		for s in g.sels:
+			if s["on"]:
+				any_on = true
+			else:
+				any_off = true
+	if any_on or any_off:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		for want in [true, false]:
+			var b := Button.new()
+			b.text = ("Activate All" if want else "Deactivate All") + ((" (%d groups)" % groups.size()) if multi else "")
+			b.custom_minimum_size = Vector2(0, 34)
+			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			b.focus_mode = Control.FOCUS_NONE
+			b.disabled = not (any_off if want else any_on)
+			b.pressed.connect(func() -> void:
+				for g in groups:   # (one order to each group, each by its own messenger)
+					for s in g.sels:
+						if bool(s["on"]) != want:
+							battle.command({"kind": "shell_all", "unit": g.id, "on": want})
+							break
+				_fill())
+			row.add_child(b)
+		box.add_child(row)
+	for g in groups:
+		if multi:
+			var h := _label(g.name, true)
+			h.add_theme_font_size_override("font_size", 15)
+			box.add_child(h)
+		if g.shield and not g.sels.is_empty():
+			box.add_child(_note("Held by the shield wall: they stand as the wall does until it is lowered."))
+		for s in g.sels:
+			box.add_child(_sel_bar(g, s))
+		if multi and g.sels.is_empty():
+			box.add_child(_note("None kept."))
+	if not battle.mine(unit):
+		return box
 	var why: String = Shell.why_not(unit)
+	if why == "" and Shell.free_colour(unit) < 0:
+		why = "they keep %d already: delete one first" % Shell.MAX
 	if why == "" and battle.order_on_way(unit, "shell") != null:
-		why = "a shell order is on its way to them"
-	if not unit.shell.is_empty() and why == "":
-		var t = battle.shell_target_of(unit)
-		var l := _label("The shell is up: %d men, %s." % [Shell.men(unit, unit.shell).size(), ("facing %s" % t.name) if t != null else "facing outward"])
-		l.add_theme_font_size_override("font_size", 14)
-		box.add_child(l)
-		var low := Button.new()
-		low.text = "Lower the shell"
-		low.custom_minimum_size = Vector2(0, 38)
-		low.focus_mode = Control.FOCUS_NONE
-		low.pressed.connect(func() -> void:
-			battle.command({"kind": "shell", "unit": unit.id, "legs": [], "target": -1})
-			_fill())
-		box.add_child(low)
+		why = "a new selection is on its way to them"
 	if why != "":
-		var l := _label("Not now: %s." % why)
-		l.add_theme_font_size_override("font_size", 14)
+		var l := _note("Not now: %s." % why)
 		l.add_theme_color_override("font_color", Color(0.55, 0.16, 0.08, 0.9))
 		box.add_child(l)
 		return box
 	var go := Button.new()
-	go.text = "Draw a new shell" if not unit.shell.is_empty() else "Draw the shell"
+	go.text = ("Select more men of %s" % unit.name) if multi else ("Select more men" if not unit.sels.is_empty() else "Select men")
 	go.custom_minimum_size = Vector2(0, 38)
 	go.focus_mode = Control.FOCUS_NONE
 	go.pressed.connect(func() -> void:
@@ -861,6 +903,104 @@ func _shell_box() -> Control:
 		battle.begin_shell(u))
 	box.add_child(go)
 	return box
+
+
+## What the Shield tab shows, to see when it changes.
+func _shield_sig() -> String:
+	var a: Array = []
+	for g in [unit] + battle.selected_units():
+		a.append([g.id, g.shield, g.men >= Shell.MIN_MEN])
+		for s in g.sels:
+			a.append([s["id"], s["on"], battle.is_pinned(g, int(s["id"])), battle.sel_order_on_way(g, int(s["id"])), s["target"]])
+		a.append(battle.order_on_way(g, "shell") != null)
+	return str(a)
+
+
+func _note(t: String) -> Label:
+	var l := _label(t)
+	l.add_theme_font_size_override("font_size", 14)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.custom_minimum_size = Vector2(330, 0)
+	return l
+
+
+## One kept selection as a bar: its colour, its men and what they face (a click lights them on the field, or puts the light
+## out), ON / OFF, and × (deleted for good).
+func _sel_bar(g, s: Dictionary) -> Control:
+	var col: Color = Shell.COLOURS[int(s["colour"])]
+	var lit: bool = battle.is_pinned(g, int(s["id"]))
+	var pill := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(col, 0.30) if lit else Color(1.0, 0.97, 0.86, 0.45)
+	sb.border_color = col.darkened(0.25) if lit else Color(INK, 0.35)
+	sb.set_border_width_all(2 if lit else 1)
+	sb.set_corner_radius_all(15)
+	sb.content_margin_left = 6
+	sb.content_margin_right = 4
+	sb.content_margin_top = 2
+	sb.content_margin_bottom = 2
+	pill.add_theme_stylebox_override("panel", sb)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	pill.add_child(row)
+	var sw := PanelContainer.new()
+	var ss := StyleBoxFlat.new()
+	ss.bg_color = col
+	ss.border_color = Color(INK, 0.6)
+	ss.set_border_width_all(1)
+	ss.set_corner_radius_all(8)
+	sw.add_theme_stylebox_override("panel", ss)
+	sw.custom_minimum_size = Vector2(16, 16)
+	sw.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	sw.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(sw)
+	var t = battle.unit_by_id(int(s["target"])) if int(s["target"]) >= 0 else null
+	var men: int = Shell.men(g, Shell.legs_now(g, s["legs"])).size()
+	var main := Button.new()
+	main.flat = true
+	main.focus_mode = Control.FOCUS_NONE
+	main.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	main.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	main.add_theme_font_size_override("font_size", 14)
+	main.text = "%d men, %s" % [men, ("facing %s" % battle._who(t, g.side)) if t != null else "facing outward"]
+	if battle.sel_order_on_way(g, int(s["id"])):
+		main.text += " · order on its way"
+	main.tooltip_text = "Click to light these men on the field; click again to put the light out."
+	main.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	main.pressed.connect(func() -> void:
+		battle.pin_toggle(g, int(s["id"]))
+		_fill())
+	row.add_child(main)
+	var on: bool = s["on"]
+	var why: String = "" if on else battle._sel_why(g, s)
+	var tg := Button.new()
+	tg.text = "ON" if on else "OFF"
+	tg.focus_mode = Control.FOCUS_NONE
+	tg.custom_minimum_size = Vector2(50, 28)
+	tg.add_theme_font_size_override("font_size", 14)
+	tg.add_theme_font_override("font", Parchment.BOLD_FONT)
+	tg.add_theme_color_override("font_color", Color(0.12, 0.42, 0.12) if on else Color(INK, 0.6))
+	tg.disabled = why != ""
+	tg.tooltip_text = why.capitalize() if why != "" else ("Turn them back to the front, kept here" if on else "Turn them again")
+	if why == "too few men remaining":
+		tg.tooltip_text = "Too few men remaining"   # (your words)
+	tg.pressed.connect(func() -> void:
+		battle.command({"kind": "shell_on", "unit": g.id, "sel": int(s["id"]), "on": not on})
+		_fill())
+	row.add_child(tg)
+	var x := Button.new()
+	x.text = "×"
+	x.focus_mode = Control.FOCUS_NONE
+	x.custom_minimum_size = Vector2(28, 28)
+	x.add_theme_font_size_override("font_size", 16)
+	x.tooltip_text = "Delete it for good"
+	x.pressed.connect(func() -> void:
+		if battle.is_pinned(g, int(s["id"])):
+			battle.pin_toggle(g, int(s["id"]))   # (its light goes at once, your words)
+		battle.command({"kind": "shell_del", "unit": g.id, "sel": int(s["id"])})
+		_fill())
+	row.add_child(x)
+	return pill
 
 
 ## Split (6.6): type how many riders form the new part; the rest stay.
