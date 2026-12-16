@@ -1264,25 +1264,137 @@ func _manoeuvre_box(key: String) -> Control:
 # ---------------------------------------------------------------- the shapes (0.6)
 
 ## The standard shapes for foot (0.6 step 3: Apply to Whole Group): one click sends the order by messenger, and the whole
-## group walks into it. The shape it stands formed in is greyed.
+## group walks into it. Each shape is a long bar of its own, as the shield selections are (your words, 17 Dec 2026: "notice
+## how in the shield tab, each shield is horizontal tab. Why can't each bloody arrangement be a long horizontal tab? Add a
+## details button to each arrangement so they can see the shape and for now an empty section under details for the exact
+## damage it does to enemy groups. We'll add those later."): its name, Details (opens the shape, every man of this group
+## in it, and the damage section, still empty) and Apply. The shape it stands formed in says so and can't be applied.
+var _shape_open := {}   # shape -> its details are open
+var _shape_seen := ""   # the shape whose details were just opened: the list scrolls to show them
+
+
 func _shapes_box() -> Control:
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 6)
-	box.add_child(_label("Shapes: apply to the whole group", true))
-	var row := HFlowContainer.new()
-	row.add_theme_constant_override("h_separation", 6)
-	row.add_theme_constant_override("v_separation", 6)
+	var box := _head("Arrangements", "Apply one and the whole group walks into it. Details shows the shape with this group's men in it.")
 	for f in ["line", "column", "wedge", "bowl", "square", "circle", "lbend", "echelon"]:
-		var ff: String = f
-		var b := _small(String(Shapes.NAMES[f]), func() -> void:
-			var u = unit
-			close()
-			if battle != null:
-				battle.order_shape(u, ff))
-		b.disabled = unit.formation == f and unit.form_start.is_empty()
-		if b.disabled:
-			b.tooltip_text = "They stand in it now"
-		row.add_child(b)
-	box.add_child(row)
+		box.add_child(_shape_bar(f))
 	box.add_child(_gap(4))
 	return box
+
+
+func _shape_bar(f: String) -> Control:
+	var now: bool = unit.formation == f and unit.form_start.is_empty()
+	var open: bool = _shape_open.get(f, false)
+	var pill := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.45, 0.27, 0.1, 0.16) if now else Color(1.0, 0.97, 0.86, 0.45)
+	sb.border_color = Color(INK, 0.7) if now else Color(INK, 0.35)
+	sb.set_border_width_all(2 if now else 1)
+	sb.set_corner_radius_all(15)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 4
+	sb.content_margin_top = 3
+	sb.content_margin_bottom = 3
+	pill.add_theme_stylebox_override("panel", sb)
+	var rows := VBoxContainer.new()
+	rows.add_theme_constant_override("separation", 4)
+	pill.add_child(rows)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	rows.add_child(row)
+	var name := _label(String(Shapes.NAMES[f]) + ("  ·  they stand in it now" if now else ""), true)
+	name.add_theme_font_size_override("font_size", 15)
+	name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(name)
+	var det := Button.new()
+	det.text = "Hide details" if open else "Details"
+	det.focus_mode = Control.FOCUS_NONE
+	det.custom_minimum_size = Vector2(0, 28)
+	det.add_theme_font_size_override("font_size", 14)
+	det.pressed.connect(func() -> void:
+		_shape_open[f] = not open
+		_shape_seen = f if not open else ""
+		_fill()
+		_place())
+	row.add_child(det)
+	var go := Button.new()
+	go.text = "Apply"
+	go.focus_mode = Control.FOCUS_NONE
+	go.custom_minimum_size = Vector2(64, 28)
+	go.add_theme_font_size_override("font_size", 14)
+	go.add_theme_font_override("font", Parchment.BOLD_FONT)
+	go.disabled = now
+	if now:
+		go.tooltip_text = "They stand in it now"
+	go.pressed.connect(func() -> void:
+		var u = unit
+		close()
+		if battle != null:
+			battle.order_shape(u, f))
+	row.add_child(go)
+	if open:
+		var pic := Control.new()
+		pic.custom_minimum_size = Vector2(330, 150)
+		pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pic.draw.connect(func() -> void: _draw_shape_pic(pic, f))
+		rows.add_child(pic)
+		var dmg := _label("Damage to enemy groups", true)
+		dmg.add_theme_font_size_override("font_size", 14)
+		rows.add_child(dmg)
+		var empty := _note("To be added.")
+		empty.add_theme_color_override("font_color", Color(INK, 0.5))
+		rows.add_child(empty)
+		rows.add_child(_gap(2))
+		if _shape_seen == f:
+			_shape_seen = ""
+			_show_soon(pill)
+	return pill
+
+
+## Scrolls the list so the control is in sight, once it has been laid out.
+func _show_soon(c: Control) -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if is_instance_valid(c) and is_instance_valid(_scroll):
+		_scroll.ensure_control_visible(c)
+
+
+## The shape, every man of this group in it, as small marks, its front at the top.
+func _draw_shape_pic(pic: Control, f: String) -> void:
+	var n: int = unit.count()
+	var pts := PackedVector2Array()
+	match f:
+		"line":
+			pts = Rules.slots_of(unit.type, n, unit.ranks)
+		"column":
+			var files: int = Shapes.column_files(unit.type, n)
+			pts = Rules.slots_of(unit.type, n, ceili(float(n) / float(maxi(files, 1))))
+		_:
+			pts = Shapes._full(f, unit.type, n, unit.ranks)["pos"]
+	if pts.is_empty():
+		return
+	var lo := pts[0]
+	var hi := pts[0]
+	for p in pts:
+		lo = Vector2(minf(lo.x, p.x), minf(lo.y, p.y))
+		hi = Vector2(maxf(hi.x, p.x), maxf(hi.y, p.y))
+	var r := Rect2(Vector2(8, 18), pic.size - Vector2(16, 24))
+	var span := (hi - lo).max(Vector2(1, 1))
+	var sc := minf(r.size.x / span.x, r.size.y / span.y)
+	var mid := (lo + hi) * 0.5
+	var c := r.get_center()
+	var k: Dictionary = Rules.KINDS[unit.type]
+	var dot := clampf(minf(float(k["frontage"]), float(k["rank_depth"])) * sc * 0.6, 1.0, 5.0)
+	var ink := Color(INK, 0.85)
+	for p in pts:
+		var q := c + (p - mid) * sc
+		pic.draw_rect(Rect2(q - Vector2.ONE * dot * 0.5, Vector2.ONE * dot), ink)
+	var red := Color(0.55, 0.16, 0.08, 0.9)
+	if f in ["square", "circle"]:
+		pic.draw_string(Parchment.BODY_FONT, Vector2(c.x - 60.0, 13.0), "faces out on every side", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, red)
+		return
+	# the front, towards the enemy: along the top of the men
+	var top: float = c.y + (lo.y - mid.y) * sc - dot - 3.0
+	var half: float = span.x * sc * 0.5
+	pic.draw_line(Vector2(c.x - half, top), Vector2(c.x + half, top), red, 2.0)
+	pic.draw_string(Parchment.BODY_FONT, Vector2(c.x - 15.0, top - 4.0), "front", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, red)
