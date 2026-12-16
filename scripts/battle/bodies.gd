@@ -210,7 +210,7 @@ func begin(dt: float, later: bool) -> void:
 			catchup = 0.6   # re-forming: they walk back into their ranks
 			if u.run_stop:
 				catchup = float(Rules.KINDS[u.type]["walk"])   # (stopped to re-form: each walks to his place at a walk, 8.6; at 0.6 m/s a man 40 m out took over a minute, found 13 Dec 2026)
-		an.append_array([u.id, u.pos.x, u.pos.y, u.angle, speed, mode, foe_id, dir.x, dir.y, press, catchup, (-1 if Shapes.listed(u.formation) and not (u.loose or u.state == "routing") else Rules.files_of(n, u.shape())), 1.0 if flow else 0.0, 1.0 if u.loose and u.state != "routing" else 0.0, 1.0 if press == 0.0 and mode == M_SLOTS and _steps_up(u) else 0.0])
+		an.append_array([u.id, u.pos.x, u.pos.y, u.angle, speed, mode, foe_id, dir.x, dir.y, press, catchup, (-1 if Shapes.listed(u.formation) and not (u.loose or u.state == "routing") else Rules.files_of(n, u.shape())), 1.0 if flow else 0.0, 1.0 if u.loose and u.state != "routing" else 0.0, 1.0 if press == 0.0 and (mode == M_SLOTS or (mode == M_WORLD and u.trail_ride and not u.col)) and _steps_up(u) else 0.0])
 		var ok := _step_up_foes(u)
 		for j in 6:
 			an.append(ok[j].id if j < ok.size() else -1)

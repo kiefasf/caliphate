@@ -733,6 +733,33 @@ static void targets_task(void *p, int t) {
 					float l = sqrtf(vpx * vpx + vpy * vpy); if (l > vtop) { vpx *= vtop / l; vpy *= vtop / l; }
 				}
 				if (dt > 0.0f) { G->pwx[i] = tx; G->pwy[i] = ty; }
+				if (G->stepup && G->kind == 2) {
+					/* riders of a column that ended at the enemy, going to their places in its line on the ground: one with an
+					 * enemy man a few paces before his place rides up to him, body to body, as any rider in a line does (3.4c
+					 * wish 4; 6.5: "riding up to the enemy the moment they are near"). Found 17 Dec 2026: held to their places
+					 * 2 m off his back while the rest came on, 1 to 5 of 156 touched him, and his danger bar never saw them */
+					float qx, qy, hx = cosf(tf), hy = sinf(tf);
+					int kf = nearest_foe_ok(c, G, tx, ty, 6.0f, &qx, &qy);
+					if (kf) {
+						float dx = qx - tx, dy = qy - ty, d = sqrtf(dx * dx + dy * dy);
+						if (d > 1e-4f && (dx * hx + dy * hy) > 0.34f * d) {   /* within 70 degrees of his front */
+							int kk = kf - 1;
+							float rr = G->rad + c->RA[kk];
+							float lo = 0.0f, hi = 1.0f, ex = G->half * hx, ey = G->half * hy;
+							for (int it = 0; it < 10; it++) {
+								float m = (lo + hi) * 0.5f, px = tx + dx * m, py = ty + dy * m;
+								float p1x, p1y, p2x, p2y;
+								seg_closest(px - ex, py - ey, px + ex, py + ey, qx - c->HX[kk], qy - c->HY[kk], qx + c->HX[kk], qy + c->HY[kk], &p1x, &p1y, &p2x, &p2y);
+								float sx = p2x - p1x, sy = p2y - p1y;
+								if (sx * sx + sy * sy > rr * rr) lo = m; else hi = m;
+							}
+							float sx = tx + dx * lo, sy = ty + dy * lo;
+							if (!friend_near(c, G->side, (int)(G - c->gs), i, sx, sy, G->rad * 1.8f, qx, qy, sqrtf((qx - G->x[i]) * (qx - G->x[i]) + (qy - G->y[i]) * (qy - G->y[i])), G->half * 2.0f)) {
+								tx = sx; ty = sy; vpx = vpy = 0.0f;
+							}
+						}
+					}
+				}
 			}
 			else if (G->mode == M_HOLD || (G->mode != M_WORLD && G->mode != M_FLEE && i >= G->nl)) { tx = G->x[i]; ty = G->y[i]; tf = G->f[i]; }
 			else if (G->mode == M_FLEE) {
