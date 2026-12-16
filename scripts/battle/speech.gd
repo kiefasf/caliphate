@@ -20,7 +20,7 @@ static func words(u, o: Dictionary, battle) -> String:
 			var to: Vector2 = o.get("pos", u.pos) - u.pos
 			var fw: Vector2 = u.facing()
 			var ahead := to.dot(fw)
-			var aside := to.dot(fw.orthogonal())
+			var aside := to.dot(fw.orthogonal() * -1.0)   # (to its right: y points down the screen, so orthogonal() is its left. Found 17 Dec 2026, your words: "this is clearly the left? Why right?")
 			var where := "forward"
 			if absf(aside) > absf(ahead):
 				where = "move to the right" if aside > 0.0 else "move to the left"

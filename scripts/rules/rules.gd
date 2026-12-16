@@ -704,6 +704,21 @@ static func u_poly(kind: String, men: int, ranks: int, center: Vector2, angle: f
 		front.append(rear[i])
 	return front
 
+## Sideways, still facing the front (17 Dec 2026, your words: "Look up realistic pace of walking backwards, and walking
+## sideways and check if it applies properly relative to the forward walking speed"). Side-stepping studies: a comfortable
+## sideways walk is 0.58 to 0.61 m/s (Handford & Srinivasan), against about 1.3 to 1.4 forwards: 0.45 of the forward pace.
+## (It was 0.2, a fifth: 0.26 m/s at the walk, half what people really do.)
+const SIDE_SHARE := 0.45
+
+
+## The share of its forward pace a group of foot keeps going a way `c` = the cosine between its facing and its way:
+## 1 straight on, BACK_SHARE straight back, SIDE_SHARE square to the side, and between them along an ellipse.
+static func dir_share(c: float) -> float:
+	var a: float = 1.0 if c >= 0.0 else BACK_SHARE
+	var s2: float = maxf(1.0 - c * c, 0.0)
+	return 1.0 / sqrt(c * c / (a * a) + s2 / (SIDE_SHARE * SIDE_SHARE))
+
+
 ## A group's speed walking backwards, facing the enemy, at a pace (no faster than its quick
 ## step: nobody charges backwards).
 static func back_speed(kind: String, pace: String) -> float:

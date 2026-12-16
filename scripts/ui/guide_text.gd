@@ -82,8 +82,7 @@ static func pages() -> Array:
 		["p", "[i]Right-click[/i] one of your groups (or its general) to open its orders. They are in tabs: Movement, Manoeuvres, Split, Join, Arrangement, Engagement and, for foot, Shield. Each kind of group only shows the orders it can do."],
 		["h2", "Shortcuts"],
 		["table", [
-			["Move the selected groups", "right-click the ground"],
-			["Line them up along a line", "right-drag the line"],
+			["Move a group", "right-click it, Move, click where it should stand"],
 			["Attack", "right-click an enemy"],
 			["Go faster", "hold Ctrl"],
 			["Halt", "H"],
@@ -283,7 +282,7 @@ static func pages() -> Array:
 			["Add to the selection", "Shift + click"],
 			["Select all / none", "Ctrl+A, Esc"],
 			["Open orders", "right-click one of yours"],
-			["Move", "right-click the ground"],
+			["Move", "right-click one of yours, Move, click the place"],
 			["Attack", "right-click an enemy (archers shoot)"],
 			["Go faster", "Ctrl"],
 			["Halt", "H"],

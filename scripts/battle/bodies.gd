@@ -127,7 +127,7 @@ func begin(dt: float, later: bool) -> void:
 		# across the block, and the men walking across met head-on)
 		var seen = _ranks_seen.get(u.id)
 		if seen != null and seen != u.ranks and u.reform_t < 1.0 and u.reform_from > 0 and u.form_start.is_empty() and u.state != "routing" and not (u.col or _shifting(u) or u.trail_ride):
-			crowd.permute(u.id, Ride.reform_order(u.type, n, seen, u.ranks))
+			permute(u.id, Ride.reform_order(u.type, n, seen, u.ranks))
 		_ranks_seen[u.id] = u.ranks
 		if u.state == "routing" or not (u.col or _shifting(u) or u.trail_ride):
 			_send_layout(u, n)   # (where a new man stands, and where they re-form)
@@ -160,7 +160,7 @@ func begin(dt: float, later: bool) -> void:
 					order.resize(n)
 					for i in n:
 						order[i] = map[i]
-					crowd.permute(u.id, order)
+					permute(u.id, order)
 					if u.col:
 						# and each waits where he stands till his place in the column reaches him
 						var wait := PackedFloat32Array()
@@ -385,7 +385,7 @@ func split_men(old, at: PackedFloat32Array, own: PackedInt32Array, parts: Array)
 		if not used.has(i):
 			order[t] = i
 			t += 1
-	crowd.permute(old.id, order)
+	permute(old.id, order)
 	crowd.group(old.id, old.side, k, own.size(), b.x, b.y, 1.0)
 	_sizes[old.id] = [own.size(), k]
 	_was[old.id] = old.pos
@@ -447,6 +447,38 @@ func _world_places(u) -> void:
 ## A column that ended at the enemy (6.5): a rider still back along its way rides on along it, a few
 ## metres ahead of where he is, till he is up at the front; from there to his place. False when every
 ## rider is up. Only the riders outside the block are looked at on the way.
+## How far back along the way each rider of a column that ended at the enemy is, kept from step to step:
+## a rider goes on along the way, never ahead of where he is on it (found 16 Dec 2026: measured as the
+## nearest point of the way, a rider passing behind our own line, across the enemy from the head, was
+## taken to be up at the front and rode straight for his place, into our line; 6.5, "the rest follow
+## behind it"). Renumbered with the riders (permute).
+var _trail_back := {}   # group id -> PackedFloat32Array, each rider's way back from the head (-1: not known yet)
+const TRAIL_AHEAD := 25.0   # m: the farthest on along the way a rider can be found from one step to the next
+const TRAIL_BEHIND := 10.0  # m: the farthest back
+const TRAIL_ON := 15.0     # m: a rider farther than this from the way when the column strikes is not on it yet
+
+
+func trail_reset(u) -> void:
+	_trail_back.erase(u.id)
+
+
+## Every renumbering of a group's men (crowd.permute: man i becomes the man who was order[i]), with what is
+## kept about each man.
+func permute(id: int, order) -> void:
+	crowd.permute(id, order)
+	if _trail_back.has(id):
+		var old: PackedFloat32Array = _trail_back[id]
+		if old.size() != order.size():
+			_trail_back.erase(id)
+			return
+		var nw := PackedFloat32Array()
+		nw.resize(old.size())
+		for i in old.size():
+			var k: int = int(order[i])
+			nw[i] = old[k] if k >= 0 and k < old.size() else -1.0
+		_trail_back[id] = nw
+
+
 const TRAIL_LEAD := 8.0
 func _trail_places(u, sl: PackedVector2Array) -> bool:
 	var n: int = u.count()
@@ -454,16 +486,15 @@ func _trail_places(u, sl: PackedVector2Array) -> bool:
 	var at: PackedFloat32Array = crowd.bodies(u.id)
 	if tl.size() < 2 or sl.size() != n or at.size() != n * 3:
 		return false
-	var near: float = u.depth() + 10.0   # (up at the front: from within this of its head, each to his place)
+	# (up at the front: from within this of its head, each to his place. Found 16 Dec 2026: it was the column's
+	# own length, 300 m for 1,500 riders, so riders still round the route's last bend rode straight across to
+	# their places and into our own line; the block check below already lets in every rider on its straight part)
+	var near: float = 15.0
 	var cum := PackedFloat32Array()   # each trail point's way back from the head
 	cum.resize(tl.size())
 	cum[tl.size() - 1] = 0.0
 	for j in range(tl.size() - 2, -1, -1):
 		cum[j] = cum[j + 1] + tl[j].distance_to(tl[j + 1])
-	var fw: Vector2 = u.facing()
-	var rt := Vector2(-fw.y, fw.x)
-	var hd: float = u.depth() * 0.5 + 10.0
-	var hw: float = u.width() * 0.5 + 10.0
 	var rot: float = u.angle + PI * 0.5
 	# (the bend nearest each rider found by the engine, by the same sums: the same bend. 13 Dec 2026, 3.6:
 	# looking through every bend in script took 10 ms the step the column struck)
@@ -471,15 +502,21 @@ func _trail_places(u, sl: PackedVector2Array) -> bool:
 	var a := PackedFloat32Array()
 	a.resize(n * 3)
 	var any := false
+	var prog: PackedFloat32Array = _trail_back.get(u.id, PackedFloat32Array())
+	if prog.size() != n:
+		prog = PackedFloat32Array()
+		prog.resize(n)
+		prog.fill(-1.0)   # (riders fallen since, or the first step: each where he is found)
 	for i in n:
 		var s: Vector2 = sl[i].rotated(rot) + u.pos
 		a[i * 3] = s.x
 		a[i * 3 + 1] = s.y
 		a[i * 3 + 2] = u.angle
 		var p := Vector2(at[i * 3], at[i * 3 + 1])
-		var d: Vector2 = p - u.pos
-		if absf(d.dot(fw)) <= hd and absf(d.dot(rt)) <= hw:
-			continue   # (at the block already)
+		# (no rider is taken to be up because he stands inside the block's outline: found 16 Dec 2026, a column of
+		# 1,500 riders is a box 300 m long that ran back across the route's own bend, so riders still out on the route
+		# went straight for their places, round the enemy's end and against our own line. Your words: "when drawing
+		# the route they must follow that damn route, follow their comrades unless some enemy interrupts them")
 		# where along the way he is: the nearest point of it
 		var best := INF
 		var back := 0.0
@@ -496,6 +533,34 @@ func _trail_places(u, sl: PackedVector2Array) -> bool:
 				back = lerpf(cum[j], cum[j + 1], f)
 				var sn: Vector2 = sv.normalized().orthogonal() if l2 > 0.0 else Vector2.ZERO
 				side = clampf((p - q).dot(sn), -6.0, 6.0)
+		var was: float = prog[i]
+		if was < 0.0 and best > TRAIL_ON * TRAIL_ON:
+			# (not on the way yet, still where he stood when the head struck: he joins it where it begins and rides it
+			# like the rest. Found 16 Dec 2026: the nearest point of the way for riders still in the line behind our own
+			# foot was the head, straight across our line and the enemy, so they rode at it and stuck on our line)
+			back = cum[0]
+			side = 0.0
+		if was >= 0.0 and (back < was - TRAIL_AHEAD or back > was + TRAIL_BEHIND):
+			# (the nearest point of the way is not where he can be: the nearest within reach of where he was)
+			best = INF
+			for j in tl.size() - 1:
+				if cum[j + 1] > was + TRAIL_BEHIND or cum[j] < was - TRAIL_AHEAD:
+					continue
+				var s0: Vector2 = tl[j]
+				var sv: Vector2 = tl[j + 1] - s0
+				var l2: float = sv.length_squared()
+				var f: float = clampf((p - s0).dot(sv) / l2, 0.0, 1.0) if l2 > 0.0 else 0.0
+				var q: Vector2 = s0 + sv * f
+				var dd: float = p.distance_squared_to(q)
+				if dd < best:
+					best = dd
+					back = lerpf(cum[j], cum[j + 1], f)
+					var sn: Vector2 = sv.normalized().orthogonal() if l2 > 0.0 else Vector2.ZERO
+					side = clampf((p - q).dot(sn), -6.0, 6.0)
+			if best == INF:
+				back = was
+		prog[i] = minf(back, was) if was >= 0.0 else back
+		back = prog[i]
 		if back <= near:
 			continue   # (up at the front: to his place)
 		any = true
@@ -511,6 +576,7 @@ func _trail_places(u, sl: PackedVector2Array) -> bool:
 		a[i * 3] = g.x
 		a[i * 3 + 1] = g.y
 		a[i * 3 + 2] = (tl[k + 1] - tl[k]).angle()
+	_trail_back[u.id] = prog
 	if any:
 		crowd.world(u.id, a)
 	return any

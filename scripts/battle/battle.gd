@@ -611,6 +611,7 @@ func _apply_order(u, o: Dictionary) -> void:
 			# (3.4c rule 1: only into an enemy in the way; past one touching its side it carries on)
 			for e in u.engaged:
 				if e.state != "routing" and _in_way(u, e, o["pos"]):
+					_add_event_for(u.side, "%s can't go that way: %s stands in it." % [u.name, _who(e, u.side)])
 					return
 			u.attack_target = null
 			u.has_move = true
@@ -790,7 +791,7 @@ func _shape_order(u, f: String, ranks := -1) -> void:
 		order[i] = map[i]
 		start[i] = men[map[i]]
 		far = maxf(far, start[i].distance_to(places[i]))
-	bodies.crowd.permute(u.id, order)
+	bodies.permute(u.id, order)
 	u.form_start = start
 	u.reform_from = maxi(u.ranks, 1)   # (re-forming: the walk, Manoeuvres greyed till they are there)
 	u.reform_t = 0.0
@@ -2348,11 +2349,13 @@ func _move_to(u, target: Vector2, pace: String, dt: float, rabble := false, fixe
 	var riders: bool = u.is_cav()
 	if riders:
 		u.heading = to.angle()
-	var align := 1.0 if rabble or riders else clampf(absf(c), 0.2, 1.0)
+	# (foot keep facing the front: straight on at the pace, straight back at 0.6 of it, square to the side at 0.45, and
+	# between them along an ellipse: Rules.dir_share, 17 Dec 2026)
+	var align := 1.0 if rabble or riders else Rules.dir_share(c)
 	var ground: float = _ground_mult(u, to / d) if not rabble else field.ground_mult(u.pos, to / d, u.is_cav())
 	var base: float = fixed_speed if fixed_speed >= 0.0 else Rules.pace_speed(u.type, pace)
-	if not rabble and not riders and c < 0.0:
-		base = Rules.back_speed(u.type, pace)   # walking backwards, still facing the enemy: 0.6 of the pace
+	if not rabble and not riders and c < 0.0 and fixed_speed < 0.0:
+		base = Rules.pace_speed(u.type, pace if pace in ["walk", "quick"] else "quick")   # (nobody charges backwards)
 	var spd: float = base * ground * align
 	# Horses and men need room to build up speed: a charge needs a run-up.
 	var accel := 2.0 if u.is_cav() else 1.0
@@ -4283,6 +4286,8 @@ func _form_line(u, deep := false) -> bool:
 	# their places: found 13 Dec 2026, riding straight there the tail cut the corner of the route and
 	# stuck against our own foot on the way; 6.5, "the rest follow behind it")
 	u.trail_ride = deep
+	if deep and bodies != null:
+		bodies.trail_reset(u)
 	# (its middle moved on purpose, a column's length at once: each man rides to his place from where he
 	# is, none put there; found 13 Dec 2026, every rider of a column that stopped at the enemy jumped
 	# up to 80 m in one frame)
@@ -4403,7 +4408,7 @@ func _widen(u, e, add := 1) -> bool:
 		if o != u and o != e and o.state != "gone" and o.state != "routing":
 			others.append(o)
 			was[o.id] = _depth(u, o)
-	var old := [u.pos, u.angle, u.ranks, u.wide]
+	var old := [u.pos, u.angle, u.ranks, u.wide, u.w, u.d]
 	var gap := maxf((head - mid).dot(out), 0.0)   # (its front stays as near his edge as it is)
 	u.angle = (-out).angle()
 	var f: int = mini(now_files + 2 * add, most)
@@ -4416,11 +4421,17 @@ func _widen(u, e, add := 1) -> bool:
 	var w: float = u.width()
 	var c: float = clampf(off, -half + w * 0.5, half - w * 0.5) if w < 2.0 * half else 0.0
 	u.pos = mid + along * c + out * (gap + u.depth() * 0.5)
+	# (the room checked for the new shape, not the column's: found 16 Dec 2026, a 1,500-rider column 300 m
+	# long was measured turned square to his back, reaching our own line beyond him, so it never spread)
+	u.w = u.width()
+	u.d = u.depth()
 	if f <= now_files or not _clear(u, others, was):
 		u.pos = old[0]
 		u.angle = old[1]
 		u.ranks = old[2]
 		u.wide = old[3]
+		u.w = old[4]
+		u.d = old[5]
 		return false
 	u.w = u.width()
 	u.d = u.depth()
@@ -4534,7 +4545,7 @@ func _regrid_men(u, keep_strikers := true) -> void:
 		for j in band.size():
 			order[sl[j]] = band[j]
 		r += 1
-	bodies.crowd.permute(u.id, order)
+	bodies.permute(u.id, order)
 	bodies.keep_place(u)
 
 
@@ -5268,42 +5279,18 @@ func _finish_order(end_world: Vector2, go_fast: bool) -> void:
 			sel.append(u)
 	if sel.is_empty():
 		return
-	var drag := end_world - _right_start
-
-	if drag.length() * _zoom() < 20.0:
-		var target = _unit_at(end_world, 1 - me)
-		if target != null:
-			for u in sel:
-				if u.type != "archers":   # (archers shoot only into a box you drag, 9.2: no order from a click on a group)
-					command({"kind": "attack", "unit": u.id, "target": target.id, "fast": go_fast})
-			return
-		var center := Vector2.ZERO
-		for u in sel:
-			center += u.pos
-		center /= sel.size()
-		var face := (end_world - center).angle()
-		for u in sel:
-			var dest: Vector2 = end_world + (u.pos - center)
-			if not _way_refused(u, dest, face):
-				command({"kind": "move", "unit": u.id, "pos": dest, "angle": face, "fast": go_fast})
+	# Only a right-click on an enemy group gives an order (attack him). A right-click or a right-drag on the ground
+	# gives none: a move is given only from the card, Move, and a click where the rectangle stands. Your words,
+	# 17 Dec 2026: "randomly clicking on the damn maps makes movement orders. Make sure that movement orders can
+	# only be done when right clicking and selecting move." ... "even random right clicks on the map shouldn't give
+	# move orders. Random clicking and dragging."
+	if (end_world - _right_start).length() * _zoom() >= 20.0:
 		return
-
-	# Dragged: spread the units along the line, facing away from the line's left side.
-	var dir := drag.normalized()
-	var face_angle := dir.rotated(-PI / 2.0).angle()
-	sel.sort_custom(func(a, b): return a.pos.dot(dir) < b.pos.dot(dir))
-	var total := 0.0
-	for u in sel:
-		total += u.width()
-	var gap := maxf(20.0, (drag.length() - total) / maxf(1.0, sel.size() - 1.0)) if sel.size() > 1 else 0.0
-	var cursor := 0.0
-	var used: float = total + gap * (sel.size() - 1)
-	var line_start := _right_start + dir * maxf(0.0, (drag.length() - used) / 2.0)
-	for u in sel:
-		var dest: Vector2 = line_start + dir * (cursor + u.width() / 2.0)
-		cursor += u.width() + gap
-		if not _way_refused(u, dest, face_angle):
-			command({"kind": "move", "unit": u.id, "pos": dest, "angle": face_angle, "fast": go_fast})
+	var target = _unit_at(end_world, 1 - me)
+	if target != null:
+		for u in sel:
+			if u.type != "archers":   # (archers shoot only into a box you drag, 9.2: no order from a click on a group)
+				command({"kind": "attack", "unit": u.id, "target": target.id, "fast": go_fast})
 
 
 ## A move refused because its straight way runs into an enemy (4.5): said in the log.
@@ -5403,14 +5390,6 @@ func _draw_all() -> void:
 	var t_lbl := Time.get_ticks_usec()
 	_draw_labels(z, Rules.show_names())
 	dbg_lbl_us = lerpf(dbg_lbl_us, float(Time.get_ticks_usec() - t_lbl), 0.1)
-
-	if _right_down:
-		var e := get_global_mouse_position()
-		if (e - _right_start).length() * z >= 20.0:
-			draw_line(_right_start, e, Color(1, 1, 1, 0.85), 3.0 / z)
-			var mid := (_right_start + e) / 2.0
-			var facing_dir := (e - _right_start).normalized().rotated(-PI / 2.0)
-			draw_line(mid, mid + facing_dir * 40.0 / z, Color(1, 1, 1, 0.85), 3.0 / z)
 
 	if not order_mode.is_empty():
 		_draw_order_mode(z)
@@ -8604,6 +8583,12 @@ static func order_delay_at(back: float) -> float:
 ## behind an enemy in a straight line, the cursor will turn red."). The way is the ground the group sweeps, from its
 ## block now to its block there; a place ending against him is allowed (that is how you attack on purpose), and so is
 ## a way out of an enemy it already touches, as long as it does not end in him.
+## Your own groups count too (17 Dec 2026, your words: "the rectangle you use to place groups must become red when
+## it's placed in an unrealistic location. For example, straight right behind a group. Your group can't just phase
+## through them right? The width of that placement box must be free from obstructions except to the group which is
+## currently selected"). A group it is already pressed into blocks only a way that takes it deeper into him, so a
+## group fighting can always step back out ("you should be able to back off from an enemy using move. If they
+## follow you, it's up to them").
 func way_blocked_by(u, dest: Vector2, ang: float):
 	var now: PackedVector2Array = Rules.poly_of(u.type, u.count(), u.shape(), u.pos, u.angle + PI / 2.0)
 	var there: PackedVector2Array = Rules.poly_of(u.type, u.count(), u.shape(), dest, ang + PI / 2.0)
@@ -8611,7 +8596,7 @@ func way_blocked_by(u, dest: Vector2, ang: float):
 	swept.append_array(there)
 	var hull: PackedVector2Array = Geometry2D.convex_hull(swept)
 	for e in units:
-		if e.side == u.side or e.state == "gone" or not (e.spotted or e.side == me):
+		if e == u or e.state == "gone" or not (e.spotted or e.side == me or e.side == u.side):
 			continue
 		if e.pos.distance_to(u.pos) > e.radius() + u.radius() + u.pos.distance_to(dest) + 5.0:
 			continue
@@ -8623,6 +8608,8 @@ func way_blocked_by(u, dest: Vector2, ang: float):
 		if not Geometry2D.intersect_polygons(there, core).is_empty():
 			return e   # (the place itself is in him)
 		if not Geometry2D.intersect_polygons(now, core).is_empty():
+			if _in_way(u, e, dest):
+				return e   # (pressed into him already: only a way deeper into him is shut)
 			continue   # (already in him, in a fight: its way out is free)
 		if not Geometry2D.intersect_polygons(hull, core).is_empty():
 			return e
@@ -8649,7 +8636,7 @@ func _order_mode_input(event: InputEvent) -> bool:
 	if event is InputEventMouseButton and event.pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
-			var g := _move_ghost(u)
+			var g := _move_ghost(u, order_mode["kind"] == "move")
 			if order_mode["kind"] == "wings":
 				if (g["pos"] - u.pos).dot(u.facing()) < 1.0:
 					return true   # only in front: the ends go forward (6.4c)
@@ -8777,14 +8764,60 @@ func _order_mouse() -> Vector2:
 
 ## Where the move rectangle is: on the group's own straight line, forward or back, when the
 ## mouse is near it or Shift is held (6.3); anywhere once the mouse is moved off the line.
-func _move_ghost(u) -> Dictionary:
+## With `sides` (the Move order), its line square across it too, left and right, the nearer of the two (your words,
+## 17 Dec 2026: "just like how movement locks on for front and back. Should also lock on for left and right.").
+## "axis": the way of the line it keeps to.
+func _move_ghost(u, sides := false) -> Dictionary:
 	var m := _order_mouse()
 	var f: Vector2 = u.facing()
-	var t: float = (m - u.pos).dot(f)
-	var on_line: Vector2 = u.pos + f * t
+	var axis: Vector2 = f
+	var on_line: Vector2 = u.pos + f * (m - u.pos).dot(f)
+	if sides:
+		var s := Vector2(-f.y, f.x)
+		var on_side: Vector2 = u.pos + s * (m - u.pos).dot(s)
+		if m.distance_to(on_side) < m.distance_to(on_line):
+			on_line = on_side
+			axis = s
 	var off: float = (m - on_line).length() * _zoom()
 	var snapped := Input.is_key_pressed(KEY_SHIFT) or off < SNAP_PX
-	return {"pos": on_line if snapped else m, "snapped": snapped}
+	var g := {"pos": on_line if snapped else m, "snapped": snapped, "axis": axis}
+	if sides and not (snapped and axis != f):
+		_align_ghost(u, g)
+	return g
+
+
+## The Move rectangle's front locks level with the front of another of your groups facing the same way: where it
+## stands, or where it has been sent (its placement box), within SNAP_PX of it. g gets "mate", the point on that
+## front to draw the line to. Your words, 17 Dec 2026: "I would also prefer if the selection box could lock on with a
+## line connecting to the other group's placement box so that accurate positioning in straight lines would be easier
+## and possible."
+func _align_ghost(u, g: Dictionary) -> void:
+	var f: Vector2 = u.facing()
+	var p: Vector2 = g["pos"]
+	var front: float = (p - u.pos).dot(f) + u.depth() * 0.5
+	var best := SNAP_PX / _zoom()
+	var shift := 0.0
+	var mate := Vector2.INF
+	for o in units:
+		if o == u or o.side != u.side or not o.is_active() or o.state == "routing" or o.fleeing:
+			continue
+		if absf(angle_difference(o.angle, u.angle)) > deg_to_rad(10.0):
+			continue
+		var at: Vector2 = o.pos
+		var w = order_on_way(o, "move")
+		if w != null:
+			at = w["pos"]
+		elif o.has_move:
+			at = o.move_target
+		var o_front: Vector2 = at + o.facing() * o.depth() * 0.5
+		var d: float = (o_front - u.pos).dot(f) - front
+		if absf(d) < best:
+			best = absf(d)
+			shift = d
+			mate = o_front
+	if mate != Vector2.INF:
+		g["pos"] = p + f * shift
+		g["mate"] = mate
 
 
 ## The rectangle under the cursor: exactly the group's size and shape, facing as it faces now,
@@ -8801,7 +8834,7 @@ func _draw_order_mode(z: float) -> void:
 	if order_mode["kind"] == "fire_box":
 		_draw_fire_box_ghost(u, z)
 		return
-	var g := _move_ghost(u)
+	var g := _move_ghost(u, order_mode["kind"] == "move")
 	if order_mode["kind"] in ["feign", "backstep", "wings"]:
 		_draw_feign_ghost(u, g, z)
 		return
@@ -8812,10 +8845,14 @@ func _draw_order_mode(z: float) -> void:
 	var foe = way_blocked_by(u, p, u.angle)
 	var red := Color(0.92, 0.18, 0.12)
 	if g["snapped"]:
-		# the straight line it keeps to, forward and back
-		var reach: float = absf(along) + 400.0 / z
-		draw_dashed_line(u.pos - f * reach, u.pos + f * reach, Color(gold, 0.5), 1.5 / z, 8.0 / z)
+		# the straight line it keeps to, forward and back, or left and right
+		var ax: Vector2 = g["axis"]
+		var reach: float = absf((p - u.pos).dot(ax)) + 400.0 / z
+		draw_dashed_line(u.pos - ax * reach, u.pos + ax * reach, Color(gold, 0.5), 1.5 / z, 8.0 / z)
 	draw_dashed_line(u.pos, p, Color(red, 0.9) if foe != null else Color(1, 1, 1, 0.8), 2.0 / z, 6.0 / z)
+	if g.has("mate"):
+		# locked level with another group's front: the line between the two fronts
+		draw_dashed_line(p + f * u.depth() * 0.5, g["mate"], Color(gold, 0.85), 2.0 / z, 8.0 / z)
 	var poly: PackedVector2Array = Rules.poly_of(u.type, u.count(), u.shape(), p, u.angle + PI / 2.0)
 	draw_colored_polygon(poly, Color(red, 0.35) if foe != null else Color(1.0, 0.95, 0.8, 0.32))
 	var ring := poly.duplicate()
@@ -8836,7 +8873,7 @@ func _draw_order_mode(z: float) -> void:
 		spd = Rules.back_speed(u.type, "quick" if fast else "walk")
 		how = "back, facing the enemy" + (", hurrying" if fast else "")
 	else:
-		spd = Rules.pace_speed(u.type, "quick" if fast else "walk") * clampf(absf(cos(angle_difference(u.angle, (p - u.pos).angle()))), 0.2, 1.0)
+		spd = Rules.pace_speed(u.type, "quick" if fast else "walk") * (1.0 if u.is_cav() else Rules.dir_share(cos(angle_difference(u.angle, (p - u.pos).angle()))))
 		how = ("forward" if along > 0.5 else "") + (", hurrying" if fast else "")
 	var text := "%d m %s   about %s" % [roundi(d), how, Rules.time_text(d / maxf(spd, 0.01))]
 	# a slip of parchment by the cursor: how far and how long, and the keys
