@@ -9,6 +9,7 @@ extends RefCounted
 const Rules = preload("res://scripts/rules/rules.gd")
 const Ride = preload("res://scripts/battle/ride.gd")
 const Shell = preload("res://scripts/battle/shell.gd")
+const Shapes = preload("res://scripts/battle/shapes.gd")
 
 const M_SLOTS := 0
 const M_WORLD := 1
@@ -34,6 +35,7 @@ var crowd: RefCounted
 var _sizes := {}       # unit id -> [men, kind] last sent
 var _goals := {}   # groups running with a place to gather at, told to the crowd (8.6)
 var _layout := {}      # unit id -> the key its places were last laid out for
+var _filled := {}      # unit id -> true: its shape's links (behind, beside) sent to the crowd (a listed shape, 0.6)
 var _hits := {}        # unit id -> {foe id: [front, side, rear, my men touching]}
 var _was := {}         # unit id -> where the group stood last step
 var _shift := {}       # unit id -> the shift_start its men were last paired for
@@ -73,6 +75,8 @@ func flows(u) -> bool:
 		return false
 	if u.feign or (u.bend > 0.0 and u.wrap < 1.0) or u.regroup or (u.reform_t < 1.0 and u.reform_from > 0):   # (a closed U: its men press in on him too, the ring tightening)
 		return false
+	if u.formation != "line" and u.formation != "column":
+		return false   # (a shape holds its shape, as a U does: its men walking on into the open ground before them would flatten it, 0.6)
 	return true
 
 
@@ -206,7 +210,7 @@ func begin(dt: float, later: bool) -> void:
 			catchup = 0.6   # re-forming: they walk back into their ranks
 			if u.run_stop:
 				catchup = float(Rules.KINDS[u.type]["walk"])   # (stopped to re-form: each walks to his place at a walk, 8.6; at 0.6 m/s a man 40 m out took over a minute, found 13 Dec 2026)
-		an.append_array([u.id, u.pos.x, u.pos.y, u.angle, speed, mode, foe_id, dir.x, dir.y, press, catchup, Rules.files_of(n, u.shape()), 1.0 if flow else 0.0, 1.0 if u.loose and u.state != "routing" else 0.0, 1.0 if press == 0.0 and mode == M_SLOTS and _steps_up(u) else 0.0])
+		an.append_array([u.id, u.pos.x, u.pos.y, u.angle, speed, mode, foe_id, dir.x, dir.y, press, catchup, (-1 if Shapes.listed(u.formation) and not (u.loose or u.state == "routing") else Rules.files_of(n, u.shape())), 1.0 if flow else 0.0, 1.0 if u.loose and u.state != "routing" else 0.0, 1.0 if press == 0.0 and mode == M_SLOTS and _steps_up(u) else 0.0])
 		var ok := _step_up_foes(u)
 		for j in 6:
 			an.append(ok[j].id if j < ok.size() else -1)
@@ -320,8 +324,14 @@ func _take_fallen(u) -> void:
 	if sz != null and sz[1] == k and n < sz[0] and u.fallen > 0:
 		# men put out: the men struck fall, each as likely as the blows on him; the man behind
 		# steps into a fallen man's place (8.1, 4.2)
-		var files: int = 0 if (u.col or u.loose or u.state == "routing" or _shifting(u) or u.trail_ride) else Rules.files_of(sz[0], u.shape())
+		var files: int = 0 if (u.col or u.loose or u.state == "routing" or _shifting(u) or u.trail_ride) else (-1 if Shapes.listed(u.formation) else Rules.files_of(sz[0], u.shape()))
 		crowd.kill(u.id, mini(u.fallen, sz[0] - n), files, battle._kill(u, "front", false), battle._kill(u, "side", false), battle._kill(u, "rear", false))   # (plain rates: the crowd weighs each man by the pressure on him)
+		if files < 0:
+			# the places of the shape emptied by these falls (the end of each fallen man's file)
+			for d in crowd.dropped(u.id):
+				if int(d) < u.shape_left.size():
+					u.shape_left.remove_at(int(d))
+			u.shape_ver += 1
 	u.fallen = 0
 	if sz == null or sz[0] != n or sz[1] != k:
 		var b: Vector2 = RIDER_BODY if k == 2 else (ARCHER_BODY if k == 1 else FOOT_BODY)
@@ -538,14 +548,38 @@ func _col_waiting(u, a: PackedFloat32Array) -> void:
 ## faces, against the group's facing. Laid out again only when the shape changes.
 func _send_layout(u, n: int) -> void:
 	var reforming: bool = u.reform_t < 1.0 and u.reform_from > 0 and u.state != "routing"
-	var key := [u.type, n, u.shape(), u.bend, u.hollow, u.wrap, u.wrap_on, u.held, u.turn, u.both, u.face_q, u.reform_from, u.reform_t if reforming else 1.0, u.sb.duplicate(), u.ss.duplicate(), u.seam_hold.duplicate(), _shell_key(u)]   # (copies: kept as they are now, to tell when they change)
+	var key := [u.type, n, u.shape(), u.formation, u.shape_n, u.shape_ver, u.bend, u.hollow, u.wrap, u.wrap_on, u.held, u.turn, u.both, u.face_q, u.reform_from, u.reform_t if reforming else 1.0, u.sb.duplicate(), u.ss.duplicate(), u.seam_hold.duplicate(), _shell_key(u)]   # (copies: kept as they are now, to tell when they change)
 	if _layout.get(u.id) == key:
 		return
 	_layout[u.id] = key
 	crowd.slots(u.id, local_places(u, n, reforming))
+	if Shapes.listed(u.formation):
+		# who steps into a fallen man's place, and who steps up to an enemy, by the shape's own links (0.6)
+		var sh: Dictionary = u.shape_now()
+		var links := PackedFloat32Array()
+		links.resize(n * 4)
+		for i in n:
+			links[i * 4] = sh["bh"][i]
+			links[i * 4 + 1] = sh["bs"][i]
+			links[i * 4 + 2] = sh["rk"][i]
+			links[i * 4 + 3] = sh["fm"][i]
+		crowd.fill(u.id, links)
+		_filled[u.id] = true
+	elif _filled.has(u.id):
+		crowd.fill(u.id, PackedFloat32Array())
+		_filled.erase(u.id)
 
 
 func local_places(u, n: int, reforming: bool) -> PackedFloat32Array:
+	if Shapes.listed(u.formation):
+		var sh: Dictionary = u.shape_now()
+		var lo := PackedFloat32Array()
+		lo.resize(n * 3)
+		for i in n:
+			lo[i * 3] = sh["pos"][i].x
+			lo[i * 3 + 1] = sh["pos"][i].y
+			lo[i * 3 + 2] = sh["face"][i]
+		return lo
 	var k: Dictionary = Rules.KINDS[u.type]
 	var fr := float(k["frontage"])
 	var rd := float(k["rank_depth"])

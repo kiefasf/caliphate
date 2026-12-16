@@ -177,6 +177,8 @@ typedef struct {
 	float ax, ay, aa, speed, dirx, diry, press, catchup;
 	float pax, pay, paa; int pset;   /* the anchor last step (how fast the places move) */
 	int files;                 /* men in the front rank (and in the rear rank): only they step up to an enemy */
+	int *fbh, *fbs, *frk; uint8_t *ffm; int nfill, capfill;   /* a shape not in rows (0.6: wedge, square, circle): per place the place behind him in his file, the place beside him in his rank, his rank, and 1 if nobody stands ahead of him in his file (a front man); files is -1 then */
+	int *drop; int ndrop, capdrop;   /* a listed shape: the places emptied by the last falls, each as numbered when it went (dropped() hands them to the game) */
 	int mode, tgt, active;
 	int astray;                /* a man off his place or a horse turning, last step: its bodies are checked */
 	int reshape;               /* steps left in which its places change shape within it (re-forming, the U...): its men keep clear of friends on their places too */
@@ -245,6 +247,7 @@ static void group_free(Group *G) {
 	free(G->x); free(G->y); free(G->f); free(G->tx); free(G->ty); free(G->tf); free(G->fresh); free(G->wk); free(G->vpx); free(G->vpy); free(G->ix); free(G->iy); free(G->pwx); free(G->pwy); free(G->hit); free(G->sq); free(G->vx); free(G->vy); free(G->ox); free(G->oy);
 	free(G->pfx); free(G->pfy); free(G->pr); free(G->cd); free(G->fs); free(G->fd); free(G->fd1); free(G->fpass); free(G->ln); free(G->lr); free(G->lm);
 	free(G->lx); free(G->ly); free(G->lf); free(G->wx); free(G->wy); free(G->wf);
+	free(G->fbh); free(G->fbs); free(G->frk); free(G->ffm); free(G->drop);
 	memset(G, 0, sizeof(Group));
 }
 
@@ -786,7 +789,7 @@ static void targets_task(void *p, int t) {
 					float qx, qy, hx = cosf(tf), hy = sinf(tf);
 					if (loose) { hx = gx; hy = gy; }   /* (a loose man looks for him before the group's front) */
 					int up = 0;
-					int edge_man = loose || G->kind == 2 || (i < G->files && G->quarter != 1 && G->quarter != -1) || (i >= G->n - G->files && i < G->nl && fabsf(G->lf[i]) > 1.5708f);   /* riders have no ranks (3.4a): any who can, rides up */
+					int edge_man = loose || G->kind == 2 || (i < G->files && G->quarter != 1 && G->quarter != -1) || (i >= G->n - G->files && i < G->nl && fabsf(G->lf[i]) > 1.5708f) || (G->files < 0 && i < G->nfill && G->ffm[i]);   /* riders have no ranks (3.4a): any who can, rides up */
 					/* turned on their spots to an enemy at its end (16 Dec 2026): the end file he faces is its front rank now, the old front rank its side */
 					if (!edge_man && G->files > 0 && i < G->nl && ((G->quarter == -1 && i % G->files == 0) || (G->quarter == 1 && (i % G->files == G->files - 1 || i == G->n - 1)))) edge_man = 1;
 					if (loose && friend_ahead(c, G->side, g, i, G->x[i], G->y[i], gx, gy, FLOW_FILE)) edge_man = 0;   /* one of his own before him */
@@ -901,7 +904,7 @@ static void targets_task(void *p, int t) {
 						/* the rest lean in behind the fighters; but a man of the back rank with an
 						 * enemy at his back doesn't lean away from him: he stands and takes it */
 						int held = 0;
-						if (i >= G->n - G->files && !edge_man) {
+						if ((G->files < 0 ? (i < G->nfill && (G->fbh[i] < 0 || G->fbh[i] >= G->n)) : i >= G->n - G->files) && !edge_man) {
 							float bx, by;
 							if (nearest_foe(c, G->side, -1, tx, ty, 1.6f, &bx, &by) && (bx - tx) * hx + (by - ty) * hy < 0.0f) held = 1;
 						}
@@ -2539,6 +2542,31 @@ static void m_slots(Crowd *c, Args *a, void *r) {
 	 * places brushed friends, a man on his place not looking at them) */
 	if (moved) G->reshape = 2;
 }
+/* fill(g, [behind, beside, rank, front] per place): a shape not in rows (0.6), for who steps into a fallen man's place
+ * and who steps up to an enemy; an empty list: in rows again (files) */
+static void m_fill(Crowd *c, Args *a, void *r) {
+	Group *G = grp(c, (int)a->i[0]);
+	if (!G) return;
+	int n = (int)(a->an / 4);
+	if (n > G->capfill) {
+		int cp = G->capfill ? G->capfill : 16; while (cp < n) cp *= 2;
+		G->fbh = realloc(G->fbh, cp * sizeof(int)); G->fbs = realloc(G->fbs, cp * sizeof(int));
+		G->frk = realloc(G->frk, cp * sizeof(int)); G->ffm = realloc(G->ffm, (size_t)cp); G->capfill = cp;
+	}
+	for (int i = 0; i < n; i++) {
+		G->fbh[i] = (int)a->a[i * 4]; G->fbs[i] = (int)a->a[i * 4 + 1]; G->frk[i] = (int)a->a[i * 4 + 2]; G->ffm[i] = a->a[i * 4 + 3] > 0.5f;
+	}
+	G->nfill = n;
+}
+/* dropped(g) -> the places a listed shape emptied in its falls since last asked, each as numbered when it went */
+static void m_dropped(Crowd *c, Args *a, void *r) {
+	int g = (int)a->i[0];
+	Group *G = g >= 0 && g < c->ng && c->gs[g].used ? &c->gs[g] : NULL;
+	int n = G ? G->ndrop : 0;
+	float *o = pfa_out(r, n);
+	for (int i = 0; i < n; i++) o[i] = (float)G->drop[i];
+	if (G) G->ndrop = 0;
+}
 /* world(g, [x, y, face] per man): places on the ground (riders on a route, changing shape) */
 static void m_world(Crowd *c, Args *a, void *r) {
 	Group *G = grp(c, (int)a->i[0]);
@@ -2728,6 +2756,34 @@ static void m_kill(Crowd *c, Args *a, void *r) {
 		w[v] = 0.0f;
 		/* his place empties; the man behind steps into it, and so on down his file */
 		int p = pos[v];
+		if (files < 0 && G->nfill >= m) {
+			/* a shape not in rows (0.6: wedge, square, circle): the man behind him in his file steps up, and so on down
+			 * it; the place at its end empties, and the shape is one man thinner there, from the inside where he fell
+			 * (nobody else moves: found 16 Dec 2026, closing the whole inner rank of a square along after every fall
+			 * moved its far end round the square faster than the men could walk). A front man with nobody behind him:
+			 * the men beside him in his rank step across, one place each, to the nearest file with a man behind */
+			int h = p, guard = 0;
+			for (;;) {
+				while (G->fbh[h] >= 0 && G->fbh[h] < m && guard++ < 4 * m) { int b = G->fbh[h]; order[h] = order[b]; pos[order[h]] = h; h = b; }
+				if (!G->ffm[h]) break;
+				int s = G->fbs[h], k2 = 0;
+				while (s >= 0 && s < m && s != h && k2 < 6 && !(G->fbh[s] >= 0 && G->fbh[s] < m)) { s = G->fbs[s]; k2++; }
+				if (s < 0 || s >= m || s == h || k2 >= 6 || guard++ > 4 * m) break;
+				for (int q2 = h, t2 = G->fbs[h]; ; q2 = t2, t2 = G->fbs[t2]) { order[q2] = order[t2]; pos[order[q2]] = q2; if (t2 == s) break; }
+				h = s;
+			}
+			for (int j = h; j < m - 1; j++) { order[j] = order[j + 1]; pos[order[j]] = j; }   /* (numbers only: nobody moves) */
+			/* the list without place h, for the next fall in this call */
+			for (int j = 0; j < m; j++) {
+				if (G->fbh[j] == h) G->fbh[j] = -1; else if (G->fbh[j] > h) G->fbh[j]--;
+				if (G->fbs[j] == h) G->fbs[j] = G->fbs[h] == h ? -1 : G->fbs[h];
+				if (G->fbs[j] > h) G->fbs[j]--;
+			}
+			for (int j = h; j < m - 1; j++) { G->fbh[j] = G->fbh[j + 1]; G->fbs[j] = G->fbs[j + 1]; G->frk[j] = G->frk[j + 1]; G->ffm[j] = G->ffm[j + 1]; }
+			G->nfill = m - 1;
+			if (G->ndrop >= G->capdrop) { G->capdrop = G->capdrop ? G->capdrop * 2 : 16; G->drop = realloc(G->drop, (size_t)G->capdrop * sizeof(int)); }
+			G->drop[G->ndrop++] = h;
+		} else
 		if (files > 0) {
 			int h = p;
 			int last0 = ((m - 1) / files) * files;   /* the back rank begins here */
@@ -3066,6 +3122,8 @@ static void m_count(Crowd *c, Args *a, void *r) {
 static Meth METHODS[] = {
 	{ "group", "iiiifff", 0, m_group, { "g", "side", "kind", "men", "radius", "half_length", "mass" } },
 	{ "slots", "ia", 0, m_slots, { "g", "places" } },
+	{ "fill", "ia", 0, m_fill, { "g", "links" } },
+	{ "dropped", "i", 1, m_dropped, { "g" } },
 	{ "world", "ia", 0, m_world, { "g", "places" } },
 	{ "place", "ia", 0, m_place, { "g", "places" } },
 	{ "anchors", "a", 0, m_anchors, { "data" } },

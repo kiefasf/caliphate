@@ -5,6 +5,7 @@ extends RefCounted
 
 const Rules = preload("res://scripts/rules/rules.gd")
 const RideScript = preload("res://scripts/battle/ride.gd")
+const Shapes = preload("res://scripts/battle/shapes.gd")
 const COL_FILES := 10   # (as ride.gd)
 const HEAD_ROWS := 6
 
@@ -57,7 +58,13 @@ var face_lock := -1       # the first enemy group to attack it, whom it turned t
 var lock_fresh := true    # out of every fight since: the next enemy to attack it is the first again
 var lock_quiet := 0.0     # seconds the locked enemy has had no man touching it
 var face_q := 0            # its men turned on their spots against its front (the lock): quarter turns, 1 right, -1 left, 2 about
-var formation := "line"     # the shape it stands in once formed up (0.6: only the Line so far)
+var formation := "line"     # the shape it stands in (0.6, shapes.gd): line, column, wedge, bowl, square, circle, lbend, echelon
+var shape_n := 0           # a listed shape (wedge, square, circle): the men it was built for
+var shape_ranks := 8        # (the U, L-Bend and Echelon: the ranks of the Line they were bent from)
+var shape_left := PackedInt32Array()   # a listed shape: the places of it still kept, as men fall (shapes.gd listed_from)
+var shape_ver := 0        # (bumped whenever shape_left changes)
+var _shape_at := -1
+var _shape_now := {}
 var manoeuvre := ""        # the scripted manoeuvre under way (0.6 framework; none built yet), ended only by battle.end_manoeuvre
 var script_stance := false # HOLD or PUSH set by that manoeuvre, not by you: put back to none when it ends
 var shield := false       # in shield wall: arrows hit a tenth as often; it can't move or push (4.3)
@@ -215,15 +222,39 @@ func count() -> int:
 func width() -> float:
 	if col:
 		return mini(COL_FILES, count()) * float(Rules.KINDS[type]["frontage"])
-	return Rules.size_of(type, count(), shape()).x
+	return size_now().x
 
 
 ## Depth: ranks times the distance between ranks. A column's block is only its head.
 func depth() -> float:
 	if col:
 		return mini(HEAD_ROWS, ceili(float(count()) / mini(COL_FILES, count()))) * float(Rules.KINDS[type]["rank_depth"])
-	return Rules.size_of(type, count(), shape()).y
+	return size_now().y
 
+
+## The box its shape stands in (0.6): the Line's, or its shape's.
+func size_now() -> Vector2:
+	if not Shapes.listed(formation):
+		return Rules.size_of(type, count(), shape())
+	return shape_now()["size"]
+
+
+
+## A listed shape (Wedge, Square, Circle) as it stands now: Shapes.listed_from for the places still kept. If men came or
+## went another way than falling in the ranks, the first so many of what was kept.
+func shape_now() -> Dictionary:
+	var n := count()
+	if shape_left.size() != n and fallen <= 0:   # (men struck but not yet out of the ranks: their places go when they do)
+		if shape_left.size() > n:
+			shape_left = shape_left.slice(0, n)
+		else:
+			shape_left = PackedInt32Array(range(n))
+			shape_n = maxi(shape_n, n)
+		shape_ver += 1
+	if _shape_at != shape_ver:
+		_shape_now = Shapes.listed_from(formation, type, shape_n, shape_left, shape_ranks)
+		_shape_at = shape_ver
+	return _shape_now
 
 ## Its outline on the ground (the front edge first), as the rules' poly_of.
 func poly() -> PackedVector2Array:

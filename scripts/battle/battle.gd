@@ -20,6 +20,7 @@ const FootSplit = preload("res://scripts/battle/foot_split.gd")
 const FootJoin = preload("res://scripts/battle/foot_join.gd")
 const Shell = preload("res://scripts/battle/shell.gd")
 const Manoeuvres = preload("res://scripts/battle/manoeuvres.gd")
+const Shapes = preload("res://scripts/battle/shapes.gd")
 const Bodies = preload("res://scripts/battle/bodies.gd")
 const Speech = preload("res://scripts/battle/speech.gd")
 const BattleAudio = preload("res://scripts/battle/battle_audio.gd")
@@ -699,6 +700,25 @@ func _arrange(u, ranks: int) -> void:
 	u.reform_t = 0.0
 	u.reform_len = maxf(far / Rules.walk_speed(u.type), 3.0)
 	_reform_dists(u)
+
+
+## u stands in shape f where it is, its men on their new places at once (0.6, step 2; walking into a shape by an order is
+## step 3). A Column is set twice as deep as wide; the rest are built for the men it has (the U, L-Bend and Echelon bent
+## from its Line as deep as it stands now).
+func form_now(u, f: String) -> void:
+	u.formation = f
+	u.both = false
+	u.shape_n = u.count() if Shapes.listed(f) else 0
+	u.shape_left = PackedInt32Array(range(u.count())) if Shapes.listed(f) else PackedInt32Array()
+	u.shape_ver += 1
+	u.shape_ranks = Rules.ranks_of(u.count(), u.shape())
+	if f == "column":
+		u.wide = Shapes.column_files(u.type, u.count())
+	u.ranks = Rules.ranks_of(u.count(), u.shape())
+	u.w = u.width()
+	u.d = u.depth()
+	_grid_new(u)
+	bodies.crowd.reset(u.id)
 
 
 ## The men re-forming get on towards their new places.
@@ -2365,7 +2385,7 @@ const SEAM_MIN := 50        # a corner pocket smaller than this stays tied on ra
 ## files (or, on a side, the rows) of b it touches cleared, it steps in and shoves them away from it. Covering (nearly) the
 ## whole edge, the whole group goes; covering a part, only those files (or rows), as one block: the stair-step seam.
 func _clearing(b, a, out: float) -> void:
-	if a.stance != "push" or a.shield or out <= 0.0:
+	if a.stance != "push" or a.shield or out <= 0.0 or (b.formation != "line" and b.formation != "column"):
 		return
 	var k: int = _quarter_toward(b, a)   # (the edge of b's block he stands at: 0 front, 2 rear, 1 right, -1 left)
 	if absi(wrapi(k - b.face_q, -1, 3)) == 2:
@@ -3862,7 +3882,7 @@ func _mend_ranks() -> void:
 	for u in units:
 		if u.is_cav() or not (u.state == "idle" or u.state == "moving") or not u.touches.is_empty() or not u.engaged.is_empty():
 			continue
-		if u.col or u.deep_col or u.feign or u.bend != 0.0 or u.join_with != null or u.loose or u.regroup or u.reform_t < 1.0 or not u.shift_from.is_empty():
+		if u.col or u.deep_col or u.feign or u.bend != 0.0 or u.join_with != null or u.loose or u.regroup or u.reform_t < 1.0 or not u.shift_from.is_empty() or (u.formation != "line" and u.formation != "column"):
 			continue
 		var n: int = u.count()
 		var at: PackedFloat32Array = bodies.men_now(u)
@@ -3898,7 +3918,7 @@ func _end_reform(u, why: String) -> void:
 ## arrange themselves but some of them end up staying like this"): each man had run out his own way, and
 ## the place with his number could be across the block, so the men walked across each other and jammed.
 func _regrid_men(u, keep_strikers := true) -> void:
-	if bodies == null:
+	if bodies == null or (u.formation != "line" and u.formation != "column"):
 		return
 	var n: int = u.count()
 	var at: PackedFloat32Array = bodies.men_now(u)
@@ -7300,6 +7320,8 @@ func _lock_on(u, a) -> void:
 ## of 40 by 10 struck on its left end fights with that end for its front, 10 men across, its 40 ranks running back
 ## from it. Its ties go with the men's facing (the crowd ties each man to the nearest on his right and behind him).
 func _turn_to_face(u, a) -> void:
+	if u.formation != "line" and u.formation != "column":
+		return   # (a shape turning on its spots: a later step of 0.6, 6a; its men face as their places face)
 	var k: int = _quarter_toward(u, a)
 	if k == u.face_q:
 		return   # (he strikes the edge its men face already)
