@@ -8879,7 +8879,7 @@ func _draw_order_mode(z: float) -> void:
 	# a slip of parchment by the cursor: how far and how long, and the keys
 	var hint := "Click to set  ·  Shift keeps the line  ·  Ctrl hurries  ·  right-click cancels"
 	if foe != null:
-		_draw_slip("The straight way runs into %s" % _who(foe, me), "Stop against him to attack, or send a route round him  ·  right-click cancels", z, true)
+		_draw_slip("The straight way runs into %s" % _who(foe, me), ("Stop against him to attack, or send a route round him" if foe.side != u.side else "Stop behind them, or go round them") + "  ·  right-click cancels", z, true)
 		return
 	var fs := 16
 	var hs := 13
