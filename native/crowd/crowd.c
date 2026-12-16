@@ -179,6 +179,7 @@ typedef struct {
 	int files;                 /* men in the front rank (and in the rear rank): only they step up to an enemy */
 	int *fbh, *fbs, *frk; uint8_t *ffm; int nfill, capfill;   /* a shape not in rows (0.6: wedge, square, circle): per place the place behind him in his file, the place beside him in his rank, his rank, and 1 if nobody stands ahead of him in his file (a front man); files is -1 then */
 	int *drop; int ndrop, capdrop;   /* a listed shape: the places emptied by the last falls, each as numbered when it went (dropped() hands them to the game) */
+	int *tfoe; int captfoe;   /* each man: the enemy group he touched in the last step, or -1 (touching(), for the rows per stretch of a shape, 0.6) */
 	int mode, tgt, active;
 	int astray;                /* a man off his place or a horse turning, last step: its bodies are checked */
 	int reshape;               /* steps left in which its places change shape within it (re-forming, the U...): its men keep clear of friends on their places too */
@@ -247,7 +248,7 @@ static void group_free(Group *G) {
 	free(G->x); free(G->y); free(G->f); free(G->tx); free(G->ty); free(G->tf); free(G->fresh); free(G->wk); free(G->vpx); free(G->vpy); free(G->ix); free(G->iy); free(G->pwx); free(G->pwy); free(G->hit); free(G->sq); free(G->vx); free(G->vy); free(G->ox); free(G->oy);
 	free(G->pfx); free(G->pfy); free(G->pr); free(G->cd); free(G->fs); free(G->fd); free(G->fd1); free(G->fpass); free(G->ln); free(G->lr); free(G->lm);
 	free(G->lx); free(G->ly); free(G->lf); free(G->wx); free(G->wy); free(G->wf);
-	free(G->fbh); free(G->fbs); free(G->frk); free(G->ffm); free(G->drop);
+	free(G->fbh); free(G->fbs); free(G->frk); free(G->ffm); free(G->drop); free(G->tfoe);
 	memset(G, 0, sizeof(Group));
 }
 
@@ -2392,6 +2393,12 @@ static void step(Crowd *c, float dt) {
 		bounds(c);
 		{ int64_t q0 = prof_now(); pressure(c, dt); prof_t[6] += (double)(prof_now() - q0); }
 	} else pressure(c, dt);   /* (nobody touching anybody: every pressure is 0) */
+	for (int g = 0; g < c->ng; g++) {
+		Group *G = &c->gs[g];
+		if (!G->used) continue;
+		if (G->captfoe < G->n) { G->captfoe = G->n; G->tfoe = realloc(G->tfoe, (size_t)G->n * sizeof(int)); }
+		for (int i = 0; i < G->n; i++) G->tfoe[i] = -1;
+	}
 	/* the touches, per group and enemy group */
 	for (int m = 0; m < c->total; m++) {
 		for (int s = 0; s < 2; s++) {
@@ -2399,6 +2406,7 @@ static void step(Crowd *c, float dt) {
 			if (foe < 0) continue;
 			int e = c->slot_e[m * 2 + s];
 			rec_of(c, c->mg[m], foe)->touched++;         /* his group touches foe */
+			{ Group *M = &c->gs[c->mg[m]]; int i = c->mi[m]; if (M->tfoe && i < M->captfoe && M->tfoe[i] < 0) M->tfoe[i] = foe; }
 			if (e >= 0) rec_of(c, foe, c->mg[m])->a[e]++; /* and strikes it on edge e */
 		}
 	}
@@ -2944,6 +2952,14 @@ static void m_pressed(Crowd *c, Args *a, void *r) {
 	o[0] = G->vul[0]; o[1] = G->vul[1]; o[2] = G->vul[2]; o[3] = (float)G->crushed; o[4] = G->pmost; o[5] = (float)G->nover;
 	G->crushed = 0;   /* (told once) */
 }
+/* touching(g) -> each man of g: the enemy group he touched in the last step, or -1 */
+static void m_touching(Crowd *c, Args *a, void *r) {
+	int g = (int)a->i[0];
+	Group *G = g >= 0 && g < c->ng && c->gs[g].used ? &c->gs[g] : NULL;
+	int n = G ? G->n : 0;
+	float *o = pfa_out(r, n);
+	for (int i = 0; i < n; i++) o[i] = (G->tfoe && i < G->captfoe) ? (float)G->tfoe[i] : -1.0f;
+}
 /* contacts() -> [g, foe, his men striking g's front, side, rear, g's men touching him] */
 static void m_contacts(Crowd *c, Args *a, void *r) {
 	float *o = pfa_out(r, (int64_t)c->nrec * 6);
@@ -3135,6 +3151,7 @@ static Meth METHODS[] = {
 	{ "permute", "ia", 0, m_permute, { "g", "order" } },
 	{ "bodies", "i", 1, m_bodies, { "g" } },
 	{ "contacts", "", 1, m_contacts, { 0 } },
+	{ "touching", "i", 1, m_touching, { "g" } },
 	{ "squeeze", "i", 1, m_squeeze, { "g" } },
 	{ "pressure", "i", 1, m_pressure, { "g" } },
 	{ "pressed", "i", 1, m_pressed, { "g" } },

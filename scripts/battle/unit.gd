@@ -50,6 +50,8 @@ var ss := PackedFloat32Array()        # ... and each row stands aside, toward it
 var sb_owed := PackedFloat32Array()   # metres each file is still to be shoved
 var ss_owed := PackedFloat32Array()   # metres each row is still to be shoved
 var seam_hold := {}                   # file + row * files -> Vector2: metres a man is held short of his shift, his cell taken (the corner guard)
+var fpush := PackedFloat32Array()        # a shape (0.6 step 4): how far each place's file is shoved back, along the way its men face (m)
+var fpush_owed := PackedFloat32Array()   # (still to walk back to it)
 var pushed_way := Vector2.ZERO        # the way it is shoved when the whole group is (a unit vector on the field)
 var sels: Array = []       # its shield selections (7.4): each {"id", "legs" (counted from the nearer edges, shell.gd), "target"
                            # (an enemy group's id, or -1: outward), "on", "colour" (an index into Shell.COLOURS)}

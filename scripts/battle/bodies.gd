@@ -331,6 +331,9 @@ func _take_fallen(u) -> void:
 			for d in crowd.dropped(u.id):
 				if int(d) < u.shape_left.size():
 					u.shape_left.remove_at(int(d))
+				if int(d) < u.fpush.size():
+					u.fpush.remove_at(int(d))
+					u.fpush_owed.remove_at(int(d))
 			u.shape_ver += 1
 	u.fallen = 0
 	if sz != null and n < sz[0] and battle.shape_walking(u):
@@ -550,7 +553,7 @@ func _col_waiting(u, a: PackedFloat32Array) -> void:
 ## faces, against the group's facing. Laid out again only when the shape changes.
 func _send_layout(u, n: int) -> void:
 	var reforming: bool = u.reform_t < 1.0 and u.reform_from > 0 and u.state != "routing"
-	var key := [u.type, n, u.shape(), u.formation, u.shape_n, u.shape_ver, u.bend, u.hollow, u.wrap, u.wrap_on, u.held, u.turn, u.both, u.face_q, u.reform_from, u.reform_t if reforming else 1.0, u.sb.duplicate(), u.ss.duplicate(), u.seam_hold.duplicate(), _shell_key(u)]   # (copies: kept as they are now, to tell when they change)
+	var key := [u.type, n, u.shape(), u.formation, u.shape_n, u.shape_ver, u.bend, u.hollow, u.wrap, u.wrap_on, u.held, u.turn, u.both, u.face_q, u.reform_from, u.reform_t if reforming else 1.0, u.sb.duplicate(), u.ss.duplicate(), u.seam_hold.duplicate(), u.fpush.duplicate(), _shell_key(u)]   # (copies: kept as they are now, to tell when they change)
 	if _layout.get(u.id) == key:
 		return
 	_layout[u.id] = key
@@ -578,11 +581,14 @@ func local_places(u, n: int, reforming: bool) -> PackedFloat32Array:
 		var lo := PackedFloat32Array()
 		lo.resize(n * 3)
 		var walk: bool = reforming and u.form_start.size() == n   # (on their way into it by an order: each place slides from where its man stood, 0.6)
+		var pushed: bool = u.fpush.size() == n
 		var e := smoothstep(0.0, 1.0, u.reform_t)
 		for i in n:
 			var p: Vector2 = sh["pos"][i]
 			if walk:
 				p = u.form_start[i].lerp(p, e)
+			if pushed:
+				p -= Vector2(sin(sh["face"][i]), -cos(sh["face"][i])) * u.fpush[i]   # (its file shoved back by a pusher, along the way its men face: the seam on a shape, 0.6 step 4)
 			lo[i * 3] = p.x
 			lo[i * 3 + 1] = p.y
 			lo[i * 3 + 2] = sh["face"][i]

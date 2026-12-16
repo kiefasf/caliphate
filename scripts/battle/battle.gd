@@ -952,6 +952,74 @@ func eff_rows(u) -> float:
 	return maxf(u.men - c.y, 0.0) / float(maxi(files - c.z, 1))
 
 
+## u's rows against foe (0.6 step 4, your words: "Because custom shapes don't have a single uniform column count, compute
+## Effective Rows dynamically per contacted front segment (Active Frontal Men in Contact ÷ Contacted Front Width in
+## Columns)"): for a shape, the men in the files foe touches over those files, each file its front man and the men behind
+## him; untouched, its men over its front men. A Line or Column: its rows as always (eff_rows), the same everywhere along it.
+func rows_vs(u, foe) -> float:
+	if not Shapes.listed(u.formation) or bodies == null:
+		return eff_rows(u)
+	var f: Array = shape_files_vs(u, foe)
+	if f.is_empty():
+		return eff_rows(u)
+	var heads: PackedInt32Array = f[0]
+	if heads.is_empty():
+		var sh: Dictionary = u.shape_now()
+		var fronts := 0
+		for x in sh["fm"]:
+			fronts += int(x)
+		return u.men / float(maxi(fronts, 1))
+	return float(f[1]) / float(heads.size())
+
+
+var _files_at := -1.0
+var _files_seen := {}
+
+
+## The files of u's shape that foe touches: [their front men, the men in them]; [] if it can't be told. Once a step.
+func shape_files_vs(u, foe) -> Array:
+	if _files_at != time:
+		_files_at = time
+		_files_seen.clear()
+	var key := Vector2i(u.id, foe.id)
+	if _files_seen.has(key):
+		return _files_seen[key]
+	var out: Array = []
+	var sh: Dictionary = u.shape_now()
+	var n: int = u.count()
+	var tf: PackedFloat32Array = bodies.crowd.touching(u.id)
+	var bh: PackedInt32Array = sh.get("bh", PackedInt32Array())
+	var fm: PackedByteArray = sh.get("fm", PackedByteArray())
+	if tf.size() == n and bh.size() == n and fm.size() == n:
+		var ahead := PackedInt32Array()
+		ahead.resize(n)
+		ahead.fill(-1)
+		for i in n:
+			if bh[i] >= 0 and bh[i] < n:
+				ahead[bh[i]] = i
+		var heads := {}
+		for i in n:
+			if int(tf[i]) != foe.id:
+				continue
+			var h := i
+			var k := 0
+			while fm[h] == 0 and ahead[h] >= 0 and k < n:
+				h = ahead[h]
+				k += 1
+			heads[h] = true
+		var men := 0
+		for h in heads:
+			var j: int = h
+			var k := 0
+			while j >= 0 and j < n and k < n:
+				men += 1
+				j = bh[j]
+				k += 1
+		out = [PackedInt32Array(heads.keys()), men]
+	_files_seen[key] = out
+	return out
+
+
 ## Its men across the front they face: its files, or turned a quarter (the lock) its rows.
 func fight_files(u) -> int:
 	var f: int = Rules.files_of(u.count(), u.shape())
@@ -989,7 +1057,7 @@ func front_factor(u, foe, t: Dictionary) -> float:
 	var f_shell: bool = has_shields(foe) and _quarter_toward(foe, u) != 0
 	if u_shell or f_shell:
 		return (Rules.HOLD_OUT if f_shell else stance_out(foe)) * (Rules.HOLD_IN if u_shell else stance_in(u))
-	return eff_rows(foe) / maxf(eff_rows(u), 0.01) * stance_out(foe) * stance_in(u)
+	return rows_vs(foe, u) / maxf(rows_vs(u, foe), 0.01) * stance_out(foe) * stance_in(u)
 
 
 func _edge_for(u, edge: String) -> String:
@@ -2512,6 +2580,7 @@ func _update_push() -> void:
 				u.pushed_owed = 0.0
 				u.sb_owed.fill(0.0)
 				u.ss_owed.fill(0.0)
+				u.fpush_owed.fill(0.0)
 		elif u.shield and u.stance == "push":
 			_stance_off(u)
 	var v := PUSH_PACE * Rules.STEP
@@ -2525,7 +2594,7 @@ func _update_push() -> void:
 			_seam_walk(u, v)
 			if _seam_through(u):
 				continue
-		elif not u.sb.is_empty() and (not in_contact(u) or u.state == "routing"):
+		elif (not u.sb.is_empty() or not u.fpush.is_empty()) and (not in_contact(u) or u.state == "routing"):
 			_seam_recover(u, Rules.walk_speed(u.type) * Rules.STEP)   # (seam recovery, Part 3.5)
 		if u.state == "routing" or u.feign or u.bend > 0.0:
 			continue
@@ -2548,6 +2617,9 @@ const SEAM_MIN := 50        # a corner pocket smaller than this stays tied on ra
 ## files (or, on a side, the rows) of b it touches cleared, it steps in and shoves them away from it. Covering (nearly) the
 ## whole edge, the whole group goes; covering a part, only those files (or rows), as one block: the stair-step seam.
 func _clearing(b, a, out: float) -> void:
+	if a.stance == "push" and not a.shield and out > 0.0 and Shapes.listed(b.formation) and not shape_walking(b):
+		_shape_clearing(b, a, out)
+		return
 	if a.stance != "push" or a.shield or out <= 0.0 or (b.formation != "line" and b.formation != "column"):
 		return
 	var k: int = _quarter_toward(b, a)   # (the edge of b's block he stands at: 0 front, 2 rear, 1 right, -1 left)
@@ -2627,6 +2699,9 @@ func seam_moving(u) -> bool:
 	for x in u.sb_owed:
 		if x != 0.0:
 			return true
+	for x in u.fpush_owed:
+		if x != 0.0:
+			return true
 	for x in u.ss_owed:
 		if x != 0.0:
 			return true
@@ -2635,7 +2710,7 @@ func seam_moving(u) -> bool:
 
 ## The pushed files and rows walk on to where they are pushed, at the pace of a push: the files first, then the rows.
 func _seam_walk(u, v: float) -> void:
-	for arr in [["sb", "sb_owed"], ["ss", "ss_owed"]]:
+	for arr in [["sb", "sb_owed"], ["ss", "ss_owed"], ["fpush", "fpush_owed"]]:
 		var a: PackedFloat32Array = u.get(arr[0])
 		var o: PackedFloat32Array = u.get(arr[1])
 		for i in o.size():
@@ -2658,7 +2733,7 @@ func _seam_walk(u, v: float) -> void:
 
 ## Out of the fight the pushed files and rows walk back into line (Part 3.5).
 func _seam_recover(u, v: float) -> void:
-	for arr in [["sb", "sb_owed"], ["ss", "ss_owed"]]:
+	for arr in [["sb", "sb_owed"], ["ss", "ss_owed"], ["fpush", "fpush_owed"]]:
 		var a: PackedFloat32Array = u.get(arr[0])
 		for i in a.size():
 			a[i] = move_toward(a[i], 0.0, v)
@@ -2670,8 +2745,12 @@ func _seam_recover(u, v: float) -> void:
 		still = still or x != 0.0
 	for x in u.ss:
 		still = still or x != 0.0
+	for x in u.fpush:
+		still = still or x != 0.0
 	if not still:
 		u.sb = PackedFloat32Array()
+		u.fpush = PackedFloat32Array()
+		u.fpush_owed = PackedFloat32Array()
 		u.ss = PackedFloat32Array()
 		u.sb_owed = PackedFloat32Array()
 		u.ss_owed = PackedFloat32Array()
@@ -2770,6 +2849,8 @@ func _blocked_behind(b, by, already: float, way: Vector2) -> bool:
 ## the corner pocket cut off both ways breaks off too, unless it has fewer than SEAM_MIN men (then it stays on its files'
 ## part, tied on). Returns whether it broke.
 func _seam_through(u) -> bool:
+	if Shapes.listed(u.formation):
+		return _shape_through(u)
 	var g := FootSplit.grid(u)
 	if u.sb.size() != g.x or u.ss.size() != g.y:
 		return false
@@ -2837,6 +2918,257 @@ func _seam_through(u) -> bool:
 	return true
 
 
+## The seam on a shape (0.6 step 4, your words: "If a deeper enemy PUSH block shoves part of a U-Shape, Circle, or custom
+## drawn formation backward ... the exact same v0.5 Cascading Seam Lock-In & Forced Break triggers"): the files a pusher
+## touches (each a front man and the men behind him) are shoved back a rank, each along the way its men face, when three in
+## four of one rank of them are out (CLEAR_SHARE). Touching nearly all of b's front men that face him (WHOLE_FRONT), the
+## whole group goes back, as a Line does. A file any of whose men would be shoved closer to another of b's men than shoulder to shoulder (a
+## Circle's files meet in its middle) isn't shoved: it is pressed (the squeeze, 3.4d).
+func _shape_clearing(b, a, out: float) -> void:
+	var sh: Dictionary = b.shape_now()
+	var n: int = b.count()
+	var pos: PackedVector2Array = sh["pos"]
+	var face: PackedFloat32Array = sh["face"]
+	var bh: PackedInt32Array = sh["bh"]
+	var fm: PackedByteArray = sh["fm"]
+	if pos.size() != n:
+		return
+	if b.fpush.size() != n:
+		b.fpush.resize(n)
+		b.fpush_owed.resize(n)
+	var rot: float = b.angle + PI * 0.5
+	var at_a: Vector2 = (a.pos - b.pos).rotated(-rot)
+	# his front men facing him; of them, the files he stands before (as a Line's files across his width, _block_span)
+	var facing := 0
+	var heads := PackedInt32Array()
+	var side_a: Vector2 = a.facing().orthogonal()
+	for i in n:
+		if fm[i] == 1:
+			var fw := Vector2(sin(face[i]), -cos(face[i]))
+			var here: Vector2 = pos[i] - fw * b.fpush[i]
+			if fw.dot((at_a - here).normalized()) > 0.5:
+				facing += 1
+				if absf((b.pos + here.rotated(rot) - a.pos).dot(side_a)) <= a.w * 0.5:
+					heads.append(i)
+	if heads.is_empty():
+		return
+	var mean := Vector2.ZERO
+	for h in heads:
+		mean += Vector2(sin(face[h]), -cos(face[h]))
+	var way: Vector2 = (-mean.normalized()).rotated(rot) if mean.length() > 0.01 else (b.pos - a.pos).normalized()
+	var whole: bool = float(heads.size()) >= float(maxi(facing, 1)) * WHOLE_FRONT
+	var c: float = float(a.cleared.get(b.id, 0.0)) + out
+	var step: float = rank_step(b)
+	while c >= float(heads.size()) * CLEAR_SHARE:
+		c -= float(heads.size()) * CLEAR_SHARE
+		a.push_owed += step
+		if whole:
+			if not _blocked_behind(b, a, 0.0, way):
+				var w: Vector2 = b.pushed_way * b.pushed_owed + way * step
+				b.pushed_owed = w.length()
+				b.pushed_way = w.normalized()
+			continue
+		var most := 0.0
+		for h in heads:
+			most = maxf(most, b.fpush[h] + b.fpush_owed[h])
+		if _blocked_behind(b, a, most, way):
+			continue
+		# the block shoved: every man of b standing before him (across his width) and facing him, front to back, as a Line's
+		# files before him are (the files of a shape run slantwise where its ranks are staggered, so they are taken by where
+		# the men stand, not by who stands behind whom)
+		var block: Array = []
+		var in_block := {}
+		for i in n:
+			var fw := Vector2(sin(face[i]), -cos(face[i]))
+			var here: Vector2 = pos[i] - fw * (b.fpush[i] + b.fpush_owed[i])
+			if fw.dot((at_a - here).normalized()) > 0.5 and absf((b.pos + here.rotated(rot) - a.pos).dot(side_a)) <= a.w * 0.5:
+				block.append(i)
+				in_block[i] = true
+		# shoulder to shoulder is allowed (your words: never "compress below minimum body spacing"); a block that would bring
+		# one of its men closer than that to another, as a Circle's files meeting in its middle would, is pressed instead
+		var room: float = Bodies.FOOT_BODY.x * 2.0 - 0.01
+		var cell := {}
+		for j in n:
+			var at: Vector2 = pos[j] - Vector2(sin(face[j]), -cos(face[j])) * (b.fpush[j] + b.fpush_owed[j])
+			var key := Vector2i(floori(at.x), floori(at.y))
+			if not cell.has(key):
+				cell[key] = []
+			cell[key].append(j)
+		var free := true
+		for m in block:
+			var bm := Vector2(sin(face[m]), -cos(face[m]))
+			var was: Vector2 = pos[m] - bm * (b.fpush[m] + b.fpush_owed[m])
+			var to: Vector2 = was - bm * step
+			for dy in range(-2, 3):
+				for dx in range(-2, 3):
+					for j in cell.get(Vector2i(floori(was.x), floori(was.y)) + Vector2i(dx, dy), []):
+						if j == m:
+							continue
+						var bj := Vector2(sin(face[j]), -cos(face[j]))
+						var oj: Vector2 = pos[j] - bj * (b.fpush[j] + b.fpush_owed[j])
+						var nj: Vector2 = oj - bj * step if in_block.has(j) else oj
+						var d: float = to.distance_to(nj)
+						if d < room and d < was.distance_to(oj) - 0.001:
+							free = false
+							break
+					if not free:
+						break
+				if not free:
+					break
+			if not free:
+				break
+		if free:
+			for j in block:
+				b.fpush_owed[j] += step
+	a.cleared[b.id] = c
+
+
+## Pushed through, on a shape (Part 3.4, 0.6 step 4): files shoved back till nothing of the rest stands within reach of them
+## (1.9 m: the man beside, behind or slantwise) are cut off; the shape breaks into the pieces left, each its own group standing
+## where its men are, in the shape they stood in (its places under them, as when a walk into a shape is struck). A piece
+## smaller than SEAM_MIN stays tied on to the piece nearest it. Returns whether it broke.
+func _shape_through(u) -> bool:
+	var n: int = u.count()
+	if u.fpush.size() != n or n < 2:
+		return false
+	var deep := 0.0
+	for x in u.fpush:
+		deep = maxf(deep, x)
+	if deep < rank_step(u):
+		return false
+	var sh: Dictionary = u.shape_now()
+	var pos: PackedVector2Array = sh["pos"]
+	var face: PackedFloat32Array = sh["face"]
+	if pos.size() != n:
+		return false
+	var p := PackedVector2Array()
+	p.resize(n)
+	for i in n:
+		p[i] = pos[i] - Vector2(sin(face[i]), -cos(face[i])) * u.fpush[i]
+	var comp := _pieces(p, 1.9)
+	var count := {}
+	for i in n:
+		count[comp[i]] = int(count.get(comp[i], 0)) + 1
+	if count.size() < 2:
+		return false
+	# small pieces stay on the nearest big one
+	var big := {}
+	for k in count:
+		if count[k] >= SEAM_MIN:
+			big[k] = true
+	if big.size() < 2:
+		return false
+	for i in n:
+		if big.has(comp[i]):
+			continue
+		var best := INF
+		var to: int = comp[i]
+		for j in n:
+			if big.has(comp[j]) and p[i].distance_squared_to(p[j]) < best:
+				best = p[i].distance_squared_to(p[j])
+				to = comp[j]
+		comp[i] = to
+	var at: PackedFloat32Array = bodies.men_now(u)
+	if at.size() != n * 3:
+		return false
+	var lists := {}
+	for i in n:
+		if not lists.has(comp[i]):
+			lists[comp[i]] = []
+		lists[comp[i]].append(i)
+	var keys: Array = lists.keys()
+	keys.sort()
+	var specs: Array = []
+	for k in keys:
+		var idx := PackedInt32Array(lists[k])
+		var lo := Vector2(INF, INF)
+		var hi := -lo
+		for i in idx:
+			lo = lo.min(Vector2(at[i * 3], at[i * 3 + 1]))
+			hi = hi.max(Vector2(at[i * 3], at[i * 3 + 1]))
+		specs.append({"idx": idx, "wide": maxi(1, idx.size() / maxi(u.ranks, 1)), "centre": (lo + hi) * 0.5})
+	var n0: float = u.fight_n0
+	var men0: float = u.men
+	var bar0: float = u.bar
+	var before: Array = units.duplicate()
+	var faces := {}
+	for i in n:
+		faces[i] = face[i]
+	_seam_clear(u)
+	end_manoeuvre(u, "the enemy has broken them in two")
+	_make_parts(u, at, specs, true)
+	var made: Array = [u]
+	for x in units:
+		if not (x in before):
+			made.append(x)
+	if made.size() < 2:
+		return false
+	# each piece in the shape it stood in, its places under its men; its share of the fight so far (as Part 3.4)
+	for s in specs.size():
+		var idx: PackedInt32Array = specs[s]["idx"]
+		var x = null
+		for m in made:
+			if m.count() == idx.size() and (m.pos as Vector2).distance_to(specs[s]["centre"]) < 0.01:
+				x = m
+		if x == null:
+			continue
+		var lp := PackedVector2Array()
+		var lf := PackedFloat32Array()
+		for i in idx:
+			lp.append((Vector2(at[i * 3], at[i * 3 + 1]) - x.pos).rotated(-(x.angle + PI * 0.5)))
+			lf.append(faces[i])
+		x.free = Shapes.free_full(lp, lf)
+		x.formation = "free"
+		x.shape_n = idx.size()
+		x.shape_left = PackedInt32Array(range(idx.size()))
+		x.shape_ver += 1
+		x.wide = 0
+		x.w = x.width()
+		x.d = x.depth()
+		var share: float = x.men / maxf(men0, 1.0)
+		x.fight_n0 = n0 * share
+		x.bar = bar0
+		x.stance = ""
+		x.force = 1.0
+		x.cleared.clear()
+		x.push_owed = 0.0
+		x.pushed_owed = 0.0
+		_seam_clear(x)
+	_add_event_for(u.side, "%s are pushed through: the files pushed back are cut off from the rest, and the group breaks apart into %s." % [made[0].name, ", ".join(made.map(func(x): return x.name))])
+	return true
+
+
+## Which piece each point is in, points within `reach` of each other in one piece.
+static func _pieces(p: PackedVector2Array, reach: float) -> PackedInt32Array:
+	var n := p.size()
+	var cell := {}
+	for i in n:
+		var c := Vector2i(floori(p[i].x / reach), floori(p[i].y / reach))
+		if not cell.has(c):
+			cell[c] = []
+		cell[c].append(i)
+	var comp := PackedInt32Array()
+	comp.resize(n)
+	comp.fill(-1)
+	var k := 0
+	for s in n:
+		if comp[s] >= 0:
+			continue
+		comp[s] = k
+		var todo := [s]
+		while not todo.is_empty():
+			var i: int = todo.pop_back()
+			var c := Vector2i(floori(p[i].x / reach), floori(p[i].y / reach))
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					for j in cell.get(c + Vector2i(dx, dy), []):
+						if comp[j] < 0 and p[i].distance_to(p[j]) <= reach:
+							comp[j] = k
+							todo.append(j)
+		k += 1
+	return comp
+
+
 ## Runs of the same in a list of true/false: [first, last + 1, value] each.
 func _runs(cut: Array) -> Array:
 	var out: Array = []
@@ -2852,6 +3184,8 @@ func _runs(cut: Array) -> Array:
 
 ## No seam: every file and row in line.
 func _seam_clear(u) -> void:
+	u.fpush = PackedFloat32Array()
+	u.fpush_owed = PackedFloat32Array()
 	u.sb = PackedFloat32Array()
 	u.ss = PackedFloat32Array()
 	u.sb_owed = PackedFloat32Array()
@@ -2862,6 +3196,8 @@ func _seam_clear(u) -> void:
 ## The most any of u's files or rows stand off their places (m).
 func seam_most(u) -> float:
 	var m := 0.0
+	for x in u.fpush:
+		m = maxf(m, absf(x))
 	for x in u.sb:
 		m = maxf(m, absf(x))
 	for x in u.ss:
@@ -3531,7 +3867,7 @@ func expected_loss(u) -> float:
 			# a feigned retreat (6.4): their backs are to him only until they reach the place and
 			# turn about again; after that the same blows land on their front
 			var turned: float = minf(u.pos.distance_to(u.feign_to) / maxf(u.feign_speed, 0.1) + Rules.TURN_TIME, secs)
-			var k_after: float = _kill(u, "turned" if t["edge"] == "rear" and u.both else t["edge"], true, foe, true, false, eff_rows(foe) / maxf(eff_rows(u), 0.01) * stance_out(foe) * stance_in(u) if t["foe_edge"] == "front" else 1.0)
+			var k_after: float = _kill(u, "turned" if t["edge"] == "rear" and u.both else t["edge"], true, foe, true, false, rows_vs(foe, u) / maxf(rows_vs(u, foe), 0.01) * stance_out(foe) * stance_in(u) if t["foe_edge"] == "front" else 1.0)
 			e += float(t["foe_men"]) * (k * turned + k_after * (secs - turned)) / 60.0
 			continue
 		e += float(t["foe_men"]) * k * secs / 60.0
@@ -7286,18 +7622,28 @@ func _split_foot(u, o: Dictionary) -> void:
 	if total != g.z or blocks.size() < 2 or at.size() != g.z * 3:
 		_add_event_for(u.side, "%s have lost too many men since the order: the parts can't be made as chosen." % u.name)
 		return
+	var k0: Dictionary = Rules.KINDS[u.type]
+	var whole0: Vector2 = Rules.size_of(u.type, g.z, u.shape())
+	var specs: Array = []
+	for b in blocks:
+		var idx := FootSplit.men_of_block(b, g.x, g.z)
+		var wf: int = b[1] - b[0]
+		var sz: Vector2 = Rules.size_of(u.type, idx.size(), -wf)
+		specs.append({"idx": idx, "wide": wf, "centre": u.pos + Vector2(-whole0.x * 0.5 + b[0] * float(k0["frontage"]) + sz.x * 0.5, -whole0.y * 0.5 + b[2] * float(k0["rank_depth"]) + sz.y * 0.5).rotated(u.angle + PI / 2.0)})
+	_make_parts(u, at, specs, o.get("forced", false))
+
+
+## The parts of a split or a break made groups (6.6b, Part 3.4): `specs` each {idx: the numbers of its men in u, wide: its
+## files, centre}; the biggest stays u. Each man stays where he stands.
+func _make_parts(u, at: PackedFloat32Array, specs: Array, forced: bool) -> void:
+	var g := Vector3i(0, 0, at.size() / 3)
 	_grid_new(u)   # (split, or broken apart: each part its own grid, none kept)
 	u.face_lock = -1
 	u.lock_fresh = true   # (your words: "each resulting group evaluates its own touching attackers independently")
 	var keep := 0
-	for i in blocks.size():
-		if FootSplit.men_in(blocks[i], g.x, g.z) > FootSplit.men_in(blocks[keep], g.x, g.z):
+	for i in specs.size():
+		if (specs[i]["idx"] as PackedInt32Array).size() > (specs[keep]["idx"] as PackedInt32Array).size():
 			keep = i
-	var k: Dictionary = Rules.KINDS[u.type]
-	var fr := float(k["frontage"])
-	var rd := float(k["rank_depth"])
-	var whole: Vector2 = Rules.size_of(u.type, g.z, u.shape())
-	var rot: float = u.angle + PI / 2.0
 	var label: String = UnitTypes.TYPES[u.type]["label"]
 	var num := 2
 	var tints := {}
@@ -7325,12 +7671,10 @@ func _split_foot(u, o: Dictionary) -> void:
 	var whole_crushed: float = u.crushed
 	var own_at: Vector2 = u.pos
 	var own_w := 1
-	for i in blocks.size():
-		var b: Array = blocks[i]
-		var idx := FootSplit.men_of_block(b, g.x, g.z)
-		var wf: int = b[1] - b[0]
-		var sz: Vector2 = Rules.size_of(u.type, idx.size(), -wf)
-		var centre: Vector2 = u.pos + Vector2(-whole.x * 0.5 + b[0] * fr + sz.x * 0.5, -whole.y * 0.5 + b[2] * rd + sz.y * 0.5).rotated(rot)
+	for i in specs.size():
+		var idx: PackedInt32Array = specs[i]["idx"]
+		var wf: int = specs[i]["wide"]
+		var centre: Vector2 = specs[i]["centre"]
 		if i == keep:
 			own = idx
 			own_at = centre
@@ -7395,7 +7739,7 @@ func _split_foot(u, o: Dictionary) -> void:
 	var names: Array = [u.name]
 	for p in made:
 		names.append(p.name)
-	if not o.get("forced", false):   # (a forced break says so itself)
+	if not forced:   # (a forced break says so itself)
 		_add_event_for(u.side, "%s split into %d groups where they stand: %s." % [u.name, made.size() + 1, ", ".join(names)])
 
 
