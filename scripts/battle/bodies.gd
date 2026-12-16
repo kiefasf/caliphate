@@ -325,6 +325,14 @@ func _take_fallen(u) -> void:
 		# men put out: the men struck fall, each as likely as the blows on him; the man behind
 		# steps into a fallen man's place (8.1, 4.2)
 		var files: int = 0 if (u.col or u.loose or u.state == "routing" or _shifting(u) or u.trail_ride) else (-1 if Shapes.listed(u.formation) else Rules.files_of(sz[0], u.shape()))
+		# (a column that ended at the enemy, its riders still coming on along the way to their places in its line: the
+		# man behind a fallen one takes his place, as in any line (8.1). Found 17 Dec 2026: closed up by number instead,
+		# each fall moved every rider after him one place on, the last of each rank across the whole line to the far
+		# end of the next, and gaps opened along the enemy's back)
+		if u.trail_ride and not u.col and not u.loose and u.state != "routing" and not Shapes.listed(u.formation):
+			files = Rules.files_of(sz[0], u.shape())
+		var tb_was: PackedFloat32Array = _trail_back.get(u.id, PackedFloat32Array())
+		var at_was: PackedFloat32Array = crowd.bodies(u.id) if tb_was.size() == sz[0] else PackedFloat32Array()
 		crowd.kill(u.id, mini(u.fallen, sz[0] - n), files, battle._kill(u, "front", false), battle._kill(u, "side", false), battle._kill(u, "rear", false))   # (plain rates: the crowd weighs each man by the pressure on him)
 		if files < 0:
 			# the places of the shape emptied by these falls (the end of each fallen man's file)
@@ -335,6 +343,19 @@ func _take_fallen(u) -> void:
 					u.fpush.remove_at(int(d))
 					u.fpush_owed.remove_at(int(d))
 			u.shape_ver += 1
+		if at_was.size() == tb_was.size() * 3:
+			# (how far along the way each rider is, kept for the riders still up: each found by where he stands, for nobody
+			# moves as men fall. Found 17 Dec 2026: lost at every fall, the riders already off the way at their places
+			# were taken to be where the way begins, and rode back round it from the enemy's back)
+			var by_spot := {}
+			for i in tb_was.size():
+				by_spot[Vector2(at_was[i * 3], at_was[i * 3 + 1])] = tb_was[i]
+			var at_now: PackedFloat32Array = crowd.bodies(u.id)
+			var tb_now := PackedFloat32Array()
+			tb_now.resize(at_now.size() / 3)
+			for j in tb_now.size():
+				tb_now[j] = by_spot.get(Vector2(at_now[j * 3], at_now[j * 3 + 1]), -1.0)
+			_trail_back[u.id] = tb_now
 	u.fallen = 0
 	if sz != null and n < sz[0] and battle.shape_walking(u):
 		_walk_on(u, n)
@@ -462,6 +483,17 @@ func trail_reset(u) -> void:
 	_trail_back.erase(u.id)
 
 
+## How far back along the way each rider of a column that ended at the enemy is (empty if not known for all of them).
+func trail_back(u) -> PackedFloat32Array:
+	var tb: PackedFloat32Array = _trail_back.get(u.id, PackedFloat32Array())
+	if tb.size() != u.count():
+		return PackedFloat32Array()
+	for v in tb:
+		if v < 0.0:
+			return PackedFloat32Array()
+	return tb
+
+
 ## Every renumbering of a group's men (crowd.permute: man i becomes the man who was order[i]), with what is
 ## kept about each man.
 func permute(id: int, order) -> void:
@@ -480,6 +512,7 @@ func permute(id: int, order) -> void:
 
 
 const TRAIL_LEAD := 8.0
+const TRAIL_STRAIGHT := deg_to_rad(20.0)   # (the way bending less than this is still the head's last straight run in)
 func _trail_places(u, sl: PackedVector2Array) -> bool:
 	var n: int = u.count()
 	var tl: PackedVector2Array = u.trail
@@ -495,6 +528,20 @@ func _trail_places(u, sl: PackedVector2Array) -> bool:
 	cum[tl.size() - 1] = 0.0
 	for j in range(tl.size() - 2, -1, -1):
 		cum[j] = cum[j + 1] + tl[j].distance_to(tl[j + 1])
+	# (every rider on the way's last straight run in, the head's own, is up at the front: from there each rides to his
+	# place. Found 17 Dec 2026: with only the last 15 m let off, all 1,500 riders came through the one point where the
+	# head struck, piled behind the middle of his back, and only a thin front rank spread along it. Your words: "they
+	# should attack as a column, touch as a column and then spread out". Riders still round a bend keep to the way.)
+	var last: Vector2 = Vector2.ZERO
+	for j in range(tl.size() - 1, 0, -1):
+		var sv: Vector2 = tl[j] - tl[j - 1]
+		if sv.length_squared() < 0.01:
+			continue
+		if last == Vector2.ZERO:
+			last = sv.normalized()
+		elif absf(last.angle_to(sv)) > TRAIL_STRAIGHT:
+			break
+		near = maxf(near, cum[j - 1])
 	var rot: float = u.angle + PI * 0.5
 	# (the bend nearest each rider found by the engine, by the same sums: the same bend. 13 Dec 2026, 3.6:
 	# looking through every bend in script took 10 ms the step the column struck)

@@ -129,5 +129,5 @@ func _say(r, e, u) -> String:
 			at_ours += 1
 		if absf(lx) > e.width() * 0.5 + 2.0 and absf(ly) < 40.0:
 			past_flank += 1
-	return ("trail " + str(r.trail_ride) + " ") + "col %s deep %s state %s files %d ranks %d | touches %s | men %d on his back %d at our back %d by his ends %d | bar %d%% enemy men " + str(roundi(e.men)) + " | block %.1f ours %.1f angle %.2f eface %s" % [
-		str(r.col), str(r.deep_col), r.state, r.wide, r.ranks, str(tf), m.size() / 3, on_back, at_ours, past_flank, roundi(e.bar * 100.0), (r.pos - e.pos).dot(ef), (u.pos - e.pos).dot(ef), r.angle, str(ef)]
+	return ("trail " + str(r.trail_ride) + " ") + ("col %s deep %s state %s files %d ranks %d | touches %s | men %d on his back %d at our back %d by his ends %d | bar %d%% | block %.1f ours %.1f angle %.2f eface %s" % [
+		str(r.col), str(r.deep_col), r.state, r.wide, r.ranks, str(tf), m.size() / 3, on_back, at_ours, past_flank, roundi(e.bar * 100.0), (r.pos - e.pos).dot(ef), (u.pos - e.pos).dot(ef), r.angle, str(ef)])

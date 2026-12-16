@@ -4510,11 +4510,21 @@ func _regrid_men(u, keep_strikers := true) -> void:
 	for i in n:
 		kf[i] = Vector2(at[i * 3], at[i * 3 + 1]).dot(f)
 		ks[i] = Vector2(at[i * 3], at[i * 3 + 1]).dot(s)
+	# (a column that ended at the enemy and still coming on along its way: the riders furthest on along the way to the
+	# front rank, the last to come to the back one. Found 17 Dec 2026: taken by how far forward each stood, the riders
+	# still out beside his flank, round the way's bend, were "forward" of those just behind the head, so they were given
+	# the front rank and the riders who had come up were given the back ranks, in the middle, across the way the rest
+	# came in by: the column jammed there, piled behind the middle of his back, and his back was never covered)
+	if u.trail_ride:
+		var tb: PackedFloat32Array = bodies.trail_back(u)
+		if tb.size() == n:
+			for i in n:
+				kf[i] = -tb[i]
 	var quick = _order_by(kf, men, true)
 	if quick != null:
 		men = quick
 	else:
-		men.sort_custom(func(a: int, b: int) -> bool: return Vector2(at[a * 3], at[a * 3 + 1]).dot(f) > Vector2(at[b * 3], at[b * 3 + 1]).dot(f))
+		men.sort_custom(func(a: int, b: int) -> bool: return kf[a] > kf[b])   # (by the same key: two equal keys left the quick order to this)
 	var order := PackedFloat32Array()
 	order.resize(n)
 	var r := 0
