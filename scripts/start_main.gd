@@ -207,13 +207,16 @@ func _build_pages() -> void:
 	add_child(hint)
 
 
-## "Version 0.6  ·  build of 16 Dec 2026, 19:20" (the build's time, UTC); the version alone in a build without a number.
+## "Version 0.6  ·  build of 17 Dec 2026, 00:52" (the build's time, on this computer's clock); the version alone in a
+## build without a number.
 static func version_text() -> String:
 	var s := "Version " + Updater.current()
 	var b := str(Updater.build())
 	if b.length() == 12:
 		var months := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-		s += "  ·  build of %d %s %s, %s:%s" % [int(b.substr(6, 2)), months[clampi(int(b.substr(4, 2)) - 1, 0, 11)], b.substr(0, 4), b.substr(8, 2), b.substr(10, 2)]
+		var t := Time.get_unix_time_from_datetime_dict({"year": int(b.substr(0, 4)), "month": int(b.substr(4, 2)), "day": int(b.substr(6, 2)), "hour": int(b.substr(8, 2)), "minute": int(b.substr(10, 2)), "second": 0})
+		var d := Time.get_datetime_dict_from_unix_time(t + int(Time.get_time_zone_from_system().get("bias", 0)) * 60)
+		s += "  ·  build of %d %s %d, %02d:%02d" % [d["day"], months[clampi(int(d["month"]) - 1, 0, 11)], d["year"], d["hour"], d["minute"]]
 	return s
 
 
