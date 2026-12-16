@@ -86,6 +86,23 @@ func _ready() -> void:
 
 	_build_pages()
 
+	# the version, in the bottom right corner of the menu (your words, 17 Dec 2026: "make sure the version is included in
+	# the menu screen"), with the build it is, so two builds of one version can be told apart
+	var ver := Label.new()
+	ver.name = "Version"
+	ver.text = version_text()
+	ver.add_theme_font_override("font", Parchment.BODY_FONT)
+	ver.add_theme_font_size_override("font_size", 18)
+	ver.add_theme_color_override("font_color", Color(CREAM, 0.7))
+	ver.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.6))
+	ver.add_theme_constant_override("shadow_offset_x", 1)
+	ver.add_theme_constant_override("shadow_offset_y", 1)
+	ver.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ver.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT, Control.PRESET_MODE_MINSIZE, 18)
+	ver.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	ver.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	add_child(ver)
+
 	_fade = ColorRect.new()
 	_fade.color = Color.BLACK
 	_fade.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -190,13 +207,27 @@ func _build_pages() -> void:
 	add_child(hint)
 
 
+## "Version 0.6  ·  build of 16 Dec 2026, 19:20" (the build's time, UTC); the version alone in a build without a number.
+static func version_text() -> String:
+	var s := "Version " + Updater.current()
+	var b := str(Updater.build())
+	if b.length() == 12:
+		var months := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+		s += "  ·  build of %d %s %s, %s:%s" % [int(b.substr(6, 2)), months[clampi(int(b.substr(4, 2)) - 1, 0, 11)], b.substr(0, 4), b.substr(8, 2), b.substr(10, 2)]
+	return s
+
+
 ## A newer version is out: a page asks whether to update now. On yes the game downloads its setup,
 ## which puts the new version in and opens the game again.
-func _offer_update(v: String, url: String, up) -> void:
+func _offer_update(v: String, url: String, rebuild: bool, up) -> void:
 	if _page_key != "main" or url == "" or _pages.has("update"):
 		return
 	var p := _page()
-	_heading(p, "A new version", "Version %s is out. You have %s." % [v, Updater.current()])
+	if rebuild:
+		# (the same version built again with changes: your words, 17 Dec 2026, "even though it's the same version")
+		_heading(p, "An update", "A newer build of version %s is out, with changes made since yours." % v)
+	else:
+		_heading(p, "A new version", "Version %s is out. You have %s." % [v, Updater.current()])
 	var line := _text("Update now? The game downloads it, closes, puts it in and opens again. Your settings are kept.", 20, 0.8)
 	p.add_child(line)
 	p.add_child(_gap(16))

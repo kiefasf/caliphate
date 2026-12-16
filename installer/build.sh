@@ -6,6 +6,11 @@ V="$1"; [ -n "$V" ] || { echo "give the version, e.g. 0.4"; exit 1; }
 G="$LOCALAPPDATA/Programs/Godot/Godot_v4.7.2-stable_win64_console.exe"
 # the version the game knows itself by (its update check compares it with the newest release)
 sed -i "s/^config\/version=.*/config\/version=\"$V\"/" project.godot
+# the build number (your words, 17 Dec 2026: "I want updates to be done from within the app, even though it's the
+# same version"): the time of the build, UTC. installer/publish.sh names it in the release's notes.
+B=$(date -u +%Y%m%d%H%M)
+grep -q '^config/build=' project.godot && sed -i "s/^config\/build=.*/config\/build=\"$B\"/" project.godot || sed -i "s/^config\/version=.*/&\nconfig\/build=\"$B\"/" project.godot
+mkdir -p build && echo "$B" > build/build.txt
 grep -q '^config/version=' project.godot || sed -i "s/^config\/name=\"Caliphate\"/config\/name=\"Caliphate\"\nconfig\/version=\"$V\"/" project.godot
 mkdir -p build/Caliphate
 "$G" --headless --path . --export-release "Windows Desktop" build/Caliphate/Caliphate.exe
@@ -20,3 +25,4 @@ W=$(cygpath -w "$PWD")
   "$W\\installer\\setup.cs" "$W\\build\\version.cs"
 rm -f build/game.zip build/version.cs
 ls -la build/Caliphate-setup.exe build/Caliphate-windows.zip
+echo "build $B"

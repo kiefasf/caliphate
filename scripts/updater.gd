@@ -3,12 +3,14 @@ extends Node
 ## installs by itself when approved"). When the main menu opens, the game asks GitHub for the newest
 ## release of the game. If it is newer than this one, the menu asks you; on yes it downloads that
 ## release's setup, starts it and closes, and the setup puts the new version in and opens the game
-## again. Only in the exported game (not in the editor or the tests). Nothing about you is sent.
+## again. A new build of the same version counts too (your words, 17 Dec 2026: "I want updates to be done from
+## within the app, even though it's the same version"): every build has a build number, and the release names the
+## number of the build it carries in a line hidden in its notes. Only in the exported game (not in the editor or the tests). Nothing about you is sent.
 
 const LATEST := "https://api.github.com/repos/kiefasf/caliphate/releases/latest"
 const ASSET := "Caliphate-setup.exe"
 
-signal found(version: String, url: String)
+signal found(version: String, url: String, rebuild: bool)
 signal progress(text: String)
 signal failed(text: String)
 
@@ -18,6 +20,35 @@ var _file := ""
 
 static func current() -> String:
 	return String(ProjectSettings.get_setting("application/config/version", "0"))
+
+
+## This build's number (the time it was built, UTC, as yyyymmddhhmm); 0 in a build from before build numbers.
+static func build() -> int:
+	return int(String(ProjectSettings.get_setting("application/config/build", "0")))
+
+
+## The build number a release's notes name ("<!-- build 202612171830 -->"), or 0.
+static func release_build(notes: String) -> int:
+	var re := RegEx.create_from_string("<!--\\s*build\\s+(\\d+)\\s*-->")
+	var m := re.search(notes)
+	return int(m.get_string(1)) if m != null else 0
+
+
+## What to offer from GitHub's answer about the newest release: [version, setup url, a rebuild of this version], or
+## [] when it is not newer than this game (its version, or the same version and its build).
+static func offer(data: Dictionary, cur_v: String, cur_b: int) -> Array:
+	var v := String(data.get("tag_name", "")).trim_prefix("v")
+	if v == "":
+		return []
+	var rebuild := false
+	if not newer(v, cur_v):
+		if newer(cur_v, v) or release_build(String(data.get("body", ""))) <= cur_b:
+			return []
+		rebuild = true
+	for a in data.get("assets", []):
+		if typeof(a) == TYPE_DICTIONARY and String(a.get("name", "")) == ASSET:
+			return [v, String(a.get("browser_download_url", "")), rebuild]
+	return []
 
 
 ## Is version a newer than b? ("0.10" is newer than "0.9")
@@ -50,13 +81,9 @@ func _checked(result: int, code: int, _h: PackedStringArray, body: PackedByteArr
 	var data = JSON.parse_string(body.get_string_from_utf8())
 	if typeof(data) != TYPE_DICTIONARY:
 		return
-	var v := String(data.get("tag_name", "")).trim_prefix("v")
-	if v == "" or not newer(v, current()):
-		return
-	for a in data.get("assets", []):
-		if typeof(a) == TYPE_DICTIONARY and String(a.get("name", "")) == ASSET:
-			found.emit(v, String(a.get("browser_download_url", "")))
-			return
+	var o := offer(data, current(), build())
+	if not o.is_empty():
+		found.emit(o[0], o[1], o[2])
 
 
 func download(url: String) -> void:
