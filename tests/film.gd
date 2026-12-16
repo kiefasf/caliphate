@@ -25,6 +25,11 @@ func _scene() -> void:
 	b.running_rules = true   # (falling back and fleeing, as in the game)
 	preload("res://scripts/settings.gd")._cfg().set_value("battle", "enemy_bars", true)   # (in memory only: the player's saved settings stay as they are)
 	root.warp_mouse(Vector2(1900, 1060))
+	for n in current_scene.find_children("*", "", true, false):
+		if n.get_script() == preload("res://scripts/battle/sky.gd"):
+			n.visible = false   # (the drifting clouds hid the fight on film: the camera's view only)
+		if "_hover_panel" in n:
+			n._hover_panel.modulate.a = 0.0   # (no info box over the men when the mouse passes)
 
 
 func _pair(men_u := 1200.0, men_e := 1200.0) -> Array:
@@ -124,7 +129,7 @@ func _run() -> void:
 			b.command({"kind": "stance", "unit": u.id, "stance": "hold", "force": 1.0})
 			b.command({"kind": "stance", "unit": e.id, "stance": "hold", "force": 1.0})
 			cam.position = e.pos + u.facing() * 50.0
-			cam._set_zoom(clampf(800.0 / u.width(), 1.0, 8.0))
+			cam._set_zoom(clampf(1100.0 / u.width(), 1.0, 8.0))
 			await _play(1.0, 10.0)   # (at x10: ten seconds of the fight before the riders are sent)
 			b.command({"kind": "attack", "unit": r.id, "target": e.id, "fast": true})
 			var t := 0.0
@@ -134,7 +139,7 @@ func _run() -> void:
 				t += 1.0 / 30.0
 			print("rout: enemy %s after %.0f s, bar %d%%, riders %s, touching him %s" % [e.state, t, roundi(e.bar * 100.0), r.state, str(r.engaged.has(e))])
 			var t2 := 0.0
-			cam._set_zoom(clampf(500.0 / u.width(), 0.5, 8.0))
+			cam._set_zoom(clampf(1000.0 / u.width(), 0.5, 8.0))
 			var done := 0.0
 			while t2 < 30.0 and e.state != "gone" and done < 2.0:   # (on till they have gathered and re-formed, and two seconds more)
 				cam.position = cam.position.lerp(e.pos, 0.08)   # (the camera goes with them as they run)

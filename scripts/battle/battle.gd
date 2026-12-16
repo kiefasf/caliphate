@@ -3830,7 +3830,18 @@ func _update_running(dt: float) -> void:
 		elif u.bar >= Rules.BAR_BACK:
 			var out := way_out_from(u)
 			if out != Vector2.INF:
-				var to := safe_place(u, out, (out - u.pos).normalized())
+				var go: Vector2 = (out - u.pos).normalized()
+				var from: Vector2 = out
+				var side: Vector2 = u.facing().rotated(PI / 2.0)
+				if go.dot(side) < 0.0:
+					side = -side
+				if _way_blocked(u, -u.facing()) and not _way_blocked(u, side):
+					# the way back blocked, they go out at a side: on from that side, not round the end of the enemy behind
+					# them (your words, 16 Dec 2026: "they were bloody....already leaving through one side, so why... go
+					# around the riders")
+					go = side
+					from = u.pos + side * (u.width() * 0.5 + SPOT_WAY_SKIP)
+				var to := safe_place(u, from, go)
 				_start_rout(u, "fall back (%d%% of their men put out or about to be)" % roundi(100.0 * u.bar))
 				u.run_to = to
 				u.run_out = out
@@ -3930,6 +3941,7 @@ const GATHERED := 0.9       # the share of the men there when they stop and re-f
 const RUN_BETTER := 50.0    # m: a new place only if it leaves this much more room than the one they run to
 const SAFE_DIRS := 24
 const SAFE_STEPS := [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]   # bowshots out
+const SAFE_ON := 0.7   # the way on from where they come out: within about 45 degrees of it (estimate)
 
 func safe_place(u, from: Vector2 = Vector2.INF, outward: Vector2 = Vector2.ZERO) -> Vector2:
 	# from: where they come out (the gap's far side); outward: on from there, never back across
@@ -3941,17 +3953,21 @@ func safe_place(u, from: Vector2 = Vector2.INF, outward: Vector2 = Vector2.ZERO)
 	var most := -INF
 	var foes := _foes_near(u)   # (each enemy group's reach worked out once, not at every place looked at: the same sums)
 	var any_free := false
-	for pass_n in 2:   # (a place with no enemy on it or on the way there; only if there is none at all, any)
+	# (a place on along the way they come out, free of enemies and of enemies on the way there; failing that, any free
+	# place on that side; only if there is none at all, any. Your words, 16 Dec 2026, on men out at the side of the
+	# riders who then turned round the riders' end toward home: "they were bloody....already leaving through one side,
+	# so why... go around the riders")
+	for pass_n in 3:
 		for k in SAFE_DIRS:
 			var d := Vector2.from_angle(TAU * k / SAFE_DIRS)
-			if outward != Vector2.ZERO and d.dot(outward) < 0.0:
+			if outward != Vector2.ZERO and d.dot(outward) < (SAFE_ON if pass_n == 0 else 0.0):
 				continue
 			for s in SAFE_STEPS:
 				var dist: float = Rules.BOWSHOT * float(s)
 				var p: Vector2 = o + d * dist
 				if not field.in_bounds(p) or (p - camp_front[u.side]).dot(home) > 0.0:
 					continue
-				if pass_n == 0 and not _spot_free(u, p, o):
+				if pass_n < 2 and not _spot_free(u, p, o):
 					continue
 				any_free = true
 				var m: float = _margin_of(u, p, o, foes)
