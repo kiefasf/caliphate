@@ -29,6 +29,8 @@ func _frame() -> void:
 	await process_frame
 	var now := Time.get_ticks_usec()
 	times.append((now - last) / 1000.0)
+	if OS.get_environment("PROF") != "" and (now - last) > 12000:
+		print("PROF slow frame %.1f ms at %d" % [(now - last) / 1000.0, times.size()])
 	gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
 	if OS.get_environment("SHOTS") != "" and times.size() % 200 == 100:
 		root.get_texture().get_image().save_jpg(OS.get_environment("SHOTS") % [_name, times.size()])

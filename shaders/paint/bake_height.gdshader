@@ -7,9 +7,11 @@ render_mode unshaded, blend_disabled;
 #include "res://shaders/paint/land.gdshaderinc"
 
 uniform vec4 rect;   // x, z of the corner, size in m
+uniform float texels = 4096.0;
 
 void fragment() {
-	vec2 p = rect.xy + UV * rect.z;
+	// (where this texel is in the whole texture, so the land can be drawn a strip at a time)
+	vec2 p = rect.xy + FRAGCOORD.xy / texels * rect.z;
 	float h = land_height_raw(p);
 	float r = unpackHalf2x16(packHalf2x16(vec2(h, 0.0))).x;
 	COLOR = vec4(r, h - r, 0.0, 1.0);

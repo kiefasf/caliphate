@@ -241,12 +241,10 @@ func grass_at(centre: Vector2) -> int:
 			missing.append(key)
 	if missing.is_empty():
 		_show_tufts(want)
-	elif grass.multimesh == null or _tuft_task >= 0:
-		# the first growing (the world opening), or another is still being worked out: here and now
-		if _tuft_task >= 0:
-			WorkerThreadPool.wait_for_task_completion(_tuft_task)
-			_tuft_task = -1
-			_take_done()
+	elif _tuft_task >= 0:
+		pass   # (squares are still being worked out: when they are done, the rest round the new centre follows)
+	elif grass.multimesh == null:
+		# the first growing (the world opening): here and now
 		var left: Array[Vector2i] = []
 		for key in missing:
 			if not _tuft_cells.has(key):
@@ -669,8 +667,9 @@ func _process(_delta: float) -> void:
 	if cam:
 		RenderingServer.global_shader_parameter_set("eye_pos", cam.global_position)
 		var ep := Vector2(cam.global_position.x, cam.global_position.z)
-		if ep.distance_to(near_centre) > 1000.0:
+		if _bake_step < 0 and ep.distance_to(near_centre) > 500.0:
 			bake_heights(ep)
+		_bake_on()
 		# the ground mist follows the eye, a whole step of its points at a time so it never swims
 		if ground_mist:
 			ground_mist.global_position = Vector3(snappedf(cam.global_position.x, 15.0), 0.0, snappedf(cam.global_position.z, 15.0))
@@ -698,6 +697,11 @@ const BAKE_TEXELS := 4096
 var _bake_near: SubViewport
 var _bake_far: SubViewport
 var near_centre := Vector2(1e9, 1e9)
+var _bake_back: SubViewport
+var _bake_step := -1
+var _bake_rect := Vector4()
+var _bake_centre := Vector2.ZERO
+const BAKE_STRIPS := 32
 
 
 func bake_heights(centre: Vector2) -> void:
@@ -711,14 +715,43 @@ func bake_heights(centre: Vector2) -> void:
 	var corner := ((centre - Vector2(NEAR_BAKE, NEAR_BAKE) * 0.5) / texel).round() * texel
 	var nr := Vector4(corner.x, corner.y, NEAR_BAKE, 0.0)
 	if _bake_near == null:
+		# the world opening: drawn whole, at once; and a second copy to draw the next ones into
 		_bake_near = _bake_view(nr)
+		_bake_back = _bake_view(nr)
 		RenderingServer.global_shader_parameter_set("h_near", _bake_near.get_texture())
-	else:
-		((_bake_near.get_child(0) as ColorRect).material as ShaderMaterial).set_shader_parameter("rect", nr)
-		_bake_near.render_target_update_mode = SubViewport.UPDATE_ONCE
-	RenderingServer.global_shader_parameter_set("h_near_rect", nr)
-	RenderingServer.global_shader_parameter_set("h_baked", 0.0 if OS.get_environment("PAINT_SKIP").contains("bake") else 1.0)
-	near_centre = centre
+		RenderingServer.global_shader_parameter_set("h_near_rect", nr)
+		RenderingServer.global_shader_parameter_set("h_baked", 0.0 if OS.get_environment("PAINT_SKIP").contains("bake") else 1.0)
+		near_centre = centre
+		return
+	# (17 Dec 2026) the next is drawn into the second copy a strip a frame (BAKE_STRIPS of them), while the land
+	# goes on reading the first; then the two change places. Drawn whole at once it held a frame 25 ms.
+	_bake_rect = nr
+	_bake_centre = centre
+	_bake_step = 0
+	var m := (_bake_back.get_child(0) as ColorRect).material as ShaderMaterial
+	m.set_shader_parameter("rect", nr)
+	_bake_back.render_target_clear_mode = SubViewport.CLEAR_MODE_NEVER
+
+
+## (each frame) the next strip of the copy being drawn; once all are drawn, it is the one the land reads.
+func _bake_on() -> void:
+	if _bake_step < 0:
+		return
+	if _bake_step == BAKE_STRIPS:
+		var t := _bake_near
+		_bake_near = _bake_back
+		_bake_back = t
+		RenderingServer.global_shader_parameter_set("h_near", _bake_near.get_texture())
+		RenderingServer.global_shader_parameter_set("h_near_rect", _bake_rect)
+		near_centre = _bake_centre
+		_bake_step = -1
+		return
+	var cr := _bake_back.get_child(0) as ColorRect
+	var h := float(BAKE_TEXELS) / BAKE_STRIPS
+	cr.position = Vector2(0.0, _bake_step * h)
+	cr.size = Vector2(BAKE_TEXELS, h)
+	_bake_back.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_bake_step += 1
 
 
 func _bake_view(rect: Vector4) -> SubViewport:
