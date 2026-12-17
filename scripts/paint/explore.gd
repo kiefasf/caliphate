@@ -9,7 +9,7 @@ extends Node3D
 ## 1 straight down   2 tilted   V switch   3 third person   4 first person   5 free camera   Tab: the next one
 ## Robot views: W A S D roll, Shift faster, the mouse looks, the wheel nearer / farther.
 ## Free camera: W A S D fly, Space / C up and down, Shift faster, the mouse looks, the wheel sets the speed.
-## T / R (held): the time of day forward / back, an hour a second. (New worlds are made in the menu, each saved.) Esc: free the mouse. M: the menu.
+## T / R (held): the time of day forward / back, an hour a second. (New worlds are made in the menu, each saved.) Esc: the pause menu (back to the world, or save and leave).
 ## The robot is yours to move from every view but the free camera: from above, click where it should roll to.
 ## With a friend (scripts/paint/session.gd) each has their own robot and their own camera.
 ## F11: full screen. H: hide the help.
@@ -35,6 +35,7 @@ var world_seed := 1
 var goal := Vector2.INF              # from above: where the robot rolls to (clicked)
 var others := {}                   # a friend's robot by their connection: [robot, position wanted, face wanted]
 var _send_t := 0.0
+var pause: Control                  # Esc: the pause menu
 var _hour_sent_t := 0.0
 
 var land: Node3D
@@ -90,6 +91,7 @@ func _ready() -> void:
 	fps_label.add_theme_constant_override("outline_size", 6)
 	ui.add_child(fps_label)
 	add_child(ui)
+	_make_pause(ui)
 	cam = Camera3D.new()
 	cam.far = 30000.0
 	cam.fov = 50.0
@@ -136,9 +138,9 @@ func _write_help() -> void:
 	var above := _is_above(view)
 	help.text = "View: %s      1 straight down   2 tilted   V switch   3 third person   4 first person   5 free   (Tab: next)\n" % NAMES[view] \
 		+ ("W A S D / arrows: move   Middle or right drag: move   Wheel: zoom (%.1f px a metre)   Click: send the robot there\n" % zoom if above else \
-		"W A S D: fly   Space / C: up / down   Shift: faster   Mouse: look   Wheel: speed (%.0f m/s)   Esc: free the mouse\n" % free_speed if view == View.FREE else \
-		"W A S D: roll   Shift: faster   Mouse: look   Wheel: nearer / farther   Esc: free the mouse\n") \
-		+ "T / R (hold): time of day   %02d:%02d   F11: full screen   M: menu   Seed %d   (H: hide this)" % [int(hour), int(fmod(hour, 1.0) * 60.0), world_seed] \
+		"W A S D: fly   Space / C: up / down   Shift: faster   Mouse: look   Wheel: speed (%.0f m/s)\n" % free_speed if view == View.FREE else \
+		"W A S D: roll   Shift: faster   Mouse: look   Wheel: nearer / farther\n") \
+		+ "T / R (hold): time of day   %02d:%02d   F11: full screen   Esc: menu   Seed %d   (H: hide this)" % [int(hour), int(fmod(hour, 1.0) * 60.0), world_seed] \
 		+ _friends_line()
 
 
@@ -208,6 +210,12 @@ func _to_perspective_framing() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not ready_to_move:
 		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+		_show_pause(not pause.visible)
+		get_viewport().set_input_as_handled()
+		return
+	if pause.visible:
+		return
 	var above := _is_above(view)
 	if event is InputEventMouseMotion:
 		if above and dragging:
@@ -255,15 +263,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				_set_view(View.FREE)
 			KEY_TAB:
 				_set_view((view + 1) % 5)
-			KEY_ESCAPE:
-				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 			KEY_H:
 				help.visible = not help.visible
 			KEY_F11:
 				var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
 			KEY_M:
-				World.leave_to_menu()
+				_show_pause(true)
 
 
 func _tilt() -> float:
@@ -310,6 +316,10 @@ func _process(delta: float) -> void:
 		fps_frames = 0
 		fps_time = 0.0
 	if not ready_to_move:
+		return
+	if pause.visible:
+		_roll_robot(Vector3.ZERO, delta)
+		_move_others(delta)
 		return
 	var dh := (1.0 if Input.is_key_pressed(KEY_T) else 0.0) - (1.0 if Input.is_key_pressed(KEY_R) else 0.0)
 	if dh != 0.0:
@@ -559,3 +569,43 @@ func _ground_under(screen_pos: Vector2) -> Vector2:
 			lo = m
 	var g := o + n * hi
 	return Vector2(g.x, g.z)
+
+
+## Esc: the pause menu. With a friend the world goes on (it is theirs too); the robot waits.
+func _make_pause(ui: CanvasLayer) -> void:
+	pause = CenterContainer.new()
+	pause.set_anchors_preset(Control.PRESET_FULL_RECT)
+	pause.visible = false
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.45)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(dim)
+	dim.visible = false
+	pause.set_meta("dim", dim)
+	var col := VBoxContainer.new()
+	col.custom_minimum_size = Vector2(380, 0)
+	col.add_theme_constant_override("separation", 10)
+	pause.add_child(col)
+	for b in [["Back to the world", func(): _show_pause(false)],
+			["Save and go to the menu", func(): World.leave_to_menu()],
+			["Save and quit", func():
+				World.stop()
+				get_tree().quit()]]:
+		var btn := Button.new()
+		btn.text = b[0]
+		btn.add_theme_font_size_override("font_size", 22)
+		btn.pressed.connect(b[1])
+		col.add_child(btn)
+	ui.add_child(pause)
+
+
+func _show_pause(on: bool) -> void:
+	pause.visible = on
+	pause.get_meta("dim").visible = on
+	dragging = false
+	if on:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		World.save()
+	elif not _is_above(view):
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
