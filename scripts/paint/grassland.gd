@@ -411,7 +411,6 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 		for n in f[1]:
 			forms.append(f[0])
 	var far_meshes := {}
-	var mid_meshes := {}
 	for i in forms.size():
 		kinds["tree%d" % i] = [Props.tree(seed_value * 100 + i, forms[i]), []]
 		kinds["wood%d" % i] = [kinds["tree%d" % i][0], []]
@@ -419,10 +418,9 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 		far_meshes["tree%d" % i] = Props.tree(seed_value * 100 + i, forms[i])
 		far_meshes["wood%d" % i] = far_meshes["tree%d" % i]
 		Props.far = false
-		Props.mid = true
-		mid_meshes["tree%d" % i] = Props.tree(seed_value * 100 + i, forms[i])
-		mid_meshes["wood%d" % i] = mid_meshes["tree%d" % i]
-		Props.mid = false
+		# the full tree carries its far version inside it, picked by how big the tree is on the screen
+		kinds["tree%d" % i][0] = _with_far(kinds["tree%d" % i][0], far_meshes["tree%d" % i])
+		kinds["wood%d" % i][0] = kinds["tree%d" % i][0]
 	var of_form := func(f: int) -> String:
 		var picks: Array[int] = []
 		for i in forms.size():
@@ -541,7 +539,7 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 		if k in ["rock4", "rock5", "rock6", "rock7"]:
 			reach = 3000.0
 		# trees: the full tree near, its plain far version beyond 350 m
-		var near_end := 350.0 if kind in ["tree", "wood"] else reach
+		var near_end := NEAR_END if kind in ["tree", "wood"] else reach
 		var skip := OS.get_environment("PAINT_SKIP")
 		if skip != "" and (kind in skip.split(",") or (kind == "tree" and "far" in skip.split(",") and false)):
 			continue
@@ -815,3 +813,33 @@ func set_hour(h: float) -> void:
 	# the mist has no lamp of its own: its glow takes the hour's light
 	var tint := Vector3.ONE.lerp(Vector3(1.0, 0.80, 0.66), dusk * 0.7).lerp(Vector3(0.10, 0.14, 0.24), night)
 	RenderingServer.global_shader_parameter_set("air_tint", tint)
+
+
+## Trees are drawn full or as their far version by how big they are on the screen, not how far off: in the game's
+## flat cameras distance means nothing, and a tree 40 pixels tall gains nothing from every leaf clump. Godot picks
+## between the two inside one mesh (its "LOD"), by the screen: below FAR_BELOW pixels a metre the far version.
+## Past NEAR_END from the eye the trees are drawn from the far version alone, in big squares, for fewer calls.
+const FAR_BELOW := 3.5       # pixels a metre (the game's zoom): below it, the far version
+const NEAR_END := 700.0
+func _with_far(full: ArrayMesh, far: ArrayMesh) -> ArrayMesh:
+	var a := full.surface_get_arrays(0)
+	var b := far.surface_get_arrays(0)
+	var n := (a[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+	var out := []
+	out.resize(Mesh.ARRAY_MAX)
+	for k in Mesh.ARRAY_MAX:
+		if a[k] == null or k == Mesh.ARRAY_INDEX:
+			continue
+		var joined = a[k].duplicate()
+		joined.append_array(b[k])
+		out[k] = joined
+	out[Mesh.ARRAY_INDEX] = a[Mesh.ARRAY_INDEX]
+	var far_idx := PackedInt32Array()
+	for i in (b[Mesh.ARRAY_INDEX] as PackedInt32Array):
+		far_idx.append(i + n)
+	# the far version stands in when one metre is under FAR_BELOW pixels: Godot swaps a level in where its
+	# error, in metres, would cover less than one pixel, so the error is set to make that happen at this zoom
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out, [], {1.0 / FAR_BELOW: far_idx})
+	m.surface_set_material(0, full.surface_get_material(0))
+	return m
