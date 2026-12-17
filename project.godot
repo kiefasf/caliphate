@@ -13,13 +13,16 @@ config_version=5
 config/name="Warstrategy"
 config/version="0.6"
 config/build="202612170944"
+config/pw_version="0.1"
+config/pw_build="0"
 config/description="Rule a city: give rulings, build, and defend."
-run/main_scene="res://scenes/explore.tscn"
+run/main_scene="res://scenes/paint_menu.tscn"
 config/features=PackedStringArray("4.7")
 
 [autoload]
 
 Net="*res://scripts/net.gd"
+World="*res://scripts/paint/session.gd"
 
 [display]
 

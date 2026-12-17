@@ -9,7 +9,9 @@ extends Node3D
 ## 1 straight down   2 tilted   V switch   3 third person   4 first person   5 free camera   Tab: the next one
 ## Robot views: W A S D roll, Shift faster, the mouse looks, the wheel nearer / farther.
 ## Free camera: W A S D fly, Space / C up and down, Shift faster, the mouse looks, the wheel sets the speed.
-## T / R (held): the time of day forward / back, an hour a second. N: a new world. Esc: free the mouse.
+## T / R (held): the time of day forward / back, an hour a second. (New worlds are made in the menu, each saved.) Esc: free the mouse. M: the menu.
+## The robot is yours to move from every view but the free camera: from above, click where it should roll to.
+## With a friend (scripts/paint/session.gd) each has their own robot and their own camera.
 ## F11: full screen. H: hide the help.
 
 const Grassland = preload("res://scripts/paint/grassland.gd")
@@ -29,7 +31,11 @@ const FIELD := Vector2(8000, 5000)  # the battlefield, its middle at the world's
 const MARGIN := 500.0               # metres past the field's edge the view may show
 const GLIDE := 1.1                  # s: the camera's glide from one view to the next
 
-static var world_seed := 1
+var world_seed := 1
+var goal := Vector2.INF              # from above: where the robot rolls to (clicked)
+var others := {}                   # a friend's robot by their connection: [robot, position wanted, face wanted]
+var _send_t := 0.0
+var _hour_sent_t := 0.0
 
 var land: Node3D
 var robot: Node3D
@@ -58,6 +64,11 @@ var _shown_hour := -1
 
 
 func _ready() -> void:
+	world_seed = World.world_seed
+	hour = World.hour
+	World.robot_moved.connect(_other_moved)
+	World.player_left.connect(_other_left)
+	World.hour_set.connect(_hour_from_friend)
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	help = Label.new()
 	help.position = Vector2(16, 12)
@@ -101,10 +112,20 @@ func _ready() -> void:
 	robot = Robot.new()
 	add_child(robot)
 	robot.position = Vector3(spot.x, land.height_at(spot), spot.y)
-	# the view opens as a battle does: tilted, close in, on the middle of the field
+	# the view opens as a battle does: tilted, close in, on the middle of the field; or as it was left (the save)
 	focus = Vector2.ZERO
+	var was: Array = World.me_saved if World.me_saved is Array else []
+	if was.size() >= 5:
+		robot.position = was[0]
+		robot.head.rotation.y = was[1]
+		yaw = was[1]
+		view = was[2] if int(was[2]) != View.FREE else View.TILTED
+		focus = was[3]
+		zoom = was[4]
+		if not _is_above(view):
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	_clamp()
-	_apply_projection(true)
+	_apply_projection(_is_above(view))
 	cam.global_transform = _target()
 	_update_grass(true)
 	_write_help()
@@ -114,10 +135,11 @@ func _ready() -> void:
 func _write_help() -> void:
 	var above := _is_above(view)
 	help.text = "View: %s      1 straight down   2 tilted   V switch   3 third person   4 first person   5 free   (Tab: next)\n" % NAMES[view] \
-		+ ("W A S D / arrows: move   Middle or right drag: move   Wheel: zoom (%.1f px a metre)\n" % zoom if above else \
+		+ ("W A S D / arrows: move   Middle or right drag: move   Wheel: zoom (%.1f px a metre)   Click: send the robot there\n" % zoom if above else \
 		"W A S D: fly   Space / C: up / down   Shift: faster   Mouse: look   Wheel: speed (%.0f m/s)   Esc: free the mouse\n" % free_speed if view == View.FREE else \
 		"W A S D: roll   Shift: faster   Mouse: look   Wheel: nearer / farther   Esc: free the mouse\n") \
-		+ "T / R (hold): time of day   %02d:%02d   N: new world   F11: full screen   Seed %d   (H: hide this)" % [int(hour), int(fmod(hour, 1.0) * 60.0), world_seed]
+		+ "T / R (hold): time of day   %02d:%02d   F11: full screen   M: menu   Seed %d   (H: hide this)" % [int(hour), int(fmod(hour, 1.0) * 60.0), world_seed] \
+		+ _friends_line()
 
 
 func _is_above(v: int) -> bool:
@@ -130,10 +152,9 @@ func _set_view(v: int) -> void:
 	var from_above := _is_above(view)
 	var to_above := _is_above(v)
 	if from_above and not to_above:
-		# down to the robot: it rolls to the middle of where the view looked
-		robot.position = Vector3(focus.x, land.height_at(focus), focus.y)
-		velocity = Vector3.ZERO
-		yaw = 0.0
+		# down to the robot, wherever it is: the camera glides to it
+		yaw = robot.head.rotation.y
+		goal = Vector2.INF
 		pitch = -0.25
 		# the glide starts from a lens that frames the same ground, so nothing jumps when the flat view goes
 		_to_perspective_framing()
@@ -203,6 +224,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_zoom_at(ZOOM_STEP, mb.position)
 			elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 				_zoom_at(1.0 / ZOOM_STEP, mb.position)
+			elif mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+				goal = _ground_under(mb.position)
 			elif mb.button_index in [MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT]:
 				dragging = mb.pressed
 		elif mb.pressed:
@@ -239,9 +262,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F11:
 				var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
-			KEY_N:
-				world_seed += 1
-				get_tree().reload_current_scene()
+			KEY_M:
+				World.leave_to_menu()
 
 
 func _tilt() -> float:
@@ -293,6 +315,10 @@ func _process(delta: float) -> void:
 	if dh != 0.0:
 		hour = fposmod(hour + dh * delta, 24.0)
 		land.set_hour(hour)
+		_hour_sent_t += delta
+		if _hour_sent_t >= 0.1:
+			_hour_sent_t = 0.0
+			World.send_hour(hour)
 		if int(hour * 4.0) != _shown_hour:
 			_shown_hour = int(hour * 4.0)
 			_write_help()
@@ -310,7 +336,16 @@ func _process(delta: float) -> void:
 		if dir != Vector2.ZERO:
 			focus += dir.normalized() * PAN_SPEED * delta / zoom
 			_clamp()
-		_roll_robot(Vector3.ZERO, delta)
+		# the robot rolls to where it was sent, slowing as it comes
+		var want := Vector3.ZERO
+		if goal != Vector2.INF:
+			var to := goal - Vector2(robot.position.x, robot.position.z)
+			if to.length() < 0.3:
+				goal = Vector2.INF
+			else:
+				var sp := minf(9.0 if Input.is_key_pressed(KEY_SHIFT) else 6.0, to.length() * 2.0)
+				want = Vector3(to.x, 0.0, to.y).normalized() * sp
+		_roll_robot(want, delta)
 	elif view == View.FREE:
 		# the free camera flies where it looks; it never goes below the ground
 		var look := Basis.from_euler(Vector3(pitch, yaw, 0.0))
@@ -342,6 +377,11 @@ func _process(delta: float) -> void:
 	else:
 		cam.global_transform = _target()
 	robot.show_head(not (view == View.EYES and glide_t >= 0.7))
+	_move_others(delta)
+	_send_t += delta
+	if _send_t >= 0.05:
+		_send_t = 0.0
+		World.send_state(my_state())
 	_follow_view()
 	_update_grass(false)
 
@@ -425,7 +465,7 @@ func _roll_robot(want: Vector3, delta: float) -> void:
 	robot.position = Vector3(p.x, land.height_at(p), p.y)
 	robot.roll(robot.position - before)
 	var face := yaw
-	if view == View.BEHIND and velocity.length() > 0.3:
+	if (view == View.BEHIND or _is_above(view)) and velocity.length() > 0.3:
 		face = atan2(-velocity.x, -velocity.z)
 	robot.head.rotation.y = lerp_angle(robot.head.rotation.y, face, minf(1.0, delta * 8.0))
 	var lean := clampf((want - velocity).length() * 0.02, 0.0, 0.12)
@@ -438,3 +478,84 @@ func _update_grass(force: bool) -> void:
 	if force or p.distance_to(grass_centre) > 40.0:
 		grass_centre = p
 		land.grass_at(p)
+
+
+## The help's last line with a friend: who is in, and (hosting) the address the friend joins at.
+func _friends_line() -> String:
+	if not World.active:
+		return ""
+	if World.is_host:
+		var at: Array = World.my_addresses()
+		return "\nHosting: your friend joins at %s   (%d in)" % [at[0] if not at.is_empty() else "?", others.size() + 1]
+	return "\nPlaying in your friend's world   (%d in)" % (others.size() + 1)
+
+
+## What the save and the friend need of me: [where my robot is, which way it faces, my view, where it looks, zoom].
+func my_state() -> Array:
+	return [robot.position, robot.head.rotation.y, view, focus, zoom]
+
+
+func _hour_from_friend(h: float) -> void:
+	hour = h
+	if land != null:
+		land.set_hour(h)
+
+
+## A friend's robot moved: it is made the first time, then follows smoothly.
+func _other_moved(id: int, state: Array) -> void:
+	if not ready_to_move or state.size() < 2:
+		return
+	if not others.has(id):
+		var r := Robot.new()
+		add_child(r)
+		r.position = state[0]
+		others[id] = [r, state[0], state[1]]
+		_write_help()
+	others[id][1] = state[0]
+	others[id][2] = state[1]
+
+
+func _other_left(id: int) -> void:
+	if others.has(id):
+		others[id][0].queue_free()
+		others.erase(id)
+		_write_help()
+
+
+func _move_others(delta: float) -> void:
+	for id in others:
+		var r: Node3D = others[id][0]
+		var before: Vector3 = r.position
+		var to: Vector3 = others[id][1]
+		r.position = before.lerp(to, minf(1.0, delta * 12.0)) if before.distance_to(to) < 30.0 else to
+		var p := Vector2(r.position.x, r.position.z)
+		r.position.y = land.height_at(p)
+		r.roll(r.position - before)
+		r.head.rotation.y = lerp_angle(r.head.rotation.y, others[id][2], minf(1.0, delta * 10.0))
+
+
+## The ground under a point of the screen: along the camera's line through it until it meets the land.
+func _ground_under(screen_pos: Vector2) -> Vector2:
+	var o := cam.project_ray_origin(screen_pos)
+	var n := cam.project_ray_normal(screen_pos)
+	var lo := 0.0
+	var hi := -1.0
+	var t := 0.0
+	while t < 30000.0:
+		var q := o + n * t
+		if q.y <= land.height_at(Vector2(q.x, q.z)):
+			hi = t
+			break
+		lo = t
+		t += 4.0
+	if hi < 0.0:
+		return Vector2.INF
+	for i in 14:
+		var m := (lo + hi) * 0.5
+		var q := o + n * m
+		if q.y <= land.height_at(Vector2(q.x, q.z)):
+			hi = m
+		else:
+			lo = m
+	var g := o + n * hi
+	return Vector2(g.x, g.z)
