@@ -32,3 +32,10 @@ window/stretch/aspect="expand"
 renderer/rendering_method="forward_plus"
 renderer/rendering_method.mobile="gl_compatibility"
 environment/defaults/default_clear_color=Color(0.16, 0.13, 0.09, 1)
+
+[shader_globals]
+
+eye_pos={
+"type": "vec3",
+"value": Vector3(0, 0, 0)
+}

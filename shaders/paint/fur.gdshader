@@ -34,7 +34,7 @@ void vertex() {
 	w.xz += wind_dir * sway * 0.12 * t * t;
 	w.y = land_height(w.xz) + t * h;
 	wpos = w;
-	VERTEX = (inverse(MODEL_MATRIX) * vec4(w, 1.0)).xyz;
+	VERTEX = (inverse(MODEL_MATRIX) * vec4(w - vec3(0.0, earth_drop(w), 0.0), 1.0)).xyz;
 	NORMAL = inverse(mat3(MODEL_MATRIX)) * vec3(0.0, 1.0, 0.0);
 }
 

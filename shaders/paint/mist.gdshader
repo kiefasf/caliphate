@@ -17,6 +17,8 @@ uniform vec3 shade_col : source_color = vec3(0.70, 0.79, 0.84);
 
 varying vec3 wpos;
 
+global uniform vec3 eye_pos;
+
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
@@ -27,6 +29,9 @@ void fragment() {
 	vec4 v = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
 	v.xyz /= v.w;
 	vec3 ground = (INV_VIEW_MATRIX * vec4(v.xyz, 1.0)).xyz;
+	// the land seen is lowered by the Earth's curve: lift it back to read how deep it lies under the mist
+	vec2 de = ground.xz - eye_pos.xz;
+	ground.y += dot(de, de) / (2.0 * 7433000.0);
 	float under = top - ground.y;                                   // how deep the land lies under the top
 	float behind = length(v.xyz) - length(VERTEX);                  // how far the eye looks through mist
 	float d = clamp(under / deep, 0.0, 1.0) * clamp(behind / (deep * 3.0), 0.0, 1.0);

@@ -35,7 +35,7 @@ void vertex() {
 		sz += (canopy_height(w.xz + vec2(0.0, 6.0)) - c0) / 6.0 * far_k;
 		y += c0 * far_k;
 	}
-	VERTEX.y += y;
+	VERTEX.y += y - earth_drop(w);
 	NORMAL = normalize(vec3(-sx, 1.0, -sz));
 	wn = NORMAL;
 	if (hole > 0.0 && max(abs(w.x), abs(w.z)) < hole) {

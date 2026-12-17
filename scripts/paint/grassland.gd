@@ -94,7 +94,9 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
 	env.fog_light_color = Color(0.52, 0.66, 0.64)   # between jade mist #38A89D and pale haze #DCE6E2
-	env.fog_density = 0.00006
+	# the air of a clear day: things fade to 2% of their contrast at about 33 km (3.9 / density), so each range
+	# of hills farther back stands paler and bluer, as in life
+	env.fog_density = 0.00012
 	env.fog_height = 60.0              # thicker low over the land, thinner high up: the armies stay clear from above
 	env.fog_height_density = 0.0012
 	env.fog_sky_affect = 0.0
@@ -540,3 +542,10 @@ func wood_at(p: Vector2, open_half: Vector2) -> float:
 	var w := smoothstep(0.54, 0.64, _sample(_si, turn_b.basis_xform(p) / 3200.0 + Vector2(0.71, 0.71)))
 	var o := Vector2(absf(p.x), absf(p.y)) - open_half - Vector2(150.0, 150.0)
 	return w * smoothstep(0.0, 150.0, maxf(o.x, o.y))
+
+
+## The Earth's curve is measured from the eye: each frame every shader is told where the eye is.
+func _process(_delta: float) -> void:
+	var cam := get_viewport().get_camera_3d()
+	if cam:
+		RenderingServer.global_shader_parameter_set("eye_pos", cam.global_position)

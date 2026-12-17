@@ -17,7 +17,7 @@ void vertex() {
 	vec3 o = MODEL_MATRIX[3].xyz;
 	wbase = o;
 	tip = clamp(VERTEX.y / 0.6, 0.0, 1.0);
-	vec3 add = vec3(0.0, land_height(o.xz), 0.0);
+	vec3 add = vec3(0.0, land_height(o.xz) - earth_drop(o), 0.0);
 	// sway: slow gusts rolling across the field, and a quick flutter; only the tips move
 	float gust = textureLod(n_mid, (o.xz - wind_dir * TIME * 4.0) / 70.0, 0.0).r;
 	float sway = (sin(TIME * 1.9 + dot(o.xz, wind_dir) * 0.4) * 0.25 + (gust - 0.3) * 1.4) * wind;

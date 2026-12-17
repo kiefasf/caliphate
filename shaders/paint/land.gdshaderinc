@@ -139,3 +139,13 @@ float canopy_height(vec2 p) {
 	float m = wood_mask(p);
 	return smoothstep(0.0, 1.0, m) * (6.0 + lump * 10.0) * (0.5 + 0.5 * m);
 }
+
+// The curve of the Earth, as it truly is: the land falls away below the eye by d²/2R. R is the Earth's radius,
+// 6371 km, made 7/6 as long by the air bending light over the horizon (7433 km), so a man's eye 1.7 m up sees the
+// ground's horizon at about 5 km, and low things past it sink from sight while tall land still stands above it.
+// Measured from the eye (not from whatever is drawing, as the sun's shadow pass draws from elsewhere).
+global uniform vec3 eye_pos;
+float earth_drop(vec3 w) {
+	vec2 d = w.xz - eye_pos.xz;
+	return dot(d, d) / (2.0 * 7433000.0);
+}

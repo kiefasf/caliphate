@@ -75,7 +75,7 @@ void vertex() {
 	wn = n;
 	// each tree its own colour, as in the paintings: most deep teal, some olive-gold, some rust
 	hue = fract(sin(dot(o.xz, vec2(12.9898, 78.233))) * 43758.5453);
-	VERTEX = (inverse(MODEL_MATRIX) * vec4(world, 1.0)).xyz;
+	VERTEX = (inverse(MODEL_MATRIX) * vec4(world - vec3(0.0, earth_drop(world), 0.0), 1.0)).xyz;
 	NORMAL = normalize(inverse(mat3(MODEL_MATRIX)) * n);
 }
 
