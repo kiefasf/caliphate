@@ -195,7 +195,9 @@ static func _clump(st: SurfaceTool, c: Vector3, size: float, crown: Vector3, cro
 	if far:
 		if clump_n % 3 != 0:
 			return
-		size *= 1.6
+		# a third of the clumps, each grown to cover what three covered (and a little more), so the crown stays one
+		# closed mass seen from above, not scattered flakes
+		size *= 1.9
 	var corners := [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, -1), Vector2(1, 1), Vector2(-1, 1)]
 	for k in corners:
 		var q: Vector2 = k

@@ -80,8 +80,13 @@ void vertex() {
 	float above = world.y - o.y;
 	mist_k = (1.0 - smoothstep(0.5, 8.0, above)) * smoothstep(250.0, 1400.0, length((VIEW_MATRIX * vec4(world, 1.0)).xyz)) * 0.75;
 	wn = n;
-	// each tree its own colour, as in the paintings: most deep teal, some olive-gold, some rust
-	hue = fract(sin(dot(o.xz, vec2(12.9898, 78.233))) * 43758.5453);
+	// each tree its own colour, as in the paintings, but by stretches: a few hundred metres of wood share a hue
+	// (deep teal, here and there olive-gold), each tree straying a little from its neighbours, so from above the
+	// crowns join into masses as in the forest painting instead of a confetti of colours; a rare tree is rust
+	float own_h = fract(sin(dot(o.xz, vec2(12.9898, 78.233))) * 43758.5453);
+	float region = textureLod(n_mid, o.xz / 380.0 + 0.27, 0.0).r;
+	hue = clamp((region - 0.5) * 2.4 + 0.45 + (own_h - 0.5) * 0.3, 0.0, 0.92);
+	hue = own_h > 0.985 ? 0.97 : hue;
 	VERTEX = (inverse(MODEL_MATRIX) * vec4(world - vec3(0.0, earth_drop(world), 0.0), 1.0)).xyz;
 	NORMAL = normalize(inverse(mat3(MODEL_MATRIX)) * n);
 }

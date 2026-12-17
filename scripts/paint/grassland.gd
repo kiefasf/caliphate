@@ -343,16 +343,26 @@ func height_at(p: Vector2) -> float:
 	var mi := _mi
 	var turn_a := Transform2D(Vector2(0.8, 0.6), Vector2(-0.6, 0.8), Vector2.ZERO)
 	var turn_b := Transform2D(Vector2(0.28, 0.96), Vector2(-0.96, 0.28), Vector2.ZERO)
-	var b := (_sample(_si, p / 2600.0) + _sample(_si, turn_a.basis_xform(p) / (2600.0 * 1.618) + Vector2(0.37, 0.37))) * 0.5
+	var b := _base(p, turn_a) / 30.0 + 0.5
 	var m := _sample(mi, turn_b.basis_xform(p) / 760.0 + Vector2(0.21, 0.21)) - 0.5
 	# as land_height in land.gdshaderinc: tiers, the rare great heights, and the small swells
 	var base := (b - 0.5) * 30.0
 	var st := smoothstep(0.50, 0.58, _sample(_si, turn_a.basis_xform(p) / 7000.0 + Vector2(0.13, 0.13)))
 	var step_h := lerpf(2.0, 5.0, smoothstep(2500.0, 6000.0, p.length()))
+	# stepped only where the land climbs enough for a real terrace (as land_height_raw)
+	var gx := _base(p + Vector2(2, 0), turn_a) - _base(p - Vector2(2, 0), turn_a)
+	var gz := _base(p + Vector2(0, 2), turn_a) - _base(p - Vector2(0, 2), turn_a)
+	var grad := maxf(Vector2(gx, gz).length() * 0.25, 0.0005)
+	st *= 1.0 - smoothstep(10.0, 30.0, 0.2 * step_h / grad)
 	var far := smoothstep(3500.0, 6000.0, p.length())
 	var g := _sample(bi, turn_b.basis_xform(p) / 11000.0 + Vector2(0.61, 0.61))
 	var great := smoothstep(0.58, 0.78, g) * 140.0 * far
 	return lerpf(base, _tiers(base, step_h, 0.2), st) + _tiers(great, 14.0, 0.12) + m * 4.0
+
+
+## The land's broad swell, as base_height in land.gdshaderinc.
+func _base(p: Vector2, turn_a: Transform2D) -> float:
+	return ((_sample(_si, p / 2600.0) + _sample(_si, turn_a.basis_xform(p) / (2600.0 * 1.618) + Vector2(0.37, 0.37))) * 0.5 - 0.5) * 30.0
 
 
 static func _tiers(h: float, step_h: float, riser: float) -> float:

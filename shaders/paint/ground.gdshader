@@ -84,6 +84,10 @@ void fragment() {
 	float steep = smoothstep(0.35, 0.6, 1.0 - wn.y);
 	col = mix(col, rock_dark * (0.8 + small * 0.5), steep);
 	cloud = cloud_light(p, TIME);
+	// the floor of a wood lies in its crowns' shade: deep teal, near black, as the gaps between the crowns are
+	// in the forest painting (only where the wood is close and dense; its edge fades out into the open)
+	float under = smoothstep(0.35, 0.8, wood_mask(p));
+	col = mix(col, vec3(0.012, 0.045, 0.048), under * 0.85);
 	// far woods: the canopy painted crown by crown (about 30 m each), deep teal, olive-gold or rust, with dark
 	// hollows between the crowns and the crowns' tops catching the light
 	float crown_v = texture(n_mid, TURN_A * p / 32.0 + 0.19).r;

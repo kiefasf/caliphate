@@ -71,7 +71,13 @@ vec2 mountain(vec2 p) {
 float land_height_raw(vec2 p) {
 	float m = textureLod(n_mid, TURN_B * p / 760.0 + 0.21, 0.0).r - 0.5;
 	float b = base_height(p);
-	return mix(b, tiers(b, tier_height(p), RISER), stepped(p)) + tiers(heights(p), 14.0, 0.12) + m * 4.0 + mountain(p).x;
+	// stepped only where the land climbs enough for a real terrace: on nearly flat land the steps would be
+	// centimetres high, wandering as contour loops that read as stamps from above
+	float gx = base_height(p + vec2(2.0, 0.0)) - base_height(p - vec2(2.0, 0.0));
+	float gz = base_height(p + vec2(0.0, 2.0)) - base_height(p - vec2(0.0, 2.0));
+	float grad = max(length(vec2(gx, gz)) * 0.25, 0.0005);
+	float real_step = 1.0 - smoothstep(10.0, 30.0, RISER * tier_height(p) / grad);
+	return mix(b, tiers(b, tier_height(p), RISER), stepped(p) * real_step) + tiers(heights(p), 14.0, 0.12) + m * 4.0 + mountain(p).x;
 }
 
 // The land's height, baked once by the GPU into two textures (land_height_raw drawn into them): a fine one
@@ -125,7 +131,10 @@ vec3 land_colour(vec2 p) {
 // brushwork: soft-edged dabs of slightly different tone, each a little longer one way, so the land reads
 // painted rather than printed
 float brush(vec2 p, float size) {
-	vec2 q = TURN_B * p;
+	// the dabs' texture repeats every few tens of metres: the place it is read from is pushed about by a slow,
+	// large swell (hundreds of metres), so from high up no two patches of dabs are the same and no stamp shows
+	vec2 warp = vec2(textureLod(n_soft, p / 700.0 + 0.31, 0.0).r, textureLod(n_soft, p / 700.0 + 0.77, 0.0).r) - 0.5;
+	vec2 q = TURN_B * (p + warp * size * 9.0);
 	q.x *= 0.45;
 	float n = texture(n_fine, q / size).r;
 	float dab = (floor(n * 5.0) + smoothstep(0.25, 0.75, fract(n * 5.0))) / 5.0;
@@ -142,7 +151,10 @@ float cloud_light(vec2 p, float time) {
 // leaning olive or ochre, a few metres across, as a painter varies a field
 vec3 grass_top(vec2 p, vec3 ground) {
 	float v = texture(n_fine, TURN_A * p / 9.0 + 0.5).r;
-	float u = texture(n_mid, TURN_B * p / 60.0 + 0.2).r;
+	// the clumps of darker, greener grass (a few metres to some tens across): two readings of the noise at
+	// unrelated sizes and turns, so no shape repeats across the field (one alone repeats every 60 m and shows)
+	float u = texture(n_mid, TURN_B * p / 61.0 + 0.2).r * 0.36 + texture(n_mid, TURN_A * p / 113.0 + 0.41).r * 0.34
+		+ texture(n_mid, p / 197.0 + 0.63).r * 0.30;
 	// warmed only where the land is already light: the hollows keep their deep teal and olive
 	float light_land = smoothstep(0.12, 0.30, dot(ground, vec3(0.33)));
 	// sunlit grass in the paintings is yellow-gold and lime, not amber
