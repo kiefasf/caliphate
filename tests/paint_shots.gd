@@ -27,7 +27,7 @@ func _run() -> void:
 		if g.length() < grove.length():
 			grove = g
 	var spot := grove + Vector2(0, 95)
-	var tufts := land.grass_at(spot)
+	var tufts := land.grass_at(grove)
 	var cam := Camera3D.new()
 	cam.far = 30000.0
 	cam.fov = 50.0
@@ -42,6 +42,27 @@ func _run() -> void:
 		"6_grove_sunlit": [Vector3(grove.x - 70, h0 + 2.5, grove.y - 75), Vector3(grove.x, h0 + 6.0, grove.y)],
 		"5_ground_away": [Vector3(spot.x, h0 + 1.7, spot.y), Vector3(spot.x + 600, h0 + 1.0, spot.y + 500)],
 	}
+	# a stepped stretch of land, and the nearest great height, to look at
+	var terr := Vector2.ZERO
+	var best := 1e9
+	var peak := Vector2(0, -8000)
+	var peak_d := 1e9
+	for gx in range(-40, 41):
+		for gz in range(-40, 41):
+			var q := Vector2(gx, gz) * 200.0
+			if land.stepped_at(q) > 0.95 and q.length() < best and q.length() > 400.0:
+				best = q.length()
+				terr = q
+			if land.great_at(q) > 100.0 and q.length() < peak_d:
+				peak_d = q.length()
+				peak = q
+	var ht := land.height_at(terr)
+	var toward := peak.normalized()
+	var from := peak - toward * 2200.0
+	var hf := land.height_at(from)
+	views["7_terraces"] = [Vector3(terr.x - 120, ht + 45.0, terr.y + 160), Vector3(terr.x + 60, ht, terr.y - 120)]
+	views["8_heights"] = [Vector3(from.x, hf + 25.0, from.y), Vector3(peak.x, land.height_at(peak) * 0.6, peak.y)]
+	print("terraces at ", terr, ", great height at ", peak)
 	var report := "seed %d, %d grass tufts, things: %s\n" % [s, tufts, counts]
 	for name in views:
 		var v: Array = views[name]

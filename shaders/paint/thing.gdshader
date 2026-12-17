@@ -14,7 +14,9 @@ uniform vec3 leaf_shade : source_color = vec3(0.059, 0.165, 0.212); // deep shad
 uniform vec3 leaf_lit : source_color = vec3(0.86, 0.58, 0.18);   // sunlit amber gold #E6B83C
 uniform vec3 leaf_rust : source_color = vec3(0.722, 0.353, 0.110);  // burnt ochre #B85A1C
 uniform vec3 bark : source_color = vec3(0.24, 0.20, 0.18);
-uniform vec3 rock_mid : source_color = vec3(0.30, 0.30, 0.33);
+uniform vec3 rock_mid : source_color = vec3(0.07, 0.08, 0.11);     // near-black core of the rock
+uniform vec3 rock_glow : source_color = vec3(0.10, 0.36, 0.56);    // cerulean glowing in its shade
+uniform vec3 moss : source_color = vec3(0.78, 0.56, 0.16);         // gold-ochre moss on top
 uniform vec3 rock_lit : source_color = vec3(0.85, 0.64, 0.36);
 uniform vec3 rock_shade : source_color = vec3(0.059, 0.165, 0.212);
 uniform vec3 shade_tint : source_color = vec3(0.10, 0.18, 0.30);   // the cool blue cast of shadow
@@ -30,6 +32,9 @@ varying float cloud;
 varying float paint_tone;
 varying float line;
 varying float inner;
+varying vec3 wn;
+varying float moss_k;
+varying float hue;
 
 void vertex() {
 	vec3 o = MODEL_MATRIX[3].xyz;
@@ -55,6 +60,9 @@ void vertex() {
 		n = normalize(n + (right * c.x + up * c.y) / max(length(UV2) * scale, 0.01) * 0.45);
 	}
 	wpos = world;
+	wn = n;
+	// each tree its own colour, as in the paintings: most deep teal, some olive-gold, some rust
+	hue = fract(sin(dot(o.xz, vec2(12.9898, 78.233))) * 43758.5453);
 	VERTEX = (inverse(MODEL_MATRIX) * vec4(world, 1.0)).xyz;
 	NORMAL = normalize(inverse(mat3(MODEL_MATRIX)) * n);
 }
@@ -64,6 +72,7 @@ void fragment() {
 	if (!FRONT_FACING) { NORMAL = -NORMAL; }
 	vec3 base;
 	line = 0.0;
+	moss_k = 0.0;
 	inner = 1.0;
 	paint_tone = 0.5;
 	if (kind > 0.9) {
@@ -74,12 +83,18 @@ void fragment() {
 		line = 1.0 - smoothstep(0.55, 0.8, soft);
 		paint_tone = p.r;
 		// deep green-teal, a rust clump now and then
-		base = mix(leaf_mid, leaf_rust, step(0.9, tone) * 0.6);
+		vec3 crown = leaf_mid;
+		crown = mix(crown, vec3(0.42, 0.40, 0.13), step(0.55, hue));
+		crown = mix(crown, leaf_rust * 0.85, step(0.82, hue));
+		crown = mix(crown, leaf_shade * 1.6, step(0.94, hue));
+		base = mix(crown, leaf_rust, step(0.9, tone) * 0.6);
 		// inside the crown it is darker: the light doesn't get in
 		inner = mix(0.30, 1.0, smoothstep(0.2, 0.9, edge));
 	} else if (kind > 0.25) {
 		paint_tone = brush(wpos.xz * 3.0 + wpos.y * vec2(2.1, -1.3), 1.6);
 		base = rock_mid * (0.85 + tone * 0.3);
+		// moss where the rock faces the sky, its edge broken by the brush
+		moss_k = smoothstep(0.45, 0.62, wn.y + (paint_tone - 0.5) * 0.5);
 	} else {
 		paint_tone = brush(wpos.xz * 4.0 + wpos.y * vec2(1.3, 2.1), 1.2);
 		base = bark * (0.85 + tone * 0.3);
@@ -117,7 +132,10 @@ void light() {
 		vec3 lit_c = mix(leaf_lit, own, 0.15 + step(0.9, tone) * 0.4);
 		want = mix(mix(shade_c, mid_c, smoothstep(0.0, 0.6, lit)), lit_c, smoothstep(0.55, 1.0, lit)) * inner;
 	} else if (kind > 0.25) {
-		want = mix(rock_shade * 1.4, rock_lit, lit);
+		// the rock: its shade glows cerulean, its lit face stays dark and warm, moss on top turns gold
+		vec3 stone = mix(rock_glow * 0.32, rock_lit * 0.3, lit);
+		vec3 mossc = mix(moss * 0.35, moss, lit);
+		want = mix(stone, mossc, moss_k);
 	} else {
 		want = mix(leaf_shade * 0.8, ALBEDO * 1.6, lit);
 	}

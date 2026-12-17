@@ -71,3 +71,52 @@ static func _stroke(img: Image, ox: int, oy: int, p: Vector2, length: float, wid
 			if v >= half:
 				continue
 			img.set_pixel(ox + x, oy + y, Color(tone, 0, 0, 1))
+
+
+## Soft grass, painted as a mass the way the paintings show it: a low mound with a fine fringe of hair along
+## its top edge, so no single blade is seen. Four mounds, 2 x 2. Red = how high up the mound (0 at its foot,
+## 1 at its crest and fringe), alpha = where paint is.
+static func fur_mounds(seed_value: int) -> ImageTexture:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_value
+	var img := Image.create(CELL * 2, CELL * 2, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for cell in 4:
+		var ox := (cell % 2) * CELL
+		var oy := (cell / 2) * CELL
+		var peak := rng.randf_range(0.40, 0.55)
+		var ph := rng.randf() * TAU
+		var base := CELL - 2
+		# the crest of the mound across the card: a soft hump with a few lumps in it
+		var crest: Array[float] = []
+		for x in CELL:
+			var u := (float(x) / (CELL - 1)) * 2.0 - 1.0
+			var hump := sqrt(maxf(0.0, 1.0 - u * u)) * (0.85 + 0.15 * sin(u * 5.0 + ph))
+			crest.append(base - hump * peak * CELL)
+		for x in CELL:
+			# fine streaks down the mound, as a brush drawn through grass leaves them
+			var streak := rng.randf_range(-0.12, 0.12)
+			for y in range(int(crest[x]), base + 1):
+				var t := clampf((base - y) / maxf(1.0, base - crest[x]), 0.0, 1.0)
+				img.set_pixel(ox + x, oy + y, Color(clampf(t * 0.85 + streak * t, 0.0, 1.0), 0, 0, 1))
+		# the fringe: many fine hairs rising from the crest, leaning a little the same way
+		var lean := rng.randf_range(-0.35, 0.35)
+		for h in 1400:
+			var x := rng.randi_range(2, CELL - 3)
+			if crest[x] >= base - 3:
+				continue
+			var len := rng.randf_range(3.0, 30.0) * rng.randf_range(0.4, 1.0)
+			var dx := lean + rng.randf_range(-0.3, 0.3)
+			var y0 := crest[x] + rng.randf_range(-2.0, 14.0)
+			for k in int(len):
+				var px := int(x + dx * k)
+				var py := int(y0 - k)
+				if px < 1 or px >= CELL - 1 or py < 1:
+					break
+				var hv := rng.randf_range(0.75, 1.0)
+				img.set_pixel(ox + px, oy + py, Color(hv, 0, 0, 1))
+				img.set_pixel(ox + px + 1, oy + py, Color(hv, 0, 0, 1))
+				if k < len * 0.5:
+					img.set_pixel(ox + px - 1, oy + py, Color(hv * 0.9, 0, 0, 1))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)

@@ -6,6 +6,7 @@ uniform sampler2D n_big : repeat_enable, filter_linear_mipmap;   // broad soft n
 uniform sampler2D n_mid : repeat_enable, filter_linear_mipmap;   // middle noise
 uniform sampler2D n_fine : repeat_enable, filter_linear_mipmap;  // fine noise (brushwork)
 uniform sampler2D n_cloud : repeat_enable, filter_linear_mipmap; // the sky's clouds (their shadows)
+uniform sampler2D n_soft : repeat_enable, filter_linear_mipmap;  // smooth, broad noise: the tiers' flowing outlines
 
 uniform float rise = 7.0;   // the barely-felt rises: a few metres over hundreds of metres
 uniform vec2 cloud_drift = vec2(6.0, 2.5);   // m a second
@@ -13,7 +14,7 @@ uniform float cloud_scale = 2600.0;
 
 // the grassland's few chosen colours
 uniform vec3 c_deep : source_color = vec3(0.06, 0.17, 0.21);   // deep blue-green
-uniform vec3 c_cool : source_color = vec3(0.12, 0.36, 0.38);   // cool green
+uniform vec3 c_cool : source_color = vec3(0.20, 0.31, 0.26);   // cool green
 uniform vec3 c_green : source_color = vec3(0.30, 0.33, 0.16);  // fresh green
 uniform vec3 c_gold : source_color = vec3(0.78, 0.55, 0.18);   // sunlit gold-green
 uniform vec3 c_ochre : source_color = vec3(0.72, 0.35, 0.11);  // dry ochre
@@ -29,10 +30,39 @@ float wide_lod(sampler2D t, vec2 p, float size) {
 	return (textureLod(t, p / size, 0.0).r + textureLod(t, TURN_A * p / (size * 1.618) + 0.37, 0.0).r) * 0.5;
 }
 
+// The land falls in tiers, as in the terraces painting: flat steps, each edge curving like a contour line,
+// with a short drop to the next. Near the battle ground the tiers are gentle (about 1.5 m); further out they
+// grow to 4.5 m. Rarely, far from the battle ground, the land rises in great stepped heights with cliffs.
+const float RISER = 0.2;       // the part of each tier that is the drop to the next
+float tiers(float h, float step_h, float riser) {
+	float s = h / step_h;
+	float i = floor(s);
+	return (i + smoothstep(1.0 - riser, 1.0, fract(s))) * step_h;
+}
+float tier_height(vec2 p) {
+	return mix(2.0, 5.0, smoothstep(2500.0, 6000.0, length(p)));
+}
+// where the land is stepped (1) and where it only swells smoothly (0): about two parts in five stepped
+float stepped(vec2 p) {
+	return smoothstep(0.50, 0.58, textureLod(n_soft, TURN_A * p / 7000.0 + 0.13, 0.0).r);
+}
+float base_height(vec2 p) {
+	return (wide_lod(n_soft, p, 2600.0) - 0.5) * 30.0;
+}
+float heights(vec2 p) {
+	// the great heights: where a very broad swell rises far from the battle ground
+	float far = smoothstep(3500.0, 6000.0, length(p));
+	float g = textureLod(n_big, TURN_B * p / 11000.0 + 0.61, 0.0).r;
+	return smoothstep(0.58, 0.78, g) * 140.0 * far;
+}
 float land_height(vec2 p) {
-	float b = wide_lod(n_big, p, 2600.0) - 0.5;
 	float m = textureLod(n_mid, TURN_B * p / 760.0 + 0.21, 0.0).r - 0.5;
-	return (b * 3.0 + m * 0.6) * rise;
+	float b = base_height(p);
+	return mix(b, tiers(b, tier_height(p), RISER), stepped(p)) + tiers(heights(p), 14.0, 0.12) + m * 4.0;
+}
+// where on its tier this spot is: 0 just above a drop (the rim), 1 - RISER .. 1 on the drop itself
+float land_tier(vec2 p) {
+	return fract(base_height(p) / tier_height(p));
 }
 
 // the underpainting: broad fields of colour across kilometres; values stepped a little, as a painter lays
@@ -65,5 +95,18 @@ float brush(vec2 p, float size) {
 // 1 in sun, 0 under a cloud's shadow; soft-edged
 float cloud_light(vec2 p, float time) {
 	float c = texture(n_cloud, (p - cloud_drift * time) / cloud_scale).r;
-	return 1.0 - smoothstep(0.55, 0.62, c) * 0.9;
+	return 1.0 - smoothstep(0.52, 0.64, c) * 0.55;
+}
+
+// the colour of the grass's top, laid over the land: the soil's colour warmed toward gold, with patches
+// leaning olive or ochre, a few metres across, as a painter varies a field
+vec3 grass_top(vec2 p, vec3 ground) {
+	float v = texture(n_fine, TURN_A * p / 9.0 + 0.5).r;
+	float u = texture(n_mid, TURN_B * p / 60.0 + 0.2).r;
+	// warmed only where the land is already light: the hollows keep their deep teal and olive
+	float light_land = smoothstep(0.12, 0.30, dot(ground, vec3(0.33)));
+	vec3 top = mix(ground, c_gold, (0.2 + v * 0.16) * (0.35 + light_land * 0.65)) * 1.1;
+	top = mix(top, c_green * 1.3, smoothstep(0.55, 0.75, u) * 0.45);
+	top = mix(top, c_ochre * 1.1, smoothstep(0.6, 0.9, v) * 0.2);
+	return top;
 }

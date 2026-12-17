@@ -5,6 +5,8 @@ extends Node3D
 
 const SIDE := 40000.0        # the ground drawn, 40 km a side, so its edge is never seen (the battlefield is 8 x 5 km)
 const GRID := 640            # its squares a side (about 60 m each: the rises are hundreds of metres across)
+const NEAR_SIDE := 6000.0   # the finer sheet round the battle ground
+const NEAR_GRID := 750      # 8 m squares: the tiers' edges stay crisp
 const GRASS_RADIUS := 115.0  # painted grass round the spot, this far
 const GRASS_STEP := 0.42     # one tuft every 42 cm or so
 
@@ -14,6 +16,7 @@ var env: Environment
 var ground_mat: ShaderMaterial
 var grass_mat: ShaderMaterial
 var grass: MultiMeshInstance3D
+var rock_spots: Array[Vector3] = []   # x, z, size: where rocks stand, so grass gathers round their feet
 
 
 func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> void:
@@ -23,6 +26,7 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	var fine := await _noise(s + 202, 6.0, 3, 512)
 	var cloud := await _noise(s + 303, 2.2, 5, 1024)
 	var wash := await _noise(s + 404, 0.8, 3, 512)
+	var soft := await _noise(s + 505, 0.9, 2, 512)
 
 	ground_mat = ShaderMaterial.new()
 	ground_mat.shader = load("res://shaders/paint/ground.gdshader")
@@ -33,6 +37,7 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 		m.set_shader_parameter("n_mid", mid)
 		m.set_shader_parameter("n_fine", fine)
 		m.set_shader_parameter("n_cloud", cloud)
+		m.set_shader_parameter("n_soft", soft)
 
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(SIDE, SIDE)
@@ -44,6 +49,20 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	ground.extra_cull_margin = 200.0
 	ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(ground)
+	# the near sheet: finer, so the tiers' edges are crisp round the battle ground; the far sheet steps aside
+	var near_plane := PlaneMesh.new()
+	near_plane.size = Vector2(NEAR_SIDE, NEAR_SIDE)
+	near_plane.subdivide_width = NEAR_GRID
+	near_plane.subdivide_depth = NEAR_GRID
+	var near_mat := ground_mat.duplicate() as ShaderMaterial
+	near_mat.set_shader_parameter("normal_step", 2.0)
+	ground_mat.set_shader_parameter("hole", NEAR_SIDE * 0.5 - SIDE / GRID - 2.0)
+	var near_ground := MeshInstance3D.new()
+	near_ground.mesh = near_plane
+	near_ground.material_override = near_mat
+	near_ground.extra_cull_margin = 200.0
+	near_ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(near_ground)
 
 	# the sun: low and warm
 	sun = DirectionalLight3D.new()
@@ -111,15 +130,65 @@ func grass_at(centre: Vector2) -> int:
 	card.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value * 7919
+	# grass as the paintings show it: not a carpet, but tufts gathered in clumps and round the feet of rocks,
+	# tall and spiky, with bare painted ground between
+	var clumps := FastNoiseLite.new()
+	clumps.seed = seed_value * 31
+	clumps.frequency = 1.0 / 9.0
+	clumps.fractal_octaves = 2
 	var spots: Array[Transform3D] = []
+	var near_rocks: Array[Vector3] = []
+	for r in rock_spots:
+		if Vector2(r.x, r.y).distance_to(centre) < GRASS_RADIUS + 10.0:
+			near_rocks.append(r)
 	var n := int(GRASS_RADIUS / GRASS_STEP)
 	for i in range(-n, n + 1):
 		for j in range(-n, n + 1):
 			var p := Vector2(i, j) * GRASS_STEP + Vector2(rng.randf_range(-0.2, 0.2), rng.randf_range(-0.2, 0.2))
-			if p.length() < GRASS_RADIUS:
-				var sz := rng.randf_range(0.6, 1.35)
-				var b := Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3(sz, sz, sz))
-				spots.append(Transform3D(b, Vector3(centre.x + p.x, 0.0, centre.y + p.y)))
+			if p.length() >= GRASS_RADIUS:
+				continue
+			var w := centre + p
+			var c := clumps.get_noise_2d(w.x, w.y)
+			# single strands: only a few poking out of the soft grass here and there
+			var keep := smoothstep(0.3, 0.6, c) * 0.22 + 0.015
+			var tall := 0.7 + smoothstep(0.1, 0.5, c) * 0.9
+			if rng.randf() > keep:
+				continue
+			var sz := rng.randf_range(0.6, 1.1) * tall
+			var b := Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3(sz * 0.8, sz, sz * 0.8))
+			spots.append(Transform3D(b, Vector3(w.x, 0.0, w.y)))
+	# the soft grass: one even layer over the land near the eye, drawn as 16 thin layers stacked up (each
+	# showing only the strands that reach its height); nothing placed one by one
+	var fur_mat := ShaderMaterial.new()
+	fur_mat.shader = load("res://shaders/paint/fur.gdshader")
+	fur_mat.set_shader_parameter("centre", centre)
+	for k in ["n_big", "n_mid", "n_fine", "n_cloud", "n_soft"]:
+		fur_mat.set_shader_parameter(k, ground_mat.get_shader_parameter(k))
+	var sheet := PlaneMesh.new()
+	sheet.size = Vector2(300, 300)
+	sheet.subdivide_width = 199
+	sheet.subdivide_depth = 199
+	var fmm := MultiMesh.new()
+	fmm.transform_format = MultiMesh.TRANSFORM_3D
+	fmm.mesh = sheet
+	fmm.instance_count = 16
+	for k in 16:
+		fmm.set_instance_transform(k, Transform3D(Basis(), Vector3(centre.x, 0.0, centre.y)))
+	var fur_node := MultiMeshInstance3D.new()
+	fur_node.multimesh = fmm
+	fur_node.material_override = fur_mat
+	fur_node.extra_cull_margin = 60.0
+	fur_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(fur_node)
+	# a thick ring of tall tufts round the foot of each rock
+	for r in near_rocks:
+		var foot := r.z * 0.55
+		for k in int(12.0 + r.z * 14.0):
+			var w := Vector2(r.x, r.y) + Vector2.from_angle(rng.randf() * TAU) * (foot + absf(rng.randfn(0.0, 0.6 + r.z * 0.3)))
+			if w.distance_to(centre) >= GRASS_RADIUS:
+				continue
+			var sz := rng.randf_range(1.0, 1.9)
+			spots.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(sz * 0.8, sz, sz * 0.8)), Vector3(w.x, 0.0, w.y)))
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.mesh = card
@@ -150,23 +219,49 @@ func _noise(s: int, freq: float, octaves: int, size: int) -> NoiseTexture2D:
 ## The height of the land at a spot, as the ground shader paints it (for placing the camera).
 var _bi: Image
 var _mi: Image
+var _si: Image
 
 func height_at(p: Vector2) -> float:
 	if _bi == null:
 		_bi = (ground_mat.get_shader_parameter("n_big") as NoiseTexture2D).get_image()
 		_mi = (ground_mat.get_shader_parameter("n_mid") as NoiseTexture2D).get_image()
+		_si = (ground_mat.get_shader_parameter("n_soft") as NoiseTexture2D).get_image()
 	var bi := _bi
 	var mi := _mi
 	var turn_a := Transform2D(Vector2(0.8, 0.6), Vector2(-0.6, 0.8), Vector2.ZERO)
 	var turn_b := Transform2D(Vector2(0.28, 0.96), Vector2(-0.96, 0.28), Vector2.ZERO)
-	var b := (_sample(bi, p / 2600.0) + _sample(bi, turn_a.basis_xform(p) / (2600.0 * 1.618) + Vector2(0.37, 0.37))) * 0.5 - 0.5
+	var b := (_sample(_si, p / 2600.0) + _sample(_si, turn_a.basis_xform(p) / (2600.0 * 1.618) + Vector2(0.37, 0.37))) * 0.5
 	var m := _sample(mi, turn_b.basis_xform(p) / 760.0 + Vector2(0.21, 0.21)) - 0.5
-	return (b * 3.0 + m * 0.6) * 7.0
+	# as land_height in land.gdshaderinc: tiers, the rare great heights, and the small swells
+	var base := (b - 0.5) * 30.0
+	var st := smoothstep(0.50, 0.58, _sample(_si, turn_a.basis_xform(p) / 7000.0 + Vector2(0.13, 0.13)))
+	var step_h := lerpf(2.0, 5.0, smoothstep(2500.0, 6000.0, p.length()))
+	var far := smoothstep(3500.0, 6000.0, p.length())
+	var g := _sample(bi, turn_b.basis_xform(p) / 11000.0 + Vector2(0.61, 0.61))
+	var great := smoothstep(0.58, 0.78, g) * 140.0 * far
+	return lerpf(base, _tiers(base, step_h, 0.2), st) + _tiers(great, 14.0, 0.12) + m * 4.0
+
+
+static func _tiers(h: float, step_h: float, riser: float) -> float:
+	var s := h / step_h
+	var i := floorf(s)
+	return (i + smoothstep(1.0 - riser, 1.0, s - i)) * step_h
 
 
 func _sample(img: Image, uv: Vector2) -> float:
+	# smoothed between the four nearest pixels, as the graphics card reads it
 	var w := img.get_width()
-	return img.get_pixel(posmod(int(floor(uv.x * w)), w), posmod(int(floor(uv.y * w)), w)).r
+	var x := uv.x * w - 0.5
+	var y := uv.y * w - 0.5
+	var x0 := int(floor(x))
+	var y0 := int(floor(y))
+	var fx := x - x0
+	var fy := y - y0
+	var a := img.get_pixel(posmod(x0, w), posmod(y0, w)).r
+	var b := img.get_pixel(posmod(x0 + 1, w), posmod(y0, w)).r
+	var c := img.get_pixel(posmod(x0, w), posmod(y0 + 1, w)).r
+	var d := img.get_pixel(posmod(x0 + 1, w), posmod(y0 + 1, w)).r
+	return lerpf(lerpf(a, b, fx), lerpf(c, d, fx), fy)
 
 
 const Props = preload("res://scripts/paint/props.gd")
@@ -181,15 +276,25 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/paint/thing.gdshader")
 	mat.set_shader_parameter("leaves", Brushes.leaf_clumps(seed_value))
-	for k in ["n_big", "n_mid", "n_fine", "n_cloud"]:
+	for k in ["n_big", "n_mid", "n_fine", "n_cloud", "n_soft"]:
 		mat.set_shader_parameter(k, ground_mat.get_shader_parameter(k))
 	var kinds := {}
-	for i in 6:
-		kinds["tree%d" % i] = [Props.tree(seed_value * 100 + i), []]
+	# fourteen trees of six kinds, built once; every one placed is turned, sized and coloured its own way
+	var t0 := Time.get_ticks_msec()
+	var forms: Array[int] = [Props.OAK, Props.OAK, Props.OAK, Props.SLENDER, Props.SLENDER, Props.SLENDER, Props.WINDSWEPT, Props.WINDSWEPT, Props.TWIN, Props.TWIN, Props.PINE, Props.PINE, Props.DEAD, Props.DEAD]
+	for i in forms.size():
+		kinds["tree%d" % i] = [Props.tree(seed_value * 100 + i, forms[i]), []]
+	var of_form := func(f: int) -> String:
+		var picks: Array[int] = []
+		for i in forms.size():
+			if forms[i] == f:
+				picks.append(i)
+		return "tree%d" % picks[rng.randi_range(0, picks.size() - 1)]
+	var grove_forms: Array[int] = [Props.OAK, Props.SLENDER, Props.TWIN, Props.PINE]
 	for i in 5:
 		kinds["shrub%d" % i] = [Props.shrub(seed_value * 200 + i), []]
-	for i in 6:
-		kinds["rock%d" % i] = [Props.rock(seed_value * 300 + i, [0.25, 0.4, 0.6, 0.9, 1.4, 2.2][i]), []]
+	for i in 8:
+		kinds["rock%d" % i] = [Props.rock(seed_value * 300 + i, [0.25, 0.4, 0.6, 0.9, 1.4, 2.2, 3.6, 6.0][i]), []]
 	var km2 := (half * 2.0 / 1000.0) * (half * 2.0 / 1000.0)
 	var open := Rect2(-half_open, half_open * 2.0)
 	var put := func(kind: String, p: Vector2, turn: float, size: float, sink: float) -> void:
@@ -197,6 +302,8 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			return
 		var b := Basis(Vector3.UP, turn).scaled(Vector3(size, size, size))
 		kinds[kind][1].append(Transform3D(b, Vector3(p.x, height_at(p) - sink, p.y)))
+		if kind.begins_with("rock"):
+			rock_spots.append(Vector3(p.x, p.y, size * [0.25, 0.4, 0.6, 0.9, 1.4, 2.2, 3.6, 6.0][int(kind.substr(4))]))
 	# groves: 0.6 a square km, 3 to 14 trees within 25 to 70 m, with shrubs round their edges
 	var groves: Array[Vector2] = []
 	for g in int(km2 * 0.6):
@@ -204,16 +311,21 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 		if not open.has_point(c):
 			groves.append(c)
 		var r := rng.randf_range(25.0, 70.0)
+		# a grove is mostly of one kind, as real woods are, with a few others among them
+		var main: int = grove_forms[rng.randi_range(0, grove_forms.size() - 1)]
 		for t in rng.randi_range(3, 14):
 			var p := c + Vector2.from_angle(rng.randf() * TAU) * r * sqrt(rng.randf())
-			put.call("tree%d" % rng.randi_range(0, 5), p, rng.randf() * TAU, rng.randf_range(0.8, 1.15), 0.3)
+			var f: int = main if rng.randf() < 0.75 else rng.randi_range(0, Props.TREE_KINDS - 1)
+			put.call(of_form.call(f), p, rng.randf() * TAU, rng.randf_range(0.8, 1.15), 0.3)
 		for s in rng.randi_range(6, 20):
 			var p := c + Vector2.from_angle(rng.randf() * TAU) * r * rng.randf_range(0.8, 1.4)
 			put.call("shrub%d" % rng.randi_range(0, 4), p, rng.randf() * TAU, rng.randf_range(0.7, 1.3), 0.1)
 	# lone trees: 1.2 a square km
 	for t in int(km2 * 1.2):
 		var p := Vector2(rng.randf_range(-half, half), rng.randf_range(-half, half))
-		put.call("tree%d" % rng.randi_range(0, 5), p, rng.randf() * TAU, rng.randf_range(0.85, 1.25), 0.3)
+		# lone trees: windswept and dead ones stand alone more often than in groves
+		var f: int = [Props.OAK, Props.SLENDER, Props.WINDSWEPT, Props.WINDSWEPT, Props.TWIN, Props.PINE, Props.DEAD][rng.randi_range(0, 6)]
+		put.call(of_form.call(f), p, rng.randf() * TAU, rng.randf_range(0.85, 1.25), 0.3)
 	# shrub patches: 6 a square km, 4 to 25 shrubs within 6 to 25 m
 	for g in int(km2 * 6.0):
 		var c := Vector2(rng.randf_range(-half, half), rng.randf_range(-half, half))
@@ -224,10 +336,17 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 	# rock outcrops: 1.5 a square km, a boulder or two with smaller stones round them
 	for g in int(km2 * 1.5):
 		var c := Vector2(rng.randf_range(-half, half), rng.randf_range(-half, half))
+		# one outcrop in four is a great mass of rock, 4 to 8 m high, with the rest broken round it
+		var mass := rng.randf() < 0.25
+		if mass:
+			put.call("rock7", c, rng.randf() * TAU, rng.randf_range(0.7, 1.3), 0.8)
+			for s in rng.randi_range(1, 3):
+				put.call("rock6", c + Vector2.from_angle(rng.randf() * TAU) * rng.randf_range(5.0, 10.0), rng.randf() * TAU, rng.randf_range(0.7, 1.2), 0.5)
 		for s in rng.randi_range(3, 12):
-			var p := c + Vector2.from_angle(rng.randf() * TAU) * rng.randf_range(0.0, 9.0) * sqrt(rng.randf())
+			var p := c + Vector2.from_angle(rng.randf() * TAU) * rng.randf_range(0.0, 16.0 if mass else 9.0) * sqrt(rng.randf())
 			var big := rng.randf() < 0.25
 			put.call("rock%d" % (rng.randi_range(3, 5) if big else rng.randi_range(0, 2)), p, rng.randf() * TAU, rng.randf_range(0.7, 1.3), 0.2)
+	print("trees built and things placed in ", Time.get_ticks_msec() - t0, " ms")
 	# drawn in squares of land, each only as far off as it can still be seen: shrubs and stones near, trees and
 	# boulders further (so the far land costs nothing)
 	var counts := {}
@@ -243,7 +362,7 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 				groups[key] = []
 			groups[key].append(t)
 		var reach: float = {"tree": 6000.0, "shrub": 1400.0, "rock": 900.0}[kind]
-		if k in ["rock4", "rock5"]:
+		if k in ["rock4", "rock5", "rock6", "rock7"]:
 			reach = 3000.0
 		for key in groups:
 			var g: Array = groups[key]
@@ -260,7 +379,7 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			mi.visibility_range_end = reach
 			mi.visibility_range_end_margin = reach * 0.1
 			mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if kind == "tree" or k in ["rock4", "rock5"] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if kind == "tree" or k in ["rock4", "rock5", "rock6", "rock7"] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(mi)
 	counts["groves"] = groves
 	return counts
@@ -287,3 +406,17 @@ static func teal_gold_grade() -> ImageTexture3D:
 	var tex := ImageTexture3D.new()
 	tex.create(Image.FORMAT_RGB8, N, N, N, false, layers)
 	return tex
+
+
+## For pictures: how stepped the land is here (0 smooth swells, 1 tiers), and how high the great heights rise.
+func stepped_at(p: Vector2) -> float:
+	height_at(p)
+	var turn_a := Transform2D(Vector2(0.8, 0.6), Vector2(-0.6, 0.8), Vector2.ZERO)
+	return smoothstep(0.50, 0.58, _sample(_si, turn_a.basis_xform(p) / 7000.0 + Vector2(0.13, 0.13)))
+
+
+func great_at(p: Vector2) -> float:
+	height_at(p)
+	var turn_b := Transform2D(Vector2(0.28, 0.96), Vector2(-0.96, 0.28), Vector2.ZERO)
+	var g := _sample(_bi, turn_b.basis_xform(p) / 11000.0 + Vector2(0.61, 0.61))
+	return smoothstep(0.58, 0.78, g) * 140.0 * smoothstep(3500.0, 6000.0, p.length())

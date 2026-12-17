@@ -37,15 +37,17 @@ void fragment() {
 		float r = fract(fi * 0.37 + wbase.x * 0.13 + wbase.z * 0.07);
 		float cx = 0.14 + fi * 0.18 + (fi - 2.0) * 0.10 * t * t + (r - 0.5) * 0.08 * t;
 		float h = 0.5 + r * 0.5;
-		float w = 0.05 * (1.0 - t / h);
+		float w = 0.032 * (1.0 - t / h);
 		float inside = step(abs(UV.x - cx), w) * step(t, h);
 		if (inside > a) { a = inside; which = r; }
 	}
 	if (a < 0.5) discard;
 	vec3 ground = land_colour(wbase.xz);
 	// dark and cool at the roots, where the light doesn't reach; lighter towards the tips
-	vec3 root = mix(c_deep, ground, 0.25) * 0.55;
-	vec3 tipc = mix(ground, c_cool, 0.18 - which * 0.18) * (0.98 + which * 0.16);
+	// deep teal-black at the roots, lit gold toward the spiky tips; a few blades ochre, a few olive
+	vec3 root = mix(c_deep, ground, 0.15) * 0.45;
+	vec3 tipc = mix(c_gold, c_ochre, step(0.8, which) * 0.7);
+	tipc = mix(tipc, c_green, step(which, 0.2) * 0.6) * (0.95 + which * 0.25);
 	ALBEDO = mix(root, tipc, smoothstep(0.0, 0.8, t));
 	ROUGHNESS = 1.0;
 	cloud = cloud_light(wbase.xz, TIME);
