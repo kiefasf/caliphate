@@ -281,7 +281,12 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 	var kinds := {}
 	# fourteen trees of six kinds, built once; every one placed is turned, sized and coloured its own way
 	var t0 := Time.get_ticks_msec()
-	var forms: Array[int] = [Props.OAK, Props.OAK, Props.OAK, Props.SLENDER, Props.SLENDER, Props.SLENDER, Props.WINDSWEPT, Props.WINDSWEPT, Props.TWIN, Props.TWIN, Props.PINE, Props.PINE, Props.DEAD, Props.DEAD]
+	# thirty-two shapes of seven kinds: every tree placed is then stretched to its own height and width, turned
+	# and coloured its own way, so no two in view are alike
+	var forms: Array[int] = []
+	for f in [[Props.OAK, 6], [Props.SLENDER, 6], [Props.WINDSWEPT, 4], [Props.TWIN, 4], [Props.PINE, 5], [Props.DEAD, 3], [Props.GIANT, 4]]:
+		for n in f[1]:
+			forms.append(f[0])
 	for i in forms.size():
 		kinds["tree%d" % i] = [Props.tree(seed_value * 100 + i, forms[i]), []]
 	var of_form := func(f: int) -> String:
@@ -290,17 +295,23 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			if forms[i] == f:
 				picks.append(i)
 		return "tree%d" % picks[rng.randi_range(0, picks.size() - 1)]
-	var grove_forms: Array[int] = [Props.OAK, Props.SLENDER, Props.TWIN, Props.PINE]
+	var grove_forms: Array[int] = [Props.OAK, Props.SLENDER, Props.TWIN, Props.PINE, Props.GIANT]
 	for i in 5:
 		kinds["shrub%d" % i] = [Props.shrub(seed_value * 200 + i), []]
 	for i in 8:
 		kinds["rock%d" % i] = [Props.rock(seed_value * 300 + i, [0.25, 0.4, 0.6, 0.9, 1.4, 2.2, 3.6, 6.0][i]), []]
 	var km2 := (half * 2.0 / 1000.0) * (half * 2.0 / 1000.0)
 	var open := Rect2(-half_open, half_open * 2.0)
+	var giants: Array[Vector2] = []
 	var put := func(kind: String, p: Vector2, turn: float, size: float, sink: float) -> void:
 		if open.has_point(p) or absf(p.x) > half or absf(p.y) > half:
 			return
-		var b := Basis(Vector3.UP, turn).scaled(Vector3(size, size, size))
+		# each one its own proportions: a little taller or squatter, broader or slimmer
+		var w := size * rng.randf_range(0.82, 1.22)
+		var hh := size * rng.randf_range(0.85, 1.2)
+		var b := Basis(Vector3.UP, turn).scaled(Vector3(w, hh, w))
+		if kind.begins_with("tree") and forms[int(kind.substr(4))] == Props.GIANT and not open.has_point(p):
+			giants.append(p)
 		kinds[kind][1].append(Transform3D(b, Vector3(p.x, height_at(p) - sink, p.y)))
 		if kind.begins_with("rock"):
 			rock_spots.append(Vector3(p.x, p.y, size * [0.25, 0.4, 0.6, 0.9, 1.4, 2.2, 3.6, 6.0][int(kind.substr(4))]))
@@ -316,7 +327,7 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 		for t in rng.randi_range(3, 14):
 			var p := c + Vector2.from_angle(rng.randf() * TAU) * r * sqrt(rng.randf())
 			var f: int = main if rng.randf() < 0.75 else rng.randi_range(0, Props.TREE_KINDS - 1)
-			put.call(of_form.call(f), p, rng.randf() * TAU, rng.randf_range(0.8, 1.15), 0.3)
+			put.call(of_form.call(f), p, rng.randf() * TAU, rng.randf_range(0.8, 1.15), 0.12)
 		for s in rng.randi_range(6, 20):
 			var p := c + Vector2.from_angle(rng.randf() * TAU) * r * rng.randf_range(0.8, 1.4)
 			put.call("shrub%d" % rng.randi_range(0, 4), p, rng.randf() * TAU, rng.randf_range(0.7, 1.3), 0.1)
@@ -325,7 +336,7 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 		var p := Vector2(rng.randf_range(-half, half), rng.randf_range(-half, half))
 		# lone trees: windswept and dead ones stand alone more often than in groves
 		var f: int = [Props.OAK, Props.SLENDER, Props.WINDSWEPT, Props.WINDSWEPT, Props.TWIN, Props.PINE, Props.DEAD][rng.randi_range(0, 6)]
-		put.call(of_form.call(f), p, rng.randf() * TAU, rng.randf_range(0.85, 1.25), 0.3)
+		put.call(of_form.call(f), p, rng.randf() * TAU, rng.randf_range(0.85, 1.25), 0.12)
 	# shrub patches: 6 a square km, 4 to 25 shrubs within 6 to 25 m
 	for g in int(km2 * 6.0):
 		var c := Vector2(rng.randf_range(-half, half), rng.randf_range(-half, half))
@@ -381,6 +392,7 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if kind == "tree" or k in ["rock4", "rock5", "rock6", "rock7"] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(mi)
+	counts["giants"] = giants
 	counts["groves"] = groves
 	return counts
 

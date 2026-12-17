@@ -15,37 +15,41 @@ static func leaf_clumps(seed_value: int) -> ImageTexture:
 	for cell in 4:
 		var ox := (cell % 2) * CELL
 		var oy := (cell / 2) * CELL
-		var centre := Vector2(CELL * 0.5, CELL * 0.55)
-		var lean := rng.randf_range(-0.5, 0.5)
-		# the mass of the clump first: one solid patch with a lumpy edge, darker below
-		var ph: Array[float] = [rng.randf() * TAU, rng.randf() * TAU, rng.randf() * TAU]
-		var body := CELL * 0.30
-		for y in CELL:
-			for x in CELL:
-				var d := (Vector2(x, y) - centre) / Vector2(1.0, 0.8)
-				var a := atan2(d.y, d.x)
-				var edge := body * (0.82 + 0.10 * sin(a * 3.0 + ph[0]) + 0.07 * sin(a * 7.0 + ph[1]) + 0.05 * sin(a * 13.0 + ph[2]))
-				if d.length() < edge:
-					var tone := clampf(0.42 - (y - centre.y) / CELL * 1.3, 0.04, 0.9)
-					img.set_pixel(ox + x, oy + y, Color(tone, 0, 0, 1))
-		# strokes over it: dabs across the clump and breaking out past its edge
-		for s in rng.randi_range(170, 220):
-			var r := pow(rng.randf(), 0.7) * CELL * 0.42
+		var centre := Vector2(CELL * 0.5, CELL * 0.56)
+		var squash := rng.randf_range(0.55, 0.75)    # leaf masses are wider than tall, layered
+		var reach := CELL * 0.43
+		# pale twigs first, fanning out from the middle: they show through the gaps between the leaves
+		for t in rng.randi_range(4, 7):
+			var a := rng.randf_range(-PI, 0.0) if rng.randf() < 0.75 else rng.randf() * TAU
+			var p := centre + Vector2(0, CELL * 0.1)
+			var d := Vector2(cos(a), sin(a) * squash)
+			for s in int(reach * rng.randf_range(0.6, 0.95)):
+				d = (d + Vector2(rng.randf_range(-0.15, 0.15), rng.randf_range(-0.15, 0.15))).normalized()
+				p += d
+				if p.x < 1 or p.x >= CELL - 1 or p.y < 1 or p.y >= CELL - 1:
+					break
+				img.set_pixel(ox + int(p.x), oy + int(p.y), Color(0.9, 1.0, 0, 1))
+				if s < reach * 0.3:
+					img.set_pixel(ox + int(p.x) + 1, oy + int(p.y), Color(0.9, 1.0, 0, 1))
+		# the leaves: many small pointed leaves, fanning outward from the middle; the inner ones first, so
+		# the outer ones lie on top and the edge reads as separate leaves
+		var leaves: Array = []
+		for n in rng.randi_range(130, 170):
 			var a := rng.randf() * TAU
-			var p := centre + Vector2(cos(a), sin(a) * 0.8) * r
-			var edge := r / (CELL * 0.40)
-			var length := rng.randf_range(16.0, 42.0) * (1.15 - edge * 0.5)
-			var width := rng.randf_range(6.0, 13.0) * (1.1 - edge * 0.5)
-			var ang := lean + rng.randf_range(-0.7, 0.7) + (0.6 if rng.randf() < 0.3 else 0.0)
-			# lighter strokes on top, darker under: the clump's own light, painted in
-			var tone := clampf(0.55 - (p.y - centre.y) / CELL * 1.4 + rng.randf_range(-0.22, 0.22), 0.05, 1.0)
-			_stroke(img, ox, oy, p, length, width, ang, tone, rng)
-		# specks flicked off past the edge
-		for s in rng.randi_range(25, 45):
-			var a := rng.randf() * TAU
-			var r := CELL * rng.randf_range(0.36, 0.48)
-			var p := centre + Vector2(cos(a), sin(a) * 0.8) * r
-			_stroke(img, ox, oy, p, rng.randf_range(3.0, 9.0), rng.randf_range(2.0, 4.5), rng.randf() * TAU, rng.randf_range(0.3, 0.9), rng)
+			var r := pow(rng.randf(), 0.6) * reach * (0.85 + 0.15 * sin(a * 3.0 + cell))
+			leaves.append([r, a])
+		leaves.sort_custom(func(x, y): return x[0] < y[0])
+		for lf in leaves:
+			var r: float = lf[0]
+			var a: float = lf[1]
+			var p := centre + Vector2(cos(a), sin(a) * squash) * r
+			var out := a + rng.randf_range(-0.6, 0.6)
+			var edge := r / reach
+			var length := rng.randf_range(13.0, 24.0) * (0.8 + edge * 0.3)
+			var width := rng.randf_range(5.0, 8.5)
+			# lit from above: lighter on top, darker beneath, each leaf a touch different
+			var tone := clampf(0.5 - (p.y - centre.y) / CELL * 1.6 + rng.randf_range(-0.2, 0.2) + edge * 0.1, 0.03, 1.0)
+			_stroke(img, ox, oy, p + Vector2(cos(out), sin(out)) * length * 0.35, length, width, out, tone, rng)
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 

@@ -13,7 +13,8 @@ uniform vec3 leaf_mid : source_color = vec3(0.08, 0.30, 0.34);   // canopy cerul
 uniform vec3 leaf_shade : source_color = vec3(0.059, 0.165, 0.212); // deep shadow teal #0F2A36
 uniform vec3 leaf_lit : source_color = vec3(0.86, 0.58, 0.18);   // sunlit amber gold #E6B83C
 uniform vec3 leaf_rust : source_color = vec3(0.722, 0.353, 0.110);  // burnt ochre #B85A1C
-uniform vec3 bark : source_color = vec3(0.24, 0.20, 0.18);
+uniform vec3 bark : source_color = vec3(0.34, 0.28, 0.25);        // warm grey-brown bark
+uniform vec3 pale : source_color = vec3(0.78, 0.74, 0.66);        // thin branches and twigs, pale
 uniform vec3 rock_mid : source_color = vec3(0.07, 0.08, 0.11);     // near-black core of the rock
 uniform vec3 rock_glow : source_color = vec3(0.10, 0.36, 0.56);    // cerulean glowing in its shade
 uniform vec3 moss : source_color = vec3(0.78, 0.56, 0.16);         // gold-ochre moss on top
@@ -35,6 +36,8 @@ varying float inner;
 varying vec3 wn;
 varying float moss_k;
 varying float hue;
+varying float swayv;
+varying float groove;
 
 void vertex() {
 	vec3 o = MODEL_MATRIX[3].xyz;
@@ -42,6 +45,7 @@ void vertex() {
 	tone = COLOR.b;
 	edge = COLOR.a;
 	float sway = COLOR.g;
+	swayv = sway;
 	// the wind: crowns lean with the gusts, clumps at the edge flutter
 	float gust = textureLod(n_mid, (o.xz - wind_dir * TIME * 4.0) / 70.0, 0.0).r;
 	float lean = (gust - 0.3) * 0.35 + sin(TIME * 0.9 + dot(o.xz, wind_dir) * 0.05) * 0.08;
@@ -69,9 +73,11 @@ void vertex() {
 
 void fragment() {
 	// the painted clumps are seen from behind as often as not: keep their light the crown's, not flipped
-	if (!FRONT_FACING) { NORMAL = -NORMAL; }
+	// (only the clumps: trunks and rocks carry true outward normals, whichever way their faces wind)
+	if (!FRONT_FACING && COLOR.r > 0.9) { NORMAL = -NORMAL; }
 	vec3 base;
 	line = 0.0;
+	groove = 0.0;
 	moss_k = 0.0;
 	inner = 1.0;
 	paint_tone = 0.5;
@@ -82,12 +88,17 @@ void fragment() {
 		float soft = textureLod(leaves, UV, 3.0).a;
 		line = 1.0 - smoothstep(0.55, 0.8, soft);
 		paint_tone = p.r;
+		// a pale twig showing through the leaves
+		if (p.g > 0.5) {
+			line = 0.0;
+		}
 		// deep green-teal, a rust clump now and then
 		vec3 crown = leaf_mid;
 		crown = mix(crown, vec3(0.42, 0.40, 0.13), step(0.55, hue));
 		crown = mix(crown, leaf_rust * 0.85, step(0.82, hue));
 		crown = mix(crown, leaf_shade * 1.6, step(0.94, hue));
 		base = mix(crown, leaf_rust, step(0.9, tone) * 0.6);
+		base = mix(base, pale * 0.8, step(0.5, p.g));
 		// inside the crown it is darker: the light doesn't get in
 		inner = mix(0.30, 1.0, smoothstep(0.2, 0.9, edge));
 	} else if (kind > 0.25) {
@@ -96,12 +107,24 @@ void fragment() {
 		// moss where the rock faces the sky, its edge broken by the brush
 		moss_k = smoothstep(0.45, 0.62, wn.y + (paint_tone - 0.5) * 0.5);
 	} else {
-		paint_tone = brush(wpos.xz * 4.0 + wpos.y * vec2(1.3, 2.1), 1.2);
-		base = bark * (0.85 + tone * 0.3);
+		// the bark: long streaks running along the wood, dark grooves between pale ridges, measured in metres
+		// round and along each limb so every trunk carries its own pattern
+		vec2 b = vec2(UV.x * max(UV2.x, 0.3), UV.y);
+		float s1 = texture(n_fine, vec2(b.x / 0.7, b.y / 6.0) + tone * 7.0).r;
+		float s2 = texture(n_fine, vec2(b.x / 0.2, b.y / 2.0) + tone * 3.0).r;
+		float streak = s1 * 0.65 + s2 * 0.35;
+		groove = smoothstep(0.47, 0.38, streak);
+		// the deep creases between the trunk's buttresses: dark, the light doesn't get in
+		groove = max(groove, smoothstep(0.35, 0.75, UV2.y) * 0.9);
+		paint_tone = streak;
+		base = bark * (0.65 + smoothstep(0.5, 0.62, streak) * 0.5) * (0.9 + tone * 0.2);
+		// thin, high branches go pale
+		base = mix(base, pale * 0.85, smoothstep(0.62, 0.95, swayv));
 	}
 	// trunks and rocks: ink where the surface turns away from the eye, round their outline
 	if (kind < 0.9) {
 		line = 1.0 - smoothstep(0.12, 0.35, abs(dot(NORMAL, VIEW)));
+		line = max(line, groove * 0.75);
 	}
 	// the ink fades with distance, so far things stay soft
 	line *= 1.0 - smoothstep(120.0, 400.0, length(VERTEX));
@@ -137,7 +160,9 @@ void light() {
 		vec3 mossc = mix(moss * 0.35, moss, lit);
 		want = mix(stone, mossc, moss_k);
 	} else {
-		want = mix(leaf_shade * 0.8, ALBEDO * 1.6, lit);
+		// bark: warm where lit, cool teal-violet in its shade
+		// (in linear light: the shade a deep violet-teal, near black)
+		want = mix(vec3(0.012, 0.011, 0.024) * (0.6 + ALBEDO * 4.0), ALBEDO * 0.75 + vec3(0.012, 0.005, 0.0), lit);
 	}
 	want = mix(want, ink, line * 0.9);
 	DIFFUSE_LIGHT += want / max(ALBEDO, vec3(0.01)) * power;

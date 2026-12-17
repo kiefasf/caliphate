@@ -22,6 +22,8 @@ func _run() -> void:
 	# stand beside the grove nearest the open middle, the grove to the north of us
 	var groves: Array = counts["groves"]
 	counts.erase("groves")
+	var giants: Array = counts["giants"]
+	counts.erase("giants")
 	var grove: Vector2 = groves[0]
 	for g in groves:
 		if g.length() < grove.length():
@@ -62,6 +64,14 @@ func _run() -> void:
 	var hf := land.height_at(from)
 	views["7_terraces"] = [Vector3(terr.x - 120, ht + 45.0, terr.y + 160), Vector3(terr.x + 60, ht, terr.y - 120)]
 	views["8_heights"] = [Vector3(from.x, hf + 25.0, from.y), Vector3(peak.x, land.height_at(peak) * 0.6, peak.y)]
+	if not giants.is_empty():
+		var gi: Vector2 = giants[0]
+		for g in giants:
+			if g.length() < gi.length():
+				gi = g
+		var hg := land.height_at(gi)
+		views["9_giant"] = [Vector3(gi.x + 9, hg + 1.4, gi.y + 12), Vector3(gi.x, hg + 3.5, gi.y)]
+	views["10_grove_close"] = [Vector3(grove.x + 8, h0 + 1.8, grove.y + 45), Vector3(grove.x, h0 + 7.0, grove.y)]
 	print("terraces at ", terr, ", great height at ", peak)
 	var report := "seed %d, %d grass tufts, things: %s\n" % [s, tufts, counts]
 	for name in views:

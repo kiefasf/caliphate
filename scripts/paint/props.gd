@@ -51,11 +51,13 @@ static func _blob(st: SurfaceTool, centre: Vector3, radius: Vector3, kind: float
 
 
 static func _limb(st: SurfaceTool, path: PackedVector3Array, r0: float, r1: float, tone: float, sway0: float, sway1: float) -> void:
-	# a tapering bough along a path: rings of 7 sides
+	# a tapering bough along a path: rings of 7 sides; UV carries the bark's pattern (round, along in metres)
 	var sides := 7
+	var along := 0.0
 	for i in path.size() - 1:
 		var a := path[i]
 		var b := path[i + 1]
+		var seg := a.distance_to(b)
 		var fa := float(i) / float(path.size() - 1)
 		var fb := float(i + 1) / float(path.size() - 1)
 		var ra := lerpf(r0, r1, fa)
@@ -68,13 +70,102 @@ static func _limb(st: SurfaceTool, path: PackedVector3Array, r0: float, r1: floa
 			var t1 := TAU * (k + 1) / sides
 			var n0 := side * cos(t0) + up * sin(t0)
 			var n1 := side * cos(t1) + up * sin(t1)
-			var quad := [[a + n0 * ra, n0, fa], [b + n0 * rb, n0, fb], [b + n1 * rb, n1, fb], [a + n0 * ra, n0, fa], [b + n1 * rb, n1, fb], [a + n1 * ra, n1, fa]]
+			var u0 := float(k) / sides
+			var u1 := float(k + 1) / sides
+			var quad := [[a + n0 * ra, n0, fa, Vector2(u0, along)], [b + n0 * rb, n0, fb, Vector2(u0, along + seg)], [b + n1 * rb, n1, fb, Vector2(u1, along + seg)], [a + n0 * ra, n0, fa, Vector2(u0, along)], [b + n1 * rb, n1, fb, Vector2(u1, along + seg)], [a + n1 * ra, n1, fa, Vector2(u1, along)]]
 			for q in quad:
 				st.set_color(Color(BARK, lerpf(sway0, sway1, q[2]), tone))
 				st.set_normal(q[1])
-				st.set_uv(Vector2.ZERO)
-				st.set_uv2(Vector2.ZERO)
+				st.set_uv(q[3])
+				st.set_uv2(Vector2(ra * TAU, 0.0))
 				st.add_vertex(q[0])
+		along += seg
+
+
+## A great trunk: rings of 14 sides along a path, swelling at the foot into buttresses (lobes) that run out
+## into the roots, the lobes twisting a little as the trunk climbs, so no two trunks share a pattern.
+## Returns the angles of the buttresses, so roots can grow from them.
+static func _trunk(st: SurfaceTool, path: PackedVector3Array, r_base: float, r_top: float, flare: float, lobes: int, lobe_amt: float, twist: float, tone: float, rng: RandomNumberGenerator) -> Array[float]:
+	var sides := 32
+	var rings := 18
+	var ph := rng.randf() * TAU
+	var lobe_size: Array[float] = []
+	for l in lobes:
+		lobe_size.append(rng.randf_range(0.5, 1.3))
+	var length := 0.0
+	for i in path.size() - 1:
+		length += path[i].distance_to(path[i + 1])
+	var pts: Array[Vector3] = []
+	var axes: Array[Vector3] = []
+	var tees: Array[float] = []
+	for j in rings + 1:
+		var t := float(j) / rings
+		var f := t * (path.size() - 1)
+		var i := mini(int(f), path.size() - 2)
+		pts.append(path[i].lerp(path[i + 1], f - i))
+		axes.append((path[i + 1] - path[i]).normalized())
+		tees.append(t)
+	var ring_pts: Array = []
+	var ring_nrm: Array = []
+	var ring_crease: Array = []
+	for j in rings + 1:
+		var t: float = tees[j]
+		var h := t * length
+		var axis: Vector3 = axes[j]
+		var side := axis.cross(Vector3.FORWARD if absf(axis.z) < 0.9 else Vector3.RIGHT).normalized()
+		var up := side.cross(axis)
+		var r := lerpf(r_base, r_top, pow(t, 0.7)) * (1.0 + flare * exp(-h / (r_base * 1.6)))
+		var lobe_here := lobe_amt * (0.45 + 0.55 * exp(-h / (r_base * 2.5))) * (1.0 - smoothstep(0.7, 1.0, t))
+		var pr: Array[Vector3] = []
+		var pn: Array[Vector3] = []
+		var pc: Array[float] = []
+		for k in sides:
+			var th := TAU * k / sides
+			var a := th * lobes + ph + twist * h
+			var li := int(posmod(floor((th + (ph + twist * h) / lobes) / TAU * lobes), lobes))
+			var bump := pow(maxf(0.0, sin(a)), 1.5) * lobe_size[li]
+			var rr := r * (1.0 + lobe_here * bump + 0.04 * sin(th * 5.0 + h * 1.3))
+			var n := side * cos(th) + up * sin(th)
+			pr.append(pts[j] + n * rr)
+			pn.append(n)
+			pc.append(1.0 - bump / 1.3)
+		ring_pts.append(pr)
+		ring_nrm.append(pn)
+		ring_crease.append(pc)
+	for j in rings:
+		var v0 := tees[j] * length
+		var v1 := tees[j + 1] * length
+		var circ := r_base * TAU
+		for k in sides:
+			var k1 := (k + 1) % sides
+			var u0 := float(k) / sides
+			var u1 := float(k + 1) / sides
+			var quad := [[j, k, u0, v0], [j + 1, k, u0, v1], [j + 1, k1, u1, v1], [j, k, u0, v0], [j + 1, k1, u1, v1], [j, k1, u1, v0]]
+			for q in quad:
+				st.set_color(Color(BARK, tees[q[0]] * 0.08, tone))
+				st.set_normal(ring_nrm[q[0]][q[1]])
+				st.set_uv(Vector2(q[2], q[3]))
+				st.set_uv2(Vector2(circ, ring_crease[q[0]][q[1]] * lobe_amt))
+				st.add_vertex(ring_pts[q[0]][q[1]])
+	var angles: Array[float] = []
+	for l in lobes:
+		angles.append(TAU * (l + 0.25) / lobes - ph / lobes)
+	return angles
+
+
+## Roots: from each buttress a root runs out over the ground, sinking as it goes, now and then forking.
+static func _roots(st: SurfaceTool, foot: Vector3, angles: Array[float], r_base: float, tone: float, rng: RandomNumberGenerator) -> void:
+	for a in angles:
+		var dir := Vector3(cos(a), 0, sin(a))
+		var reach := r_base * rng.randf_range(2.5, 5.0)
+		var bend := Vector3(-dir.z, 0, dir.x) * rng.randf_range(-0.4, 0.4)
+		var p0 := foot + dir * r_base * 0.6 + Vector3(0, r_base * 0.9 + 0.3, 0)
+		var p1 := foot + (dir + bend * 0.5) * reach * 0.45 + Vector3(0, r_base * 0.3 + 0.35, 0)
+		var p2 := foot + (dir + bend) * reach + Vector3(0, 0.1, 0)
+		_limb(st, PackedVector3Array([p0, p1, p2]), r_base * rng.randf_range(0.4, 0.55), r_base * 0.08, tone, 0.0, 0.0)
+		if rng.randf() < 0.5:
+			var fork := (dir - bend * 1.5).normalized()
+			_limb(st, PackedVector3Array([p1, p1 + fork * reach * 0.4 + Vector3(0, -0.25, 0)]), r_base * 0.2, r_base * 0.04, tone, 0.0, 0.0)
 
 
 ## A painted leaf clump: one brush shape that always turns to face the camera (the shader does that), so from
@@ -131,7 +222,8 @@ const WINDSWEPT := 2  # bent hard one way by the wind, its crown thrown out over
 const TWIN := 3       # two or three slender stems from one foot, leaning apart
 const PINE := 4       # tall and straight, its needles in flat tufts up its top third
 const DEAD := 5       # bare, grey boughs, no leaves
-const TREE_KINDS := 6
+const GIANT := 6      # an old giant: a vast buttressed trunk, heavy twisting boughs, a low, wide crown
+const TREE_KINDS := 7
 
 
 ## A trunk that curves as it climbs: it starts upright and bends toward lean, wandering by wander.
@@ -176,7 +268,8 @@ static func _spread(st: SurfaceTool, rng: RandomNumberGenerator, top: Vector3, u
 	for i in count:
 		var ang := TAU * i / count + rng.randf_range(-0.5, 0.5)
 		var dir := (Vector3(cos(ang), 0, sin(ang)) * rng.randf_range(0.6, 1.0) + up * rng.randf_range(rise.x, rise.y)).normalized()
-		_bough(st, top, dir, length * rng.randf_range(0.8, 1.2), radius, depth, tone, 0.05, rng, tips)
+		# each bough starts inside the trunk's top, so wood flows into wood
+		_bough(st, top - up.normalized() * radius * 1.5, dir, length * rng.randf_range(0.8, 1.2), radius, depth, tone, 0.05, rng, tips)
 
 
 ## A tree of the given kind; 6 to 22 m high by kind, each seed different in height, lean, bend and crown.
@@ -195,14 +288,14 @@ static func tree(seed_value: int, kind: int = OAK) -> ArrayMesh:
 			var height := rng.randf_range(9.0, 15.0)
 			var r := height * rng.randf_range(0.035, 0.05)
 			var stem := _stem(rng, foot, height * rng.randf_range(0.30, 0.40), lean_dir * 0.15, 0.3, 3)
-			_limb(st, stem, r * 1.5, r, tone, 0.0, 0.05)
+			_roots(st, Vector3.ZERO, _trunk(st, stem, r * 1.4, r * 0.75, rng.randf_range(0.3, 0.8), rng.randi_range(3, 6), rng.randf_range(0.25, 0.6), rng.randf_range(-0.3, 0.3), tone, rng), r * 1.4, tone, rng)
 			_spread(st, rng, stem[stem.size() - 1], Vector3.UP, rng.randi_range(3, 5), height * 0.3, r * 0.65, 2, Vector2(0.6, 1.1), tone, tips)
 			_crown(st, rng, tips, height * 0.16, rng.randi_range(4, 7))
 		SLENDER:
 			var height := rng.randf_range(13.0, 21.0)
 			var r := height * rng.randf_range(0.014, 0.02)
 			var stem := _stem(rng, foot, height * rng.randf_range(0.62, 0.75), lean_dir * rng.randf_range(0.1, 0.35), 0.7, 6)
-			_limb(st, stem, r * 1.6, r * 0.7, tone, 0.0, 0.2)
+			_roots(st, Vector3.ZERO, _trunk(st, stem, r * 1.6, r * 0.7, rng.randf_range(0.2, 0.5), rng.randi_range(3, 4), rng.randf_range(0.15, 0.35), rng.randf_range(-0.2, 0.2), tone, rng), r * 1.6, tone, rng)
 			# a few side boughs up the trunk, then the crown at the top
 			for i in rng.randi_range(1, 3):
 				var at := stem[rng.randi_range(3, stem.size() - 2)]
@@ -215,7 +308,7 @@ static func tree(seed_value: int, kind: int = OAK) -> ArrayMesh:
 			var height := rng.randf_range(7.0, 12.0)
 			var r := height * rng.randf_range(0.03, 0.045)
 			var stem := _stem(rng, foot, height * rng.randf_range(0.65, 0.85), lean_dir * rng.randf_range(0.8, 1.3), 0.25, 5)
-			_limb(st, stem, r * 1.5, r * 0.6, tone, 0.0, 0.15)
+			_roots(st, Vector3.ZERO, _trunk(st, stem, r * 1.5, r * 0.6, rng.randf_range(0.4, 0.9), rng.randi_range(3, 5), rng.randf_range(0.3, 0.6), rng.randf_range(-0.4, 0.4), tone, rng), r * 1.5, tone, rng)
 			var top := stem[stem.size() - 1]
 			_spread(st, rng, top, lean_dir * 0.5 + Vector3.UP * 0.4, rng.randi_range(3, 4), height * 0.26, r * 0.55, 2, Vector2(0.1, 0.5), tone, tips)
 			_crown(st, rng, tips, height * 0.15, rng.randi_range(2, 4))
@@ -227,7 +320,7 @@ static func tree(seed_value: int, kind: int = OAK) -> ArrayMesh:
 				var b := a + TAU * s / stems + rng.randf_range(-0.4, 0.4)
 				var out := Vector3(cos(b), 0, sin(b))
 				var stem := _stem(rng, foot + out * r, height * rng.randf_range(0.55, 0.72), out * rng.randf_range(0.2, 0.45), 0.5, 5)
-				_limb(st, stem, r * 1.4, r * 0.6, tone, 0.0, 0.2)
+				_roots(st, foot + out * r + Vector3(0, 0.6, 0), _trunk(st, stem, r * 1.4, r * 0.6, rng.randf_range(0.2, 0.5), 3, rng.randf_range(0.15, 0.35), rng.randf_range(-0.2, 0.2), tone, rng).slice(0, 2), r * 1.4, tone, rng)
 				var top := stem[stem.size() - 1]
 				_spread(st, rng, top, (top - stem[stem.size() - 2]).normalized(), rng.randi_range(2, 3), height * 0.17, r * 0.55, 2, Vector2(0.7, 1.4), tone, tips)
 			_crown(st, rng, tips, height * 0.12, rng.randi_range(3, 5))
@@ -235,7 +328,7 @@ static func tree(seed_value: int, kind: int = OAK) -> ArrayMesh:
 			var height := rng.randf_range(14.0, 22.0)
 			var r := height * rng.randf_range(0.015, 0.022)
 			var stem := _stem(rng, foot, height * 0.95, lean_dir * rng.randf_range(0.0, 0.15), 0.35, 6)
-			_limb(st, stem, r * 1.5, r * 0.3, tone, 0.0, 0.3)
+			_roots(st, Vector3.ZERO, _trunk(st, stem, r * 1.5, r * 0.3, rng.randf_range(0.3, 0.6), 4, rng.randf_range(0.2, 0.4), 0.0, tone, rng), r * 1.5, tone, rng)
 			# flat tufts on short boughs, in tiers up the top part of the trunk
 			var tiers := rng.randi_range(3, 6)
 			for i in tiers:
@@ -253,8 +346,16 @@ static func tree(seed_value: int, kind: int = OAK) -> ArrayMesh:
 			var height := rng.randf_range(7.0, 14.0)
 			var r := height * rng.randf_range(0.025, 0.04)
 			var stem := _stem(rng, foot, height * rng.randf_range(0.45, 0.6), lean_dir * rng.randf_range(0.1, 0.5), 0.5, 4)
-			_limb(st, stem, r * 1.4, r * 0.7, 0.0, 0.0, 0.03)
+			_roots(st, Vector3.ZERO, _trunk(st, stem, r * 1.4, r * 0.6, rng.randf_range(0.4, 0.9), rng.randi_range(3, 5), rng.randf_range(0.3, 0.6), rng.randf_range(-0.5, 0.5), 0.0, rng), r * 1.4, 0.0, rng)
 			_spread(st, rng, stem[stem.size() - 1], Vector3.UP, rng.randi_range(2, 4), height * 0.3, r * 0.55, 2, Vector2(0.5, 1.4), 0.0, tips)
+		GIANT:
+			var height := rng.randf_range(14.0, 22.0)
+			var r := height * rng.randf_range(0.06, 0.09)
+			var stem := _stem(rng, foot, height * rng.randf_range(0.28, 0.4), lean_dir * rng.randf_range(0.05, 0.3), 0.4, 4)
+			_roots(st, Vector3.ZERO, _trunk(st, stem, r * 1.3, r * 0.6, rng.randf_range(0.7, 1.2), rng.randi_range(4, 7), rng.randf_range(0.45, 0.9), rng.randf_range(-0.35, 0.35), tone, rng), r * 1.3, tone, rng)
+			# heavy boughs reaching out wide and low, twisting as they go
+			_spread(st, rng, stem[stem.size() - 1], Vector3.UP, rng.randi_range(3, 5), height * 0.42, r * 0.55, 3, Vector2(0.15, 0.7), tone, tips)
+			_crown(st, rng, tips, height * 0.13, rng.randi_range(6, 10))
 	return st.commit()
 
 
