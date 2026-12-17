@@ -18,20 +18,30 @@ func _run() -> void:
 	var land := Grassland.new()
 	root.add_child(land)
 	await land.paint(s)
-	var tufts := land.grass_at(Vector2.ZERO)
+	var counts := land.scatter(4000.0, Vector2(600, 330))
+	# stand beside the grove nearest the open middle, the grove to the north of us
+	var groves: Array = counts["groves"]
+	counts.erase("groves")
+	var grove: Vector2 = groves[0]
+	for g in groves:
+		if g.length() < grove.length():
+			grove = g
+	var spot := grove + Vector2(0, 95)
+	var tufts := land.grass_at(spot)
 	var cam := Camera3D.new()
 	cam.far = 30000.0
 	cam.fov = 50.0
 	root.add_child(cam)
 	cam.current = true
-	var h0 := land.height_at(Vector2.ZERO)
+	var h0 := land.height_at(spot)
 	var views := {
 		"1_high": [Vector3(0, 1500, 1500), Vector3(0, 0, -150)],
 		"2_middle": [Vector3(0, 130, 230), Vector3(0, 0, -120)],
-		"3_ground_sunward": [Vector3(0, h0 + 1.7, 0), Vector3(-400, h0 - 8.0, 900)],
-		"4_ground_away": [Vector3(0, h0 + 1.7, 0), Vector3(400, h0 - 6.0, -900)],
+		"3_low": [Vector3(spot.x + 40, h0 + 24.0, spot.y + 120), Vector3(grove.x, h0 + 4.0, grove.y)],
+		"4_ground_grove": [Vector3(spot.x, h0 + 1.7, spot.y), Vector3(grove.x, h0 + 6.0, grove.y)],
+		"5_ground_away": [Vector3(spot.x, h0 + 1.7, spot.y), Vector3(spot.x + 600, h0 + 1.0, spot.y + 500)],
 	}
-	var report := "seed %d, %d grass tufts\n" % [s, tufts]
+	var report := "seed %d, %d grass tufts, things: %s\n" % [s, tufts, counts]
 	for name in views:
 		var v: Array = views[name]
 		cam.position = v[0]
