@@ -90,8 +90,8 @@ vec3 land_colour(vec2 p) {
 	// of the open land, so the light has warm ground to fall on
 	vec3 col = mix(c_deep, c_cool, smoothstep(0.16, 0.30, f));
 	col = mix(col, c_green, smoothstep(0.26, 0.44, f));
-	col = mix(col, c_gold, smoothstep(0.52, 0.74, f) * 0.8);
-	col = mix(col, c_ochre, smoothstep(0.62, 0.82, m) * smoothstep(0.45, 0.62, f) * 0.5);
+	col = mix(col, c_gold, smoothstep(0.52, 0.74, f) * 0.3);
+	col = mix(col, c_ochre, smoothstep(0.62, 0.82, m) * smoothstep(0.45, 0.62, f) * 0.15);
 	return col;
 }
 
@@ -118,9 +118,10 @@ vec3 grass_top(vec2 p, vec3 ground) {
 	float u = texture(n_mid, TURN_B * p / 60.0 + 0.2).r;
 	// warmed only where the land is already light: the hollows keep their deep teal and olive
 	float light_land = smoothstep(0.12, 0.30, dot(ground, vec3(0.33)));
-	vec3 top = mix(ground, c_gold, (0.2 + v * 0.16) * (0.35 + light_land * 0.65)) * 1.1;
+	// sunlit grass in the paintings is yellow-gold and lime, not amber
+	vec3 top = mix(ground, vec3(0.55, 0.56, 0.16), (0.3 + v * 0.2) * (0.35 + light_land * 0.65)) * 1.1;
 	top = mix(top, c_green * 1.3, smoothstep(0.55, 0.75, u) * 0.45);
-	top = mix(top, c_ochre * 1.1, smoothstep(0.6, 0.9, v) * 0.2);
+	top = mix(top, c_ochre * 1.1, smoothstep(0.7, 0.95, v) * 0.1);
 	return top;
 }
 

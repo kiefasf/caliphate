@@ -5,7 +5,7 @@ render_mode specular_disabled;
 
 #include "res://shaders/paint/land.gdshaderinc"
 
-uniform vec3 shade : source_color = vec3(0.14, 0.13, 0.30);   // the soil's shade: dark, going violet
+uniform vec3 shade : source_color = vec3(0.08, 0.16, 0.45);   // the soil's shade: dark, going violet
 uniform vec3 leaf_fleck : source_color = vec3(0.86, 0.62, 0.16);   // fallen leaves   // the colour of shadow
 varying vec3 wpos;
 varying float cloud;
@@ -97,9 +97,9 @@ void fragment() {
 		float runnel = texture(n_fine, vec2(dot(p, across) / 55.0, wpos.y / 900.0) + 0.29).r;
 		float runnel2 = texture(n_mid, vec2(dot(p, across) / 260.0, wpos.y / 2500.0) + 0.61).r;
 		float patch = texture(n_mid, TURN_A * p / 1800.0 + 0.47).r;
-		vec3 mcol = mix(vec3(0.05, 0.15, 0.22), vec3(0.30, 0.29, 0.11), smoothstep(0.45, 0.65, patch));
+		vec3 mcol = mix(vec3(0.04, 0.12, 0.20), vec3(0.20, 0.24, 0.12), smoothstep(0.5, 0.7, patch) * 0.5);
 		mcol = mix(mcol, vec3(0.10, 0.24, 0.30), smoothstep(0.6, 0.75, runnel2) * 0.6);
-		mcol *= 0.55 + smoothstep(0.3, 0.75, runnel * 0.6 + runnel2 * 0.4) * 0.8;
+		mcol *= 0.35 + smoothstep(0.35, 0.7, runnel * 0.6 + runnel2 * 0.4) * 1.1;
 		mcol = mix(mcol, vec3(0.03, 0.07, 0.09), smoothstep(0.35, 0.8, mt.y));
 		col = mix(col, mcol, smoothstep(20.0, 140.0, mt.x));
 	}
@@ -112,5 +112,6 @@ void light() {
 	// flat land in full light; only slopes that turn from the sun fall into shade
 	float lit = smoothstep(-0.03, 0.06, nl) * ATTENUATION * cloud;
 	vec3 sun = LIGHT_COLOR / PI;
-	DIFFUSE_LIGHT += mix(shade * length(sun) * 0.42, sun * 0.85, lit);
+	// the light gold and strong, the shade deep blue, as in the paintings
+	DIFFUSE_LIGHT += mix(shade * length(sun) * 0.30, sun * vec3(1.08, 1.0, 0.62) * 1.0, lit);
 }

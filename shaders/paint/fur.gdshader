@@ -9,7 +9,7 @@ render_mode cull_disabled, specular_disabled;
 
 uniform int layers = 16;
 uniform float tall = 0.45;            // m: how high the grass stands
-uniform vec3 shade : source_color = vec3(0.14, 0.13, 0.30);
+uniform vec3 shade : source_color = vec3(0.08, 0.16, 0.45);
 uniform vec2 wind_dir = vec2(0.8, 0.6);
 uniform float wind = 1.0;
 uniform float reach = 115.0;          // m: the soft grass fades out by here
@@ -65,5 +65,5 @@ void fragment() {
 void light() {
 	float lit = ATTENUATION * cloud;
 	vec3 sun = LIGHT_COLOR / PI;
-	DIFFUSE_LIGHT += mix(shade * length(sun) * 0.42, sun * 0.9, lit);
+	DIFFUSE_LIGHT += mix(shade * length(sun) * 0.30, sun * vec3(1.08, 1.0, 0.62), lit);
 }

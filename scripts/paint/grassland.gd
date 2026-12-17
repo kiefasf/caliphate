@@ -96,7 +96,7 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	env.fog_light_color = Color(0.52, 0.66, 0.64)   # between jade mist #38A89D and pale haze #DCE6E2
 	env.fog_density = 0.00006
 	env.fog_height = 60.0              # thicker low over the land, thinner high up: the armies stay clear from above
-	env.fog_height_density = 0.004
+	env.fog_height_density = 0.0012
 	env.fog_sky_affect = 0.0
 	env.fog_sun_scatter = 0.08
 	env.fog_aerial_perspective = 0.35
@@ -105,13 +105,13 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	env.glow_bloom = 0.08
 	env.glow_hdr_threshold = 1.2
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.0
-	env.adjustment_contrast = 1.1
+	env.adjustment_saturation = 1.15
+	env.adjustment_contrast = 1.25
 	env.adjustment_color_correction = teal_gold_grade()
 	# valley mist in three layers: low banks in the hollows nearer, deeper seas of mist between the far
 	# mountains; each a level sheet (the shader works out how deep the land lies under it), none on the battle
 	# ground
-	for layer in [[2.0, 12.0, 2600.0, 1400.0], [150.0, 170.0, 6500.0, 3000.0], [380.0, 300.0, 9000.0, 4800.0]]:
+	for layer in [[150.0, 170.0, 6500.0, 3000.0], [380.0, 300.0, 9000.0, 4800.0]]:
 		var mist_mat := ShaderMaterial.new()
 		mist_mat.shader = load("res://shaders/paint/mist.gdshader")
 		mist_mat.set_shader_parameter("n_cloud", ground_mat.get_shader_parameter("n_cloud"))
@@ -152,7 +152,15 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 
 
 ## Painted grass round a spot (only near the camera is it worth drawing).
+## (grass near a spot is rebuilt as the eye moves: the old is taken away)
+var _grass_holder: Node3D
+
 func grass_at(centre: Vector2) -> int:
+	if _grass_holder:
+		_grass_holder.queue_free()
+	var holder := Node3D.new()
+	_grass_holder = holder
+	add_child(holder)
 	var card := ArrayMesh.new()
 	var a := []
 	a.resize(Mesh.ARRAY_MAX)
@@ -212,7 +220,7 @@ func grass_at(centre: Vector2) -> int:
 	fur_node.material_override = fur_mat
 	fur_node.extra_cull_margin = 60.0
 	fur_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(fur_node)
+	holder.add_child(fur_node)
 	# a thick ring of tall tufts round the foot of each rock
 	for r in near_rocks:
 		var foot := r.z * 0.55
@@ -491,8 +499,8 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 ## the lights toward amber gold, the split both reference paintings are built on. One cheap pass at the end.
 static func teal_gold_grade() -> ImageTexture3D:
 	const N := 17
-	var teal := Vector3(-0.03, 0.015, 0.035)
-	var gold := Vector3(0.035, 0.01, -0.04)
+	var teal := Vector3(-0.05, 0.0, 0.07)
+	var gold := Vector3(0.06, 0.03, -0.06)
 	var layers: Array[Image] = []
 	for b in N:
 		var img := Image.create(N, N, false, Image.FORMAT_RGB8)
