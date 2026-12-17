@@ -6,7 +6,7 @@ render_mode cull_disabled, specular_disabled;
 
 #include "res://shaders/paint/land.gdshaderinc"
 
-uniform vec3 shade : source_color = vec3(0.26, 0.36, 0.52);
+uniform vec3 shade : source_color = vec3(0.17, 0.23, 0.33);
 uniform vec2 wind_dir = vec2(0.8, 0.6);
 uniform float wind = 1.0;
 varying vec3 wbase;

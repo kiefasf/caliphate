@@ -16,7 +16,7 @@ var grass_mat: ShaderMaterial
 var grass: MultiMeshInstance3D
 
 
-func paint(s: int, sun_height_deg: float = 17.0, sun_turn_deg: float = 205.0) -> void:
+func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> void:
 	seed_value = s
 	var big := await _noise(s, 0.9, 5, 1024)
 	var mid := await _noise(s + 101, 1.6, 4, 512)
@@ -48,8 +48,8 @@ func paint(s: int, sun_height_deg: float = 17.0, sun_turn_deg: float = 205.0) ->
 	# the sun: low and warm
 	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-sun_height_deg, sun_turn_deg, 0.0)
-	sun.light_color = Color(1.0, 0.86, 0.66)
-	sun.light_energy = 1.35
+	sun.light_color = Color(1.0, 0.72, 0.50)
+	sun.light_energy = 1.0
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 120.0
 	add_child(sun)
@@ -66,13 +66,15 @@ func paint(s: int, sun_height_deg: float = 17.0, sun_turn_deg: float = 205.0) ->
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.3
+	env.ambient_light_energy = 0.22
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = 0.92
+	env.tonemap_exposure = 0.9
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	env.fog_light_color = Color(0.55, 0.64, 0.72)
-	env.fog_density = 0.00012
+	env.fog_light_color = Color(0.36, 0.39, 0.43)
+	env.fog_density = 0.00011
+	env.fog_height = 60.0              # thicker low over the land, thinner high up: the armies stay clear from above
+	env.fog_height_density = 0.004
 	env.fog_sky_affect = 0.0
 	env.fog_sun_scatter = 0.08
 	env.fog_aerial_perspective = 0.35
@@ -81,7 +83,7 @@ func paint(s: int, sun_height_deg: float = 17.0, sun_turn_deg: float = 205.0) ->
 	env.glow_bloom = 0.08
 	env.glow_hdr_threshold = 1.2
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.08
+	env.adjustment_saturation = 0.82
 	env.adjustment_contrast = 1.1
 	var we := WorldEnvironment.new()
 	we.environment = env

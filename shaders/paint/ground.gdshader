@@ -5,7 +5,7 @@ render_mode specular_disabled;
 
 #include "res://shaders/paint/land.gdshaderinc"
 
-uniform vec3 shade : source_color = vec3(0.26, 0.36, 0.52);   // the colour of shadow
+uniform vec3 shade : source_color = vec3(0.17, 0.23, 0.33);   // the colour of shadow
 varying vec3 wpos;
 varying float cloud;
 

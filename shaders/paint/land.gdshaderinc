@@ -12,11 +12,11 @@ uniform vec2 cloud_drift = vec2(6.0, 2.5);   // m a second
 uniform float cloud_scale = 2600.0;
 
 // the grassland's few chosen colours
-uniform vec3 c_deep : source_color = vec3(0.16, 0.30, 0.26);   // deep blue-green
-uniform vec3 c_cool : source_color = vec3(0.27, 0.43, 0.30);   // cool green
-uniform vec3 c_green : source_color = vec3(0.43, 0.53, 0.24);  // fresh green
-uniform vec3 c_gold : source_color = vec3(0.72, 0.62, 0.30);   // sunlit gold-green
-uniform vec3 c_ochre : source_color = vec3(0.62, 0.44, 0.24);  // dry ochre
+uniform vec3 c_deep : source_color = vec3(0.11, 0.18, 0.17);   // deep blue-green
+uniform vec3 c_cool : source_color = vec3(0.19, 0.28, 0.23);   // cool green
+uniform vec3 c_green : source_color = vec3(0.31, 0.37, 0.20);  // fresh green
+uniform vec3 c_gold : source_color = vec3(0.52, 0.46, 0.27);   // sunlit gold-green
+uniform vec3 c_ochre : source_color = vec3(0.46, 0.34, 0.21);  // dry ochre
 
 const mat2 TURN_A = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8));
 const mat2 TURN_B = mat2(vec2(0.28, 0.96), vec2(-0.96, 0.28));
@@ -63,5 +63,5 @@ float brush(vec2 p, float size) {
 // 1 in sun, 0 under a cloud's shadow; soft-edged
 float cloud_light(vec2 p, float time) {
 	float c = texture(n_cloud, (p - cloud_drift * time) / cloud_scale).r;
-	return 1.0 - smoothstep(0.50, 0.68, c) * 0.85;
+	return 1.0 - smoothstep(0.40, 0.60, c) * 0.9;
 }
