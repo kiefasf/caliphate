@@ -94,7 +94,7 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
 	env.fog_light_color = Color(0.52, 0.66, 0.64)   # between jade mist #38A89D and pale haze #DCE6E2
-	env.fog_density = 0.00011
+	env.fog_density = 0.00006
 	env.fog_height = 60.0              # thicker low over the land, thinner high up: the armies stay clear from above
 	env.fog_height_density = 0.004
 	env.fog_sky_affect = 0.0
@@ -108,6 +108,38 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	env.adjustment_saturation = 1.0
 	env.adjustment_contrast = 1.1
 	env.adjustment_color_correction = teal_gold_grade()
+	# valley mist in three layers: low banks in the hollows nearer, deeper seas of mist between the far
+	# mountains; each a level sheet (the shader works out how deep the land lies under it), none on the battle
+	# ground
+	for layer in [[2.0, 12.0, 2600.0, 1400.0], [150.0, 170.0, 6500.0, 3000.0], [380.0, 300.0, 9000.0, 4800.0]]:
+		var mist_mat := ShaderMaterial.new()
+		mist_mat.shader = load("res://shaders/paint/mist.gdshader")
+		mist_mat.set_shader_parameter("n_cloud", ground_mat.get_shader_parameter("n_cloud"))
+		mist_mat.set_shader_parameter("n_mid", ground_mat.get_shader_parameter("n_mid"))
+		mist_mat.set_shader_parameter("top", layer[0])
+		mist_mat.set_shader_parameter("deep", layer[1])
+		mist_mat.set_shader_parameter("clear_r", layer[2])
+		mist_mat.set_shader_parameter("scale", layer[3])
+		var sheet := PlaneMesh.new()
+		sheet.size = Vector2(SIDE, SIDE)
+		var mist := MeshInstance3D.new()
+		mist.mesh = sheet
+		mist.material_override = mist_mat
+		mist.position.y = layer[0]
+		mist.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mist)
+	# the paint pass over the finished picture: brush dabs, wet edges, paper grain
+	var paint_mat := ShaderMaterial.new()
+	paint_mat.shader = load("res://shaders/paint/paint.gdshader")
+	paint_mat.set_shader_parameter("grain", await _noise(s + 909, 40.0, 2, 512))
+	var quad := QuadMesh.new()
+	quad.size = Vector2(1, 1)
+	var paint_node := MeshInstance3D.new()
+	paint_node.mesh = quad
+	paint_node.material_override = paint_mat
+	paint_node.custom_aabb = AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6))
+	paint_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(paint_node)
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)

@@ -64,6 +64,7 @@ func _run() -> void:
 	var hf := land.height_at(from)
 	views["7_terraces"] = [Vector3(terr.x - 120, ht + 45.0, terr.y + 160), Vector3(terr.x + 60, ht, terr.y - 120)]
 	views["8_heights"] = [Vector3(from.x, hf + 25.0, from.y), Vector3(peak.x, land.height_at(peak) * 0.6, peak.y)]
+	views["11_mountains"] = [Vector3(1500, land.height_at(Vector2(1500, 2500)) + 140.0, 2500), Vector3(9000, 500.0, 12000)]
 	if not giants.is_empty():
 		var gi: Vector2 = giants[0]
 		for g in giants:

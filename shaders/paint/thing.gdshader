@@ -47,9 +47,12 @@ void vertex() {
 	float sway = COLOR.g;
 	swayv = sway;
 	// the wind: crowns lean with the gusts, clumps at the edge flutter
-	float gust = textureLod(n_mid, (o.xz - wind_dir * TIME * 4.0) / 70.0, 0.0).r;
-	float lean = (gust - 0.3) * 0.35 + sin(TIME * 0.9 + dot(o.xz, wind_dir) * 0.05) * 0.08;
-	float flutter = sin(TIME * 2.6 + dot(VERTEX, vec3(1.7, 2.3, 1.1))) * 0.06;
+	// gusts roll across the land at 9 m a second, so a grove bends tree after tree; each tree also rocks on
+	// its own beat, and every clump flutters
+	float gust = textureLod(n_mid, (o.xz - wind_dir * TIME * 9.0) / 90.0, 0.0).r;
+	float beat = fract(sin(dot(o.xz, vec2(3.1, 7.7))) * 437.5) * 6.28;
+	float lean = (gust - 0.3) * 0.9 + sin(TIME * 1.1 + beat) * 0.12 + sin(TIME * 2.3 + beat * 1.7) * 0.05;
+	float flutter = sin(TIME * 4.2 + dot(VERTEX, vec3(1.7, 2.3, 1.1)) + beat) * 0.12 * (0.5 + gust);
 	vec3 w = vec3(wind_dir.x, 0.0, wind_dir.y) * (lean * sway * sway + flutter * sway * step(0.9, kind)) * wind;
 	vec3 world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz + w;
 	vec3 n = normalize(mat3(MODEL_MATRIX) * NORMAL);

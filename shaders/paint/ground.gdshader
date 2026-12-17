@@ -21,7 +21,8 @@ varying float wood_k;
 void vertex() {
 	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float y = land_height(w.xz);
-	float e = normal_step;
+	// on the mountains the slope is read over a wider span: broad painted planes, not small facets
+	float e = max(normal_step, 45.0 * smoothstep(6000.0, 9000.0, length(w.xz)));
 	float sx = (land_height(w.xz + vec2(e, 0.0)) - land_height(w.xz - vec2(e, 0.0))) / (2.0 * e);
 	float sz = (land_height(w.xz + vec2(0.0, e)) - land_height(w.xz - vec2(0.0, e))) / (2.0 * e);
 	// the painted canopy raised over far woods, only where real trees are no longer drawn, and only looked up
@@ -88,6 +89,20 @@ void fragment() {
 	leafc = mix(leafc, vec3(0.50, 0.22, 0.07), smoothstep(0.68, 0.72, tree_hue));
 	leafc *= 0.55 + smoothstep(0.3, 0.7, crown_v) * 0.6;
 	col = mix(col, leafc, smoothstep(0.05, 0.3, wood_k));
+	// mountains: flanks streaked straight down the slope (runnels, as long brush strokes), deep blue-teal with
+	// olive-gold patches, and a dark fringe of trees along the crests
+	vec2 mt = mountain(p);
+	if (mt.x > 1.0) {
+		vec2 across = normalize(vec2(-wn.z, wn.x) + 1e-4);
+		float runnel = texture(n_fine, vec2(dot(p, across) / 55.0, wpos.y / 900.0) + 0.29).r;
+		float runnel2 = texture(n_mid, vec2(dot(p, across) / 260.0, wpos.y / 2500.0) + 0.61).r;
+		float patch = texture(n_mid, TURN_A * p / 1800.0 + 0.47).r;
+		vec3 mcol = mix(vec3(0.05, 0.15, 0.22), vec3(0.30, 0.29, 0.11), smoothstep(0.45, 0.65, patch));
+		mcol = mix(mcol, vec3(0.10, 0.24, 0.30), smoothstep(0.6, 0.75, runnel2) * 0.6);
+		mcol *= 0.55 + smoothstep(0.3, 0.75, runnel * 0.6 + runnel2 * 0.4) * 0.8;
+		mcol = mix(mcol, vec3(0.03, 0.07, 0.09), smoothstep(0.35, 0.8, mt.y));
+		col = mix(col, mcol, smoothstep(20.0, 140.0, mt.x));
+	}
 	ALBEDO = col;
 	ROUGHNESS = 1.0;
 }

@@ -55,10 +55,23 @@ float heights(vec2 p) {
 	float g = textureLod(n_big, TURN_B * p / 11000.0 + 0.61, 0.0).r;
 	return smoothstep(0.58, 0.78, g) * 140.0 * far;
 }
+// Mountains, far off (from 6 km out, full beyond 11 km): sharp crests made by folding the noise (1 - |2n - 1|
+// peaks along a line, not on a dome), spurs stepping down off each main ridge, and small runnels on the spurs.
+// Up to about 1.2 km high. x = height, y = how near a crest this spot is (1 on the crest).
+vec2 mountain(vec2 p) {
+	float far = smoothstep(6000.0, 11000.0, length(p));
+	if (far <= 0.0) return vec2(0.0);
+	float r1 = 1.0 - abs(2.0 * textureLod(n_big, TURN_A * p / 16000.0 + 0.31, 0.0).r - 1.0);
+	float r2 = 1.0 - abs(2.0 * textureLod(n_mid, TURN_B * p / 3800.0 + 0.77, 0.0).r - 1.0);
+	float r3 = 1.0 - abs(2.0 * textureLod(n_mid, p / 1100.0 + 0.13, 0.0).r - 1.0);
+	float body = smoothstep(0.35, 1.0, r1);
+	float h = pow(body, 1.6) * 850.0 + pow(r2, 2.5) * body * 380.0 + pow(r3, 2.0) * body * 90.0;
+	return vec2(h * far, pow(r2, 6.0) * body * far);
+}
 float land_height(vec2 p) {
 	float m = textureLod(n_mid, TURN_B * p / 760.0 + 0.21, 0.0).r - 0.5;
 	float b = base_height(p);
-	return mix(b, tiers(b, tier_height(p), RISER), stepped(p)) + tiers(heights(p), 14.0, 0.12) + m * 4.0;
+	return mix(b, tiers(b, tier_height(p), RISER), stepped(p)) + tiers(heights(p), 14.0, 0.12) + m * 4.0 + mountain(p).x;
 }
 // where on its tier this spot is: 0 just above a drop (the rim), 1 - RISER .. 1 on the drop itself
 float land_tier(vec2 p) {
