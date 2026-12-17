@@ -68,11 +68,38 @@ vec2 mountain(vec2 p) {
 	float h = pow(body, 1.6) * 850.0 + pow(r2, 2.5) * body * 380.0 + pow(r3, 2.0) * body * 90.0;
 	return vec2(h * far, pow(r2, 6.0) * body * far);
 }
-float land_height(vec2 p) {
+float land_height_raw(vec2 p) {
 	float m = textureLod(n_mid, TURN_B * p / 760.0 + 0.21, 0.0).r - 0.5;
 	float b = base_height(p);
 	return mix(b, tiers(b, tier_height(p), RISER), stepped(p)) + tiers(heights(p), 14.0, 0.12) + m * 4.0 + mountain(p).x;
 }
+
+// The land's height, baked once by the GPU into two textures (land_height_raw drawn into them): a fine one
+// round the eye (about 1.5 m a texel) and a coarse one over the whole land. Stored in two parts, a half-float
+// and what it left over, so the sum is exact; read with one or two lookups instead of ten.
+#ifndef BAKING
+global uniform sampler2D h_near;
+global uniform vec4 h_near_rect;   // x, z of the corner, size in m
+global uniform sampler2D h_far;
+global uniform vec4 h_far_rect;
+global uniform float h_baked;
+float land_height(vec2 p) {
+	if (h_baked < 0.5) return land_height_raw(p);
+	vec2 un = (p - h_near_rect.xy) / h_near_rect.z;
+	if (all(greaterThan(un, vec2(0.002))) && all(lessThan(un, vec2(0.998)))) {
+		vec2 v = textureLod(h_near, un, 0.0).rg;
+		return v.x + v.y;
+	}
+	vec2 uf = (p - h_far_rect.xy) / h_far_rect.z;
+	if (all(greaterThan(uf, vec2(0.0))) && all(lessThan(uf, vec2(1.0)))) {
+		vec2 v = textureLod(h_far, uf, 0.0).rg;
+		return v.x + v.y;
+	}
+	return land_height_raw(p);
+}
+#else
+float land_height(vec2 p) { return land_height_raw(p); }
+#endif
 // where on its tier this spot is: 0 just above a drop (the rim), 1 - RISER .. 1 on the drop itself
 float land_tier(vec2 p) {
 	return fract(base_height(p) / tier_height(p));

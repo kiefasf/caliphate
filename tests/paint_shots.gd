@@ -19,6 +19,8 @@ func _run() -> void:
 	root.add_child(land)
 	await land.paint(s)
 	var counts := land.scatter(4000.0, Vector2(600, 330))
+	if OS.get_environment("PAINT_SKIP").contains("wind"):
+		land.still_wind()
 	# stand beside the grove nearest the open middle, the grove to the north of us
 	var groves: Array = counts["groves"]
 	counts.erase("groves")
@@ -98,9 +100,12 @@ func _run() -> void:
 				hd = lie - land.height_at(q)
 				hol = q
 	var hfrom := hol + Vector2(-90, -90)
-	if OS.get_environment("ONLY_VIEW") != "":
-		views.clear()
 	views["13_mist_hollow"] = [Vector3(hfrom.x, land.height_at(hfrom) + 1.7, hfrom.y), Vector3(hol.x + 60, land.height_at(hol) + 1.0, hol.y + 60)]
+	var only := OS.get_environment("ONLY_VIEW")
+	if only != "":
+		for v in views.keys():
+			if not (v in only.split(",")):
+				views.erase(v)
 	print("hollow ", hol, " depth ", hd)
 	print("terraces at ", terr, ", great height at ", peak)
 	var report := "seed %d, %d grass tufts, things: %s\n" % [s, tufts, counts]
@@ -110,11 +115,31 @@ func _run() -> void:
 		cam.look_at(v[1])
 		for i in 30:
 			await process_frame
+		RenderingServer.viewport_set_measure_render_time(root.get_viewport_rid(), true)
+		var gpu := 0.0
+		var cpu := 0.0
 		var t0 := Time.get_ticks_usec()
 		for i in 120:
 			await process_frame
+			gpu += RenderingServer.viewport_get_measured_render_time_gpu(root.get_viewport_rid())
+			cpu += RenderingServer.viewport_get_measured_render_time_cpu(root.get_viewport_rid())
 		var ms := float(Time.get_ticks_usec() - t0) / 120.0 / 1000.0
 		root.get_texture().get_image().save_png(out.path_join("seed%d_%s.png" % [s, name]))
-		report += "%s: %.2f ms a frame (%.0f fps)\n" % [name, ms, 1000.0 / ms]
+		report += "%s: %.2f ms a frame (%.0f fps), gpu %.2f ms, render cpu %.2f ms\n" % [name, ms, 1000.0 / ms, gpu / 120.0, cpu / 120.0]
+		# flicker: with the camera still, how many spots jump in brightness from one frame to the next (slow
+		# drifting mist changes a spot only a little a frame; flicker makes it jump)
+		var prev := root.get_texture().get_image()
+		var jumps := 0
+		var seen := 0
+		for f in 6:
+			await process_frame
+			var img := root.get_texture().get_image()
+			for py in range(0, img.get_height(), 4):
+				for px in range(0, img.get_width(), 4):
+					seen += 1
+					if absf(img.get_pixel(px, py).get_luminance() - prev.get_pixel(px, py).get_luminance()) > 0.04:
+						jumps += 1
+			prev = img
+		report += "    flicker: %.3f%% of spots jump a frame\n" % (100.0 * jumps / seen)
 	print(report)
 	quit()

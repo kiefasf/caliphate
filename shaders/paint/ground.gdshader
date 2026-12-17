@@ -73,9 +73,12 @@ void fragment() {
 	float gz = base_height(p + vec2(0.0, 1.0)) - base_height(p - vec2(0.0, 1.0));
 	float grad = max(length(vec2(gx, gz)) * 0.5, 0.0005);
 	float sp = stepped(p);
-	float drop = smoothstep(1.0 - RISER, 1.0 - RISER + 0.04, f) * (1.0 - smoothstep(10.0, 30.0, RISER * T / grad)) * sp;
+	// where the land is nearly flat its steps are only centimetres high and wander as contour loops: neither the
+	// drop nor its gold rim is drawn there, only where a real step stands
+	float real_step = (1.0 - smoothstep(10.0, 30.0, RISER * T / grad)) * sp;
+	float drop = smoothstep(1.0 - RISER, 1.0 - RISER + 0.04, f) * real_step;
 	col = mix(col, col * 0.5 + rock_dark * 0.5, drop * 0.7);
-	float rim = (1.0 - smoothstep(0.0, 3.5, f * T / grad)) * sp;
+	float rim = (1.0 - smoothstep(0.0, 3.5, f * T / grad)) * real_step;
 	rim *= 0.6 + brush(p * 2.0, 2.0) * 0.6;
 	col = mix(col, rim_gold * (0.85 + small * 0.3), rim * fade * 0.75);
 	float steep = smoothstep(0.35, 0.6, 1.0 - wn.y);

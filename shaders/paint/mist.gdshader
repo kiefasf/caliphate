@@ -18,6 +18,8 @@ uniform vec3 shade_col : source_color = vec3(0.70, 0.79, 0.84);
 varying vec3 wpos;
 
 global uniform vec3 eye_pos;
+// the light of the hour on the mist (white by day, warm at dusk, dim blue at night): it is lit by no lamp of its own
+global uniform vec3 air_tint;
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -48,6 +50,6 @@ void fragment() {
 	a *= smoothstep(clear_r, clear_r * 1.6, length(p));
 	// lit on the billows' tops, cool in the hollows between
 	vec3 col = mix(shade_col, lit_col, smoothstep(0.4, 0.7, b));
-	ALBEDO = col;
+	ALBEDO = col * air_tint;
 	ALPHA = a * 0.9;
 }

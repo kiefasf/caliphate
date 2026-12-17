@@ -5,6 +5,7 @@
 shader_type fog;
 
 #include "res://shaders/paint/land.gdshaderinc"
+global uniform vec3 air_tint;   // the light of the hour on the mist's own glow
 
 uniform float reach = 120.0;     // m: the size of a hollow, as the sheet reads it
 uniform float thick = 0.05;      // the mist's density where it is full
@@ -37,5 +38,5 @@ void fog() {
 	// the sun still lights it further and the trees still shade it
 	vec3 glow = mix(vec3(0.42, 0.50, 0.55), vec3(1.0, 0.97, 0.86), smoothstep(0.0, soft + 2.0, soft + 2.0 - under * 0.5) * 0.6 + b * 0.4);
 	ALBEDO = vec3(0.95, 0.94, 0.88);
-	EMISSION = glow * glow_k;
+	EMISSION = glow * glow_k * air_tint;
 }

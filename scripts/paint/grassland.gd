@@ -38,6 +38,8 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 		m.set_shader_parameter("n_fine", fine)
 		m.set_shader_parameter("n_cloud", cloud)
 		m.set_shader_parameter("n_soft", soft)
+	# the land's height baked into textures once, so every shader reads it in one lookup
+	bake_heights(Vector2.ZERO)
 
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(SIDE, SIDE)
@@ -70,8 +72,12 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	sun.rotation_degrees = Vector3(-sun_height_deg, sun_turn_deg, 0.0)
 	sun.light_color = Color(1.0, 0.76, 0.46)   # amber gold, toward #E6B83C
 	sun.light_energy = 1.0
-	sun.shadow_enabled = true
+	sun.shadow_enabled = not OS.get_environment("PAINT_SKIP").contains("shadow")
 	sun.directional_shadow_max_distance = 120.0
+	if OS.get_environment("PAINT_SKIP").contains("smallmap"):
+		RenderingServer.directional_shadow_atlas_set_size(1024, true)
+	if OS.get_environment("PAINT_SKIP").contains("onesplit"):
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	add_child(sun)
 
 	# the sky and the air: haze that turns the distance soft and blue
@@ -79,9 +85,12 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	sky_mat.shader = load("res://shaders/paint/sky.gdshader")
 	sky_mat.set_shader_parameter("clouds", cloud)
 	sky_mat.set_shader_parameter("wash", wash)
+	sky_material = sky_mat
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	sky.radiance_size = Sky.RADIANCE_SIZE_64
+	# the clouds drift slowly: the light they cast round the scene is updated over a few frames, not every frame
+	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	env = Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
@@ -151,7 +160,7 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	add_child(ground_mist)
 	# near the eye the mist is real fog in the air (within about 250 m, where the sheet fades out): lit by the
 	# sun, shadowed by trees, glowing toward the light
-	env.volumetric_fog_enabled = true
+	env.volumetric_fog_enabled = not OS.get_environment("PAINT_SKIP").contains("mist")
 	env.volumetric_fog_density = 0.0
 	env.volumetric_fog_length = 800.0
 	env.volumetric_fog_detail_spread = 2.0
@@ -181,6 +190,7 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	paint_node.material_override = paint_mat
 	paint_node.custom_aabb = AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6))
 	paint_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	paint_node.visible = not OS.get_environment("PAINT_SKIP").contains("paint")
 	add_child(paint_node)
 	var we := WorldEnvironment.new()
 	we.environment = env
@@ -190,6 +200,7 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	grass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	grass.material_override = grass_mat
 	grass.extra_cull_margin = 10.0
+	grass.visible = not OS.get_environment("PAINT_SKIP").contains("tufts")
 	add_child(grass)
 
 
@@ -262,6 +273,7 @@ func grass_at(centre: Vector2) -> int:
 	fur_node.material_override = fur_mat
 	fur_node.extra_cull_margin = 60.0
 	fur_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	fur_node.visible = not OS.get_environment("PAINT_SKIP").contains("fur")
 	holder.add_child(fur_node)
 	# a thick ring of tall tufts round the foot of each rock
 	for r in near_rocks:
@@ -308,6 +320,16 @@ var near_mat_ref: ShaderMaterial
 var ground_mist: MeshInstance3D
 ## and the same mist as real fog in the air near the eye, so on foot you stand in it
 var air_mist: FogVolume
+## the squares of trees and big rocks that cast the sun's shadow: [node, centre, side]
+var shadow_tiles: Array = []
+## the ground the views from above look at (INF when the eye is on the ground)
+var look_point := Vector3.INF
+var sky_material: ShaderMaterial
+var hour := -1.0               # the time of day, when set_hour has set it (-1: the fixed low sun paint() lit)
+## how far from the eye the sun's shadows are drawn, round: set with the shadows' own reach
+var shadow_reach := 190.0
+var _shadow_eye := Vector3(1e9, 0, 0)
+var _shadow_r := 0.0
 
 func height_at(p: Vector2) -> float:
 	if _bi == null:
@@ -376,6 +398,7 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 		for n in f[1]:
 			forms.append(f[0])
 	var far_meshes := {}
+	var mid_meshes := {}
 	for i in forms.size():
 		kinds["tree%d" % i] = [Props.tree(seed_value * 100 + i, forms[i]), []]
 		kinds["wood%d" % i] = [kinds["tree%d" % i][0], []]
@@ -383,6 +406,10 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 		far_meshes["tree%d" % i] = Props.tree(seed_value * 100 + i, forms[i])
 		far_meshes["wood%d" % i] = far_meshes["tree%d" % i]
 		Props.far = false
+		Props.mid = true
+		mid_meshes["tree%d" % i] = Props.tree(seed_value * 100 + i, forms[i])
+		mid_meshes["wood%d" % i] = mid_meshes["tree%d" % i]
+		Props.mid = false
 	var of_form := func(f: int) -> String:
 		var picks: Array[int] = []
 		for i in forms.size():
@@ -525,6 +552,17 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 				fi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 				fi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				add_child(fi)
+		# the full versions in small squares (150 m for trees, 250 m for the rest): a square is drawn in full only
+		# when it is near and in view, so the power goes to what is looked at
+		var fine := 150.0 if kind in ["tree", "wood"] else 250.0
+		var near_groups := {}
+		for t in list:
+			var nk := Vector2i(floori(t.origin.x / fine), floori(t.origin.z / fine))
+			if not near_groups.has(nk):
+				near_groups[nk] = []
+			near_groups[nk].append(t)
+		for nk in near_groups:
+			var g: Array = near_groups[nk]
 			var mm := MultiMesh.new()
 			mm.transform_format = MultiMesh.TRANSFORM_3D
 			mm.mesh = kinds[k][0]
@@ -540,6 +578,8 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if kind in ["tree", "wood"] or k in ["rock4", "rock5", "rock6", "rock7"] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(mi)
+			if mi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_ON:
+				shadow_tiles.append([mi, (Vector2(nk) + Vector2(0.5, 0.5)) * fine, fine])
 	counts["giants"] = giants
 	counts["groves"] = groves
 	return counts
@@ -597,8 +637,168 @@ func _process(_delta: float) -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam:
 		RenderingServer.global_shader_parameter_set("eye_pos", cam.global_position)
+		var ep := Vector2(cam.global_position.x, cam.global_position.z)
+		if ep.distance_to(near_centre) > 1000.0:
+			bake_heights(ep)
 		# the ground mist follows the eye, a whole step of its points at a time so it never swims
 		if ground_mist:
 			ground_mist.global_position = Vector3(snappedf(cam.global_position.x, 15.0), 0.0, snappedf(cam.global_position.z, 15.0))
+		# the low mist is kept round what is looked at: the eye itself, or the ground in the middle of the views
+		# from above (look_point, set by whoever moves those cameras)
 		if air_mist:
-			air_mist.global_position = cam.global_position
+			air_mist.global_position = look_point if look_point != Vector3.INF else cam.global_position
+		_cull_shadow_casters(cam)
+
+
+## For measuring: the wind stilled on everything (PAINT_SKIP containing "wind").
+func still_wind() -> void:
+	for n in find_children("*", "GeometryInstance3D", true, false):
+		var m = (n as GeometryInstance3D).material_override
+		if m is ShaderMaterial:
+			(m as ShaderMaterial).set_shader_parameter("wind", 0.0)
+
+
+## The land's height, drawn once by the GPU into two textures that every shader reads (one or two lookups instead
+## of ten): a fine one 6 km across round the eye (1.5 m a texel), drawn again when the eye has gone 1 km, and a
+## coarse one over the whole 40 km (10 m a texel). Same heights as the shaders' own sum, to a fraction of a mm.
+const NEAR_BAKE := 6144.0
+const FAR_BAKE := 40960.0
+const BAKE_TEXELS := 4096
+var _bake_near: SubViewport
+var _bake_far: SubViewport
+var near_centre := Vector2(1e9, 1e9)
+
+
+func bake_heights(centre: Vector2) -> void:
+	if _bake_far == null:
+		var fr := Vector4(-FAR_BAKE * 0.5, -FAR_BAKE * 0.5, FAR_BAKE, 0.0)
+		_bake_far = _bake_view(fr)
+		RenderingServer.global_shader_parameter_set("h_far", _bake_far.get_texture())
+		RenderingServer.global_shader_parameter_set("h_far_rect", fr)
+	# the corner on whole texels, so the land never shifts as the bake moves
+	var texel := NEAR_BAKE / BAKE_TEXELS
+	var corner := ((centre - Vector2(NEAR_BAKE, NEAR_BAKE) * 0.5) / texel).round() * texel
+	var nr := Vector4(corner.x, corner.y, NEAR_BAKE, 0.0)
+	if _bake_near == null:
+		_bake_near = _bake_view(nr)
+		RenderingServer.global_shader_parameter_set("h_near", _bake_near.get_texture())
+	else:
+		((_bake_near.get_child(0) as ColorRect).material as ShaderMaterial).set_shader_parameter("rect", nr)
+		_bake_near.render_target_update_mode = SubViewport.UPDATE_ONCE
+	RenderingServer.global_shader_parameter_set("h_near_rect", nr)
+	RenderingServer.global_shader_parameter_set("h_baked", 0.0 if OS.get_environment("PAINT_SKIP").contains("bake") else 1.0)
+	near_centre = centre
+
+
+func _bake_view(rect: Vector4) -> SubViewport:
+	var vp := SubViewport.new()
+	vp.size = Vector2i(BAKE_TEXELS, BAKE_TEXELS)
+	vp.use_hdr_2d = true
+	vp.disable_3d = true
+	vp.transparent_bg = false
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/paint/bake_height.gdshader")
+	for u in ground_mat.shader.get_shader_uniform_list():
+		var val = ground_mat.get_shader_parameter(u["name"])
+		if val != null:
+			mat.set_shader_parameter(u["name"], val)
+	mat.set_shader_parameter("rect", rect)
+	var cr := ColorRect.new()
+	cr.size = Vector2(BAKE_TEXELS, BAKE_TEXELS)
+	cr.material = mat
+	vp.add_child(cr)
+	add_child(vp)
+	return vp
+
+
+## For checking: the baked height at a spot, read back from the near texture (slow; tests only).
+func baked_height_at(p: Vector2, img: Image) -> float:
+	var texel := NEAR_BAKE / BAKE_TEXELS
+	var corner := ((near_centre - Vector2(NEAR_BAKE, NEAR_BAKE) * 0.5) / texel).round() * texel
+	var f := (p - corner) / texel - Vector2(0.5, 0.5)
+	var i := Vector2i(floori(f.x), floori(f.y))
+	var t := f - Vector2(i)
+	var c00 := img.get_pixel(i.x, i.y)
+	var c10 := img.get_pixel(i.x + 1, i.y)
+	var c01 := img.get_pixel(i.x, i.y + 1)
+	var c11 := img.get_pixel(i.x + 1, i.y + 1)
+	var h00 := c00.r + c00.g
+	var h10 := c10.r + c10.g
+	var h01 := c01.r + c01.g
+	var h11 := c11.r + c11.g
+	return lerpf(lerpf(h00, h10, t.x), lerpf(h01, h11, t.x), t.y)
+
+
+## The sun's shadows reach 120 m from the eye. A square of trees whose shadow cannot fall inside that is left out
+## of the shadow drawing: its shadow would never be drawn anyway, so the picture is the same, only cheaper. With
+## the sun low, a square far off toward the sun still throws its shadow in, so the test follows the shadow's line.
+const TALLEST := 50.0         # m: the tallest thing that casts a shadow (the giant trees, with room)
+func _cull_shadow_casters(cam: Camera3D) -> void:
+	if not sun.shadow_enabled or shadow_tiles.is_empty() or OS.get_environment("PAINT_SKIP").contains("allcast"):
+		return
+	var e := cam.global_position
+	if e.distance_to(_shadow_eye) < 8.0 and absf(shadow_reach - _shadow_r) < 10.0:
+		return
+	_shadow_eye = e
+	_shadow_r = shadow_reach
+	var eye := Vector2(e.x, e.z)
+	var above := e.y - height_at(eye)
+	var to_sun := sun.global_basis.z
+	var flat := Vector2(-to_sun.x, -to_sun.z).normalized()           # the way shadows fall
+	var long := TALLEST / maxf(to_sun.y, 0.05)                       # how far they fall
+	for t in shadow_tiles:
+		var mi: MultiMeshInstance3D = t[0]
+		var c: Vector2 = t[1]
+		var half: float = t[2] * 0.75
+		var on := false
+		if above < shadow_reach:
+			# the nearest point to the eye on the shadow's line from the square's middle
+			var along := clampf((eye - c).dot(flat), 0.0, long)
+			on = (c + flat * along).distance_to(eye) < shadow_reach + half
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if on else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+## The time of day (decided 17 Dec 2026, Game Design 4.8.5): the sun crosses the sky from the east at 6 to the
+## west at 18, as high as 70 degrees at noon (a summer's day in the Yarmouk country, about 33 degrees north);
+## at night the same light is the moon's, pale blue and dim, so there is always one light and one set of shadows.
+## Low suns throw long shadows, but faint and blue with the sky's light, never black.
+func set_hour(h: float) -> void:
+	hour = fposmod(h, 24.0)
+	var day_t := (hour - 6.0) / 12.0                        # 0 at sunrise, 1 at sunset
+	var sun_up := sin(PI * day_t) * 70.0                    # degrees above the horizon (below it at night)
+	var is_day := sun_up > -2.0
+	var elev: float
+	var az: float                                            # degrees from north, clockwise
+	if is_day:
+		elev = maxf(sun_up, 2.0)
+		az = 90.0 + clampf(day_t, 0.0, 1.0) * 180.0
+	else:
+		# the moon: up through the night, highest (45 degrees) at midnight, from the east-south-east
+		var night_t := fposmod(hour - 18.0, 24.0) / 12.0
+		elev = maxf(sin(PI * night_t) * 45.0, 4.0)
+		az = 110.0 + night_t * 140.0
+	var e := deg_to_rad(elev)
+	var a := deg_to_rad(az)
+	var to_light := Vector3(sin(a) * cos(e), sin(e), -cos(a) * cos(e))
+	var up := Vector3.UP if absf(to_light.y) < 0.99 else Vector3.FORWARD
+	sun.global_basis = Basis.looking_at(-to_light, up)
+	# how far into dusk and night, each from 0 to 1
+	var dusk := 1.0 - smoothstep(4.0, 20.0, absf(sun_up)) if sun_up > -8.0 else 0.0
+	var night := 1.0 - smoothstep(-8.0, 0.0, sun_up)
+	var low := 1.0 - smoothstep(6.0, 40.0, elev)
+	var sun_c := Color(1.0, 0.95, 0.86).lerp(Color(1.0, 0.70, 0.40), low)
+	sun.light_color = sun_c.lerp(Color(0.55, 0.68, 1.0), night)
+	sun.light_energy = lerpf(lerpf(1.15, 0.85, low), 0.16, night)
+	# the long shadows of a low sun are filled by the sky: faint, and blue from the fill below
+	sun.shadow_opacity = lerpf(lerpf(0.85, 0.5, low), 0.6, night)
+	env.ambient_light_color = Color(0.118, 0.420, 0.482).lerp(Color(0.10, 0.16, 0.32), night)
+	env.ambient_light_energy = lerpf(lerpf(0.26, 0.32, low), 0.18, night)
+	env.fog_light_color = Color(0.52, 0.66, 0.64).lerp(Color(0.80, 0.62, 0.50), dusk * 0.6).lerp(Color(0.06, 0.09, 0.15), night)
+	env.tonemap_exposure = lerpf(0.8, 1.6, night)
+	sky_material.set_shader_parameter("night", night)
+	sky_material.set_shader_parameter("dusk", dusk * (1.0 - night))
+	sky_material.set_shader_parameter("sun_col", Vector3(1.0, 0.86, 0.55).lerp(Vector3(0.75, 0.85, 1.0), night))
+	# the mist has no lamp of its own: its glow takes the hour's light
+	var tint := Vector3.ONE.lerp(Vector3(1.0, 0.80, 0.66), dusk * 0.7).lerp(Vector3(0.10, 0.14, 0.24), night)
+	RenderingServer.global_shader_parameter_set("air_tint", tint)

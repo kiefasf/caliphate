@@ -13,6 +13,9 @@ const LEAF := 1.0
 ## Building the far version of a tree: the same seed gives the same shape, with a third of the leaf clumps
 ## made larger to cover the same crown, and plainer wood; drawn beyond a few hundred metres.
 static var far := false
+## Building the middle version (70–350 m off): every leaf clump the same, the bark with fewer sides, which at
+## that distance cannot be told apart on the screen.
+static var mid := false
 static var clump_n := 0
 
 
@@ -60,7 +63,7 @@ static func _limb(st: SurfaceTool, path: PackedVector3Array, r0: float, r1: floa
 	# far off, boughs and roots are hidden in the crown or too thin to see: only the trunk is drawn
 	if far:
 		return
-	var sides := 7
+	var sides := 4 if mid else 7
 	var along := 0.0
 	for i in path.size() - 1:
 		var a := path[i]
@@ -94,8 +97,8 @@ static func _limb(st: SurfaceTool, path: PackedVector3Array, r0: float, r1: floa
 ## into the roots, the lobes twisting a little as the trunk climbs, so no two trunks share a pattern.
 ## Returns the angles of the buttresses, so roots can grow from them.
 static func _trunk(st: SurfaceTool, path: PackedVector3Array, r_base: float, r_top: float, flare: float, lobes: int, lobe_amt: float, twist: float, tone: float, rng: RandomNumberGenerator) -> Array[float]:
-	var sides := 8 if far else 32
-	var rings := 6 if far else 18
+	var sides := 8 if far else (12 if mid else 32)
+	var rings := 6 if far else (9 if mid else 18)
 	var ph := rng.randf() * TAU
 	var lobe_size: Array[float] = []
 	for l in lobes:
@@ -376,6 +379,9 @@ static func tree(seed_value: int, kind: int = OAK) -> ArrayMesh:
 			# heavy boughs reaching out wide and low, twisting as they go
 			_spread(st, rng, stem[stem.size() - 1], Vector3.UP, rng.randi_range(3, 5), height * 0.42, r * 0.55, 3, Vector2(0.15, 0.7), tone, tips)
 			_crown(st, rng, tips, height * 0.13, rng.randi_range(6, 10))
+	# corners with the same place, normal, colour and texture spots are stored once and shared: the same shape,
+	# each corner worked out once instead of up to six times
+	st.index()
 	return st.commit()
 
 
@@ -391,6 +397,7 @@ static func shrub(seed_value: int) -> ArrayMesh:
 		var c := Vector3(rng.randf_range(-1, 1) * size * 0.4, size * rng.randf_range(0.35, 0.6), rng.randf_range(-1, 1) * size * 0.4)
 		_limb(st, PackedVector3Array([Vector3(c.x * 0.2, -0.1, c.z * 0.2), c * 0.8]), size * 0.03, size * 0.015, rng.randf(), 0.0, 0.5)
 		_clump(st, c, size * rng.randf_range(0.45, 0.65), crown, size * 0.6, 1.0, rng)
+	st.index()
 	return st.commit()
 
 
@@ -410,6 +417,7 @@ static func cover(seed_value: int) -> ArrayMesh:
 		var r := sqrt(rng.randf()) * wide
 		var c := Vector3(cos(a) * r, high * (1.0 - r / wide * 0.7) * rng.randf_range(0.5, 1.0), sin(a) * r)
 		_clump(st, c, rng.randf_range(0.5, 0.9) * (0.6 + high), crown, wide, 0.4, rng)
+	st.index()
 	return st.commit()
 
 

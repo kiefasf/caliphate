@@ -56,6 +56,10 @@ void vertex() {
 	float lean = (gust - 0.3) * 0.9 + sin(TIME * 1.1 + beat) * 0.12 + sin(TIME * 2.3 + beat * 1.7) * 0.05;
 	float flutter = sin(TIME * 4.2 + dot(VERTEX, vec3(1.7, 2.3, 1.1)) + beat) * 0.12 * (0.5 + gust);
 	vec3 w = vec3(wind_dir.x, 0.0, wind_dir.y) * (lean * sway * sway + flutter * sway * step(0.9, kind)) * wind;
+	// far off the sway is smaller than a spot of the screen: there it only makes the small leaves sparkle on and
+	// off, so it fades out (the leaves' flutter first, the lean of whole crowns farther), measured from the eye
+	float eye_d = distance(o.xz, eye_pos.xz);
+	w *= mix(1.0, 0.0, smoothstep(250.0, 500.0, eye_d));
 	vec3 world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz + w;
 	vec3 n = normalize(mat3(MODEL_MATRIX) * NORMAL);
 	if (kind > 0.9) {
@@ -64,6 +68,9 @@ void vertex() {
 		vec3 up = INV_VIEW_MATRIX[1].xyz;
 		float scale = length(MODEL_MATRIX[0].xyz);
 		vec2 c = UV2 * scale;
+		// a clump within a few metres of the eye would fill the screen, card over card, and add nothing to the
+		// picture: it shrinks to nothing as the eye comes into the crown, so walking through foliage stays cheap
+		c *= smoothstep(1.5, 4.5, distance(world, eye_pos));
 		world += right * c.x + up * c.y;
 		// rounded light across the clump: its edges turn away a little, as a ball's do
 		n = normalize(n + (right * c.x + up * c.y) / max(length(UV2) * scale, 0.01) * 0.45);
@@ -94,7 +101,7 @@ void fragment() {
 		// far off, the texture is read sharper than the screen would ask, so a far crown keeps a ragged edge of
 		// leaves instead of blurring to a round ball (the paint pass then softens it into brushwork)
 		float far_leaf = smoothstep(60.0, 900.0, length(VERTEX));
-		float sharp = mix(1.0, 0.55, far_leaf);
+		float sharp = mix(1.0, 0.85, far_leaf);
 		far_lv = far_leaf;
 		vec4 p = textureGrad(leaves, UV, dFdx(UV) * sharp, dFdy(UV) * sharp);
 		float cut = mix(0.5, 0.3, far_leaf);
