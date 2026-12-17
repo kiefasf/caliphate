@@ -199,9 +199,13 @@ func _deploy(side: int, y: float, facing: float, cx: float) -> void:
 	var m = make.call("mobile", "Mobile Unit", foot_men / MEN_PER_RIDER)
 	m.pos = centre - forward * MOBILE_BACK
 
-	# each group's general in his place behind it
+	# each group's general in his place behind it; each group's block measured now, as every step does
+	# (found 17 Dec 2026: left at 0 until the first step, the paused opening showed every rider outside
+	# his block, so the mobile unit was drawn as loose rider marks instead of its drums)
 	for u in units:
 		if u.side == side:
+			u.w = u.width()
+			u.d = u.depth()
 			u.gen_pos = u.gen_station()
 
 
@@ -7212,7 +7216,11 @@ func _view_rect() -> Rect2:
 ## Name tags, placed so that no tag covers another: groups nearest the bottom of the screen
 ## (yours, usually) are placed first; a tag that would cover one already placed is lifted
 ## until it is clear, with a thin line down to its group.
+var labels_hidden := false   # (picture scripts only: no bars or names over the groups; not in the game)
+
 func _draw_labels(z: float, names: bool) -> void:
+	if labels_hidden:
+		return
 	var placed: Array[Rect2] = []
 	var list: Array = []
 	var view := _view_rect().grow(60.0 / z)
