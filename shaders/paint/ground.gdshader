@@ -27,7 +27,7 @@ void vertex() {
 	float sz = (land_height(w.xz + vec2(0.0, e)) - land_height(w.xz - vec2(0.0, e))) / (2.0 * e);
 	// the painted canopy raised over far woods, only where real trees are no longer drawn, and only looked up
 	// where there is wood (most of the land skips it)
-	far_k = smoothstep(700.0, 950.0, distance(w.xz, CAMERA_POSITION_WORLD.xz));
+	far_k = smoothstep(2100.0, 2300.0, distance(w.xz, CAMERA_POSITION_WORLD.xz));
 	wood_k = far_k > 0.0 ? wood_mask(w.xz) * far_k : 0.0;
 	if (wood_k > 0.0) {
 		float c0 = canopy_height(w.xz);

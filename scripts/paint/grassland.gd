@@ -11,6 +11,9 @@ const GRASS_RADIUS := 115.0  # painted grass round the spot, this far
 const GRASS_STEP := 0.42     # one tuft every 42 cm or so
 
 var seed_value := 1
+## how far real trees are drawn in the woods: past the farthest the game's widest view shows (1 pixel a metre,
+## tilted: about 2 km from the camera). Past it the woods are painted on the ground (ground.gdshader, canopy_from)
+const WOOD_REACH := 2300.0
 var sun: DirectionalLight3D
 var env: Environment
 var ground_mat: ShaderMaterial
@@ -524,7 +527,7 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			if not groups.has(key):
 				groups[key] = []
 			groups[key].append(t)
-		var reach: float = {"tree": 6000.0, "wood": 950.0, "shrub": 800.0, "cover": 600.0, "rock": 900.0}[kind]
+		var reach: float = {"tree": 6000.0, "wood": WOOD_REACH, "shrub": 800.0, "cover": 600.0, "rock": 900.0}[kind]
 		if k in ["rock4", "rock5", "rock6", "rock7"]:
 			reach = 3000.0
 		# trees: the full tree near, its plain far version beyond 350 m
