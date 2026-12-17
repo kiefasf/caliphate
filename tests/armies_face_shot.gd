@@ -2,7 +2,7 @@ extends SceneTree
 ## A picture for the thumbnail: both armies as they are drawn up at the start, the red one moved
 ## straight forward until its line stands GAP metres from the green line, every group in its place.
 ## The map view (pieces), the tilted camera, no HUD, no bars or names over the groups, no clouds.
-## Run: --path . --resolution WxH --script res://tests/armies_face_shot.gd -- <file.png> [zoom] [gap] [more land above, m] [more land below, m]
+## Run: --path . --resolution WxH --script res://tests/armies_face_shot.gd -- <file.png> [zoom] [gap] [more land above, m] [more land below, m] [both armies moved up, m]
 
 var b = null
 var cam: Camera2D = null
@@ -20,6 +20,7 @@ func _run() -> void:
 	var gap: float = float(args[2]) if args.size() > 2 else 40.0
 	var tall: float = float(args[3]) if args.size() > 3 else 0.0   # (more land above, in m: for a taller picture)
 	var tall_below: float = float(args[4]) if args.size() > 4 else tall   # (more land below, in m)
+	var north: float = float(args[5]) if args.size() > 5 else 0.0   # (both armies moved this many m up the map: to clear what lies below)
 	change_scene_to_file("res://scenes/battle.tscn")
 	for i in 30:
 		await process_frame
@@ -47,6 +48,9 @@ func _run() -> void:
 			u.gen_pos += shift
 			u.spotted = true
 			u.identified = true
+	for u in b.units:
+		u.pos.y -= north
+		u.gen_pos.y -= north
 	b.bodies.place_all()   # (its men with it: the riders are drawn where their men stand)
 	# no HUD, minimap or messages; no clouds
 	for n in current_scene.find_children("*", "", true, false):
