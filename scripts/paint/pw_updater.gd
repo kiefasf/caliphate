@@ -13,10 +13,15 @@ const ASSET := "Painted-World-setup.exe"
 
 signal found(version: String, url: String, rebuild: bool)
 signal progress(text: String)
+signal fraction(done: float)       # 0 to 1 while downloading (-1: the size is not known)
 signal failed(text: String)
 
 var _http: HTTPRequest
 var _file := ""
+var _size := 0          # the setup's size in bytes (GitHub says it), for the bar
+var _pid := -1          # curl, while it works
+var _job := ""          # "check" or "download"
+var _t := 0.0
 
 
 static func current() -> String:
@@ -48,7 +53,7 @@ static func offer(data: Dictionary, cur_v: String, cur_b: int) -> Array:
 		rebuild = true
 	for a in data.get("assets", []):
 		if typeof(a) == TYPE_DICTIONARY and String(a.get("name", "")) == ASSET:
-			return [v, String(a.get("browser_download_url", "")), rebuild]
+			return [v, String(a.get("browser_download_url", "")), rebuild, int(a.get("size", 0))]
 	return []
 
 
@@ -64,57 +69,75 @@ static func newer(a: String, b: String) -> bool:
 	return false
 
 
+## (17 Dec 2026) GitHub is asked through Windows' own curl, not Godot's HTTP: on this computer Godot took 30 s to
+## connect to GitHub (curl: 0.08 s), so the update sat at nothing for half a minute. curl writes to a file; the bar
+## fills from that file's size against the size GitHub gives for the setup.
+const CURL := "C:/Windows/System32/curl.exe"
+
+
+func _where(f: String) -> String:
+	return OS.get_cache_dir().path_join(f) if OS.get_cache_dir() != "" else ProjectSettings.globalize_path("user://" + f)
+
+
 func check() -> void:
-	if not OS.has_feature("template"):
+	if not OS.has_feature("template") or not FileAccess.file_exists(CURL):
 		return
-	_http = HTTPRequest.new()
-	add_child(_http)
-	_http.timeout = 15.0
-	_http.request_completed.connect(_checked)
-	_http.request(LATEST, ["User-Agent: Warstrategy-Painted-World", "Accept: application/vnd.github+json"])
-
-
-func _checked(result: int, code: int, _h: PackedStringArray, body: PackedByteArray) -> void:
-	_http.queue_free()
-	_http = null
-	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
-		return   # (no internet, or GitHub not answering: the game goes on as it is)
-	var data = JSON.parse_string(body.get_string_from_utf8())
-	if typeof(data) != TYPE_DICTIONARY:
-		return
-	var o := offer(data, current(), build())
-	if not o.is_empty():
-		found.emit(o[0], o[1], o[2])
+	_file = _where("painted_world_latest.json")
+	DirAccess.remove_absolute(_file)
+	_pid = OS.create_process(CURL, ["-s", "-L", "--max-time", "20", "-H", "User-Agent: Warstrategy-Painted-World",
+		"-H", "Accept: application/vnd.github+json", "-o", _file, LATEST])
+	_job = "check"
+	_t = 0.0
+	set_process(_pid > 0)
 
 
 func download(url: String) -> void:
-	_file = OS.get_cache_dir().path_join(ASSET) if OS.get_cache_dir() != "" else ProjectSettings.globalize_path("user://" + ASSET)
-	_http = HTTPRequest.new()
-	add_child(_http)
-	_http.download_file = _file
-	_http.max_redirects = 10
-	_http.request_completed.connect(_downloaded)
-	_http.request(url, ["User-Agent: Warstrategy-Painted-World"])
+	_file = _where(ASSET)
+	DirAccess.remove_absolute(_file)
+	_pid = OS.create_process(CURL, ["-s", "-L", "--max-time", "900", "-H", "User-Agent: Warstrategy-Painted-World", "-o", _file, url])
+	if _pid <= 0:
+		failed.emit("The download could not be started.")
+		return
+	_job = "download"
+	_t = 0.0
 	set_process(true)
 
 
-func _process(_dt: float) -> void:
-	if _http == null:
+func _process(dt: float) -> void:
+	if _pid <= 0:
 		set_process(false)
 		return
-	var total := _http.get_body_size()
-	var got := _http.get_downloaded_bytes()
-	if total > 0:
-		progress.emit("Downloading: %d of %d MB" % [got / 1048576, total / 1048576])
+	_t += dt
+	var running := OS.is_process_running(_pid)
+	if _job == "download":
+		var got := FileAccess.get_size(_file) if FileAccess.file_exists(_file) else 0
+		if _size > 0:
+			progress.emit("Downloading the update: %d of %d MB" % [got / 1048576, _size / 1048576])
+			fraction.emit(clampf(float(got) / _size, 0.0, 1.0))
+		else:
+			progress.emit("Downloading the update: %d MB" % (got / 1048576))
+			fraction.emit(-1.0)
+		if not running:
+			_pid = -1
+			_downloaded(got)
+	elif not running:
+		_pid = -1
+		var data = JSON.parse_string(FileAccess.get_file_as_string(_file)) if FileAccess.file_exists(_file) else null
+		if typeof(data) != TYPE_DICTIONARY:
+			return   # (no internet, or GitHub not answering: the game goes on as it is)
+		var o := offer(data, current(), build())
+		if not o.is_empty():
+			_size = o[3]
+			found.emit(o[0], o[1], o[2])
 
 
-func _downloaded(result: int, code: int, _h: PackedStringArray, _b: PackedByteArray) -> void:
-	_http.queue_free()
-	_http = null
-	if result != HTTPRequest.RESULT_SUCCESS or code != 200 or not FileAccess.file_exists(_file):
+func _downloaded(got: int) -> void:
+	if got <= 0 or (_size > 0 and got != _size):
 		failed.emit("The download did not finish. Try again later.")
 		return
-	progress.emit("Installing...")
+	progress.emit("Installing: the game closes now and opens again by itself in a few seconds.")
+	fraction.emit(1.0)
+	await get_tree().create_timer(1.5).timeout
 	if OS.create_process(_file, ["/update"]) <= 0:
 		failed.emit("The setup could not be started.")
 		return

@@ -24,5 +24,6 @@ func _initialize() -> void:
 	w.play_alone(slot)
 	await create_timer(14.0).timeout
 	print("robot back at ", current_scene.robot.position, " (left at ", at, ")")
-	DirAccess.remove_absolute("user://painted_saves/%s.cfg" % slot)
+	w.stop()
+	DirAccess.remove_absolute("user://painted_saves/%s.cfg" % slot)   # (the test's world is not left in your list)
 	quit()

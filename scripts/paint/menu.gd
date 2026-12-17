@@ -11,12 +11,13 @@ var list: VBoxContainer
 var update_box: HBoxContainer
 var update_text: Label
 var update_btn: Button
+var update_bar: ProgressBar
 var updater: Node
 var _update_url := ""
 
 
 func _ready() -> void:
-	DisplayServer.window_set_title("Warstrategy Painted World")
+	get_window().title = "Warstrategy Painted World"
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	var bg := ColorRect.new()
 	bg.color = Color(0.05, 0.13, 0.14)
@@ -42,6 +43,14 @@ func _ready() -> void:
 	update_btn = _button("Update now", _update)
 	update_box.add_child(update_btn)
 	col.add_child(update_box)
+	update_bar = ProgressBar.new()
+	update_bar.visible = false
+	update_bar.custom_minimum_size = Vector2(0, 22)
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = Color(0.95, 0.78, 0.42)
+	fill.set_corner_radius_all(4)
+	update_bar.add_theme_stylebox_override("fill", fill)
+	col.add_child(update_bar)
 
 	var name_row := HBoxContainer.new()
 	name_row.add_child(_label("Your name", 18))
@@ -96,9 +105,15 @@ func _ready() -> void:
 	updater = Updater.new()
 	add_child(updater)
 	updater.found.connect(_found)
+	updater.fraction.connect(func(f: float):
+		update_bar.visible = true
+		update_bar.indeterminate = f < 0.0
+		if f >= 0.0:
+			update_bar.value = f * 100.0)
 	updater.progress.connect(func(t: String): update_text.text = t)
 	updater.failed.connect(func(t: String):
 		update_text.text = t
+		update_bar.visible = false
 		update_btn.disabled = false)
 	updater.check()
 
@@ -136,6 +151,9 @@ func _found(version: String, url: String, rebuild: bool) -> void:
 
 func _update() -> void:
 	update_btn.disabled = true
+	update_text.text = "Starting the download..."
+	update_bar.visible = true
+	update_bar.indeterminate = true
 	updater.download(_update_url)
 
 

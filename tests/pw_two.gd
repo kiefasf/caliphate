@@ -18,6 +18,7 @@ func _initialize() -> void:
 		await create_timer(1.0).timeout
 		for s in w.list_saves():
 			print("save: ", s)
+		DirAccess.remove_absolute("user://painted_saves/%s.cfg" % slot)   # (the test's world is not left in your list)
 		quit()
 	else:
 		w.my_name = "Friend"
