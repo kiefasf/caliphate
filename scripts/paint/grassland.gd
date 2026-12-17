@@ -77,6 +77,10 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	sun.light_energy = 1.0
 	sun.shadow_enabled = not OS.get_environment("PAINT_SKIP").contains("shadow")
 	sun.directional_shadow_max_distance = 120.0
+	if OS.get_environment("SHADOWQ") != "":
+		RenderingServer.directional_soft_shadow_filter_set_quality(int(OS.get_environment("SHADOWQ")))
+	if OS.get_environment("SHADOWSIZE") != "":
+		RenderingServer.directional_shadow_atlas_set_size(int(OS.get_environment("SHADOWSIZE")), true)
 	if OS.get_environment("PAINT_SKIP").contains("smallmap"):
 		RenderingServer.directional_shadow_atlas_set_size(1024, true)
 	if OS.get_environment("PAINT_SKIP").contains("onesplit"):
@@ -211,12 +215,54 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 ## (grass near a spot is rebuilt as the eye moves: the old is taken away)
 var _grass_holder: Node3D
 
+var _fur_node: MultiMeshInstance3D
+var _fur_mat: ShaderMaterial
+var _card: ArrayMesh
+
 func grass_at(centre: Vector2) -> int:
-	if _grass_holder:
-		_grass_holder.queue_free()
-	var holder := Node3D.new()
-	_grass_holder = holder
-	add_child(holder)
+	var t0 := Time.get_ticks_usec()
+	if _card == null:
+		_card = _grass_card()
+	# the soft grass: one even layer over the land near the eye, drawn as 16 thin layers stacked up (each
+	# showing only the strands that reach its height); nothing placed one by one. Built once and moved (17 Dec
+	# 2026: building it anew each time stalled a frame for 70 ms whenever a zoom moved the view 40 m).
+	if _fur_node == null:
+		_make_fur()
+	_fur_mat.set_shader_parameter("centre", centre)
+	for k in 16:
+		_fur_node.multimesh.set_instance_transform(k, Transform3D(Basis(), Vector3(centre.x, 0.0, centre.y)))
+	# the tufts: on a grid fixed to the land, in squares of TUFT_CELL, each worked out once and kept; the squares
+	# not yet worked out are worked out away from the drawing (a second thread), so no frame waits for them
+	_tuft_centre = centre
+	var want := _cells_round(centre)
+	var missing: Array[Vector2i] = []
+	for key in want:
+		if not _tuft_cells.has(key):
+			missing.append(key)
+	if missing.is_empty():
+		_show_tufts(want)
+	elif grass.multimesh == null or _tuft_task >= 0:
+		# the first growing (the world opening), or another is still being worked out: here and now
+		if _tuft_task >= 0:
+			WorkerThreadPool.wait_for_task_completion(_tuft_task)
+			_tuft_task = -1
+			_take_done()
+		var left: Array[Vector2i] = []
+		for key in missing:
+			if not _tuft_cells.has(key):
+				left.append(key)
+		_work_cells(left)
+		_take_done()
+		_show_tufts(want)
+	else:
+		_tuft_task = WorkerThreadPool.add_task(_work_cells.bind(missing))
+	var mm := grass.multimesh
+	if OS.get_environment("GRASS_TIME") != "":
+		print("grass grown in %.1f ms" % ((Time.get_ticks_usec() - t0) / 1000.0))
+	return mm.instance_count if mm != null else 0
+
+
+func _grass_card() -> ArrayMesh:
 	var card := ArrayMesh.new()
 	var a := []
 	a.resize(Mesh.ARRAY_MAX)
@@ -225,42 +271,14 @@ func grass_at(centre: Vector2) -> int:
 	a[Mesh.ARRAY_NORMAL] = PackedVector3Array([Vector3.UP, Vector3.UP, Vector3.UP, Vector3.UP])
 	a[Mesh.ARRAY_INDEX] = PackedInt32Array([0, 1, 2, 0, 2, 3])
 	card.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_value * 7919
-	# grass as the paintings show it: not a carpet, but tufts gathered in clumps and round the feet of rocks,
-	# tall and spiky, with bare painted ground between
-	var clumps := FastNoiseLite.new()
-	clumps.seed = seed_value * 31
-	clumps.frequency = 1.0 / 9.0
-	clumps.fractal_octaves = 2
-	var spots: Array[Transform3D] = []
-	var near_rocks: Array[Vector3] = []
-	for r in rock_spots:
-		if Vector2(r.x, r.y).distance_to(centre) < GRASS_RADIUS + 10.0:
-			near_rocks.append(r)
-	var n := int(GRASS_RADIUS / GRASS_STEP)
-	for i in range(-n, n + 1):
-		for j in range(-n, n + 1):
-			var p := Vector2(i, j) * GRASS_STEP + Vector2(rng.randf_range(-0.2, 0.2), rng.randf_range(-0.2, 0.2))
-			if p.length() >= GRASS_RADIUS:
-				continue
-			var w := centre + p
-			var c := clumps.get_noise_2d(w.x, w.y)
-			# single strands: only a few poking out of the soft grass here and there
-			var keep := smoothstep(0.3, 0.6, c) * 0.22 + 0.015
-			var tall := 0.7 + smoothstep(0.1, 0.5, c) * 0.9
-			if rng.randf() > keep:
-				continue
-			var sz := rng.randf_range(0.6, 1.1) * tall
-			var b := Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3(sz * 0.8, sz, sz * 0.8))
-			spots.append(Transform3D(b, Vector3(w.x, 0.0, w.y)))
-	# the soft grass: one even layer over the land near the eye, drawn as 16 thin layers stacked up (each
-	# showing only the strands that reach its height); nothing placed one by one
-	var fur_mat := ShaderMaterial.new()
-	fur_mat.shader = load("res://shaders/paint/fur.gdshader")
-	fur_mat.set_shader_parameter("centre", centre)
+	return card
+
+
+func _make_fur() -> void:
+	_fur_mat = ShaderMaterial.new()
+	_fur_mat.shader = load("res://shaders/paint/fur.gdshader")
 	for k in ["n_big", "n_mid", "n_fine", "n_cloud", "n_soft"]:
-		fur_mat.set_shader_parameter(k, ground_mat.get_shader_parameter(k))
+		_fur_mat.set_shader_parameter(k, ground_mat.get_shader_parameter(k))
 	var sheet := PlaneMesh.new()
 	sheet.size = Vector2(300, 300)
 	sheet.subdivide_width = 199
@@ -269,32 +287,13 @@ func grass_at(centre: Vector2) -> int:
 	fmm.transform_format = MultiMesh.TRANSFORM_3D
 	fmm.mesh = sheet
 	fmm.instance_count = 16
-	for k in 16:
-		fmm.set_instance_transform(k, Transform3D(Basis(), Vector3(centre.x, 0.0, centre.y)))
-	var fur_node := MultiMeshInstance3D.new()
-	fur_node.multimesh = fmm
-	fur_node.material_override = fur_mat
-	fur_node.extra_cull_margin = 60.0
-	fur_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	fur_node.visible = not OS.get_environment("PAINT_SKIP").contains("fur")
-	holder.add_child(fur_node)
-	# a thick ring of tall tufts round the foot of each rock
-	for r in near_rocks:
-		var foot := r.z * 0.55
-		for k in int(12.0 + r.z * 14.0):
-			var w := Vector2(r.x, r.y) + Vector2.from_angle(rng.randf() * TAU) * (foot + absf(rng.randfn(0.0, 0.6 + r.z * 0.3)))
-			if w.distance_to(centre) >= GRASS_RADIUS:
-				continue
-			var sz := rng.randf_range(1.0, 1.9)
-			spots.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(sz * 0.8, sz, sz * 0.8)), Vector3(w.x, 0.0, w.y)))
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = card
-	mm.instance_count = spots.size()
-	for k in spots.size():
-		mm.set_instance_transform(k, spots[k])
-	grass.multimesh = mm
-	return spots.size()
+	_fur_node = MultiMeshInstance3D.new()
+	_fur_node.multimesh = fmm
+	_fur_node.material_override = _fur_mat
+	_fur_node.extra_cull_margin = 60.0
+	_fur_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_fur_node.visible = not OS.get_environment("PAINT_SKIP").contains("fur")
+	add_child(_fur_node)
 
 
 func _noise(s: int, freq: float, octaves: int, size: int) -> NoiseTexture2D:
@@ -589,8 +588,28 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if kind in ["tree", "wood"] or k in ["rock4", "rock5", "rock6", "rock7"] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(mi)
-			if mi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_ON:
-				shadow_tiles.append([mi, (Vector2(nk) + Vector2(0.5, 0.5)) * fine, fine])
+			var caster: GeometryInstance3D = mi
+			if kind in ["tree", "wood"] and not OS.get_environment("PAINT_SKIP").contains("bigcast"):
+				# (17 Dec 2026) the shadow is cast by the tree's light version, drawn into the shadow only: the full tree
+				# in four shadow layers cost 6.8 ms of a 13 ms frame in the thickest wood; the dappled shade stays
+				var sm := MultiMesh.new()
+				sm.transform_format = MultiMesh.TRANSFORM_3D
+				sm.mesh = far_meshes[k]
+				sm.instance_count = g.size()
+				for i in g.size():
+					sm.set_instance_transform(i, g[i])
+				var si := MultiMeshInstance3D.new()
+				si.multimesh = sm
+				si.material_override = mat
+				si.extra_cull_margin = 8.0
+				si.visibility_range_end = near_end
+				si.visibility_range_end_margin = 30.0
+				si.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+				add_child(si)
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				caster = si
+			if caster.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+				shadow_tiles.append([caster, (Vector2(nk) + Vector2(0.5, 0.5)) * fine, fine, caster.cast_shadow])
 	counts["giants"] = giants
 	counts["groves"] = groves
 	return counts
@@ -645,6 +664,7 @@ func wood_at(p: Vector2, open_half: Vector2) -> float:
 
 ## The Earth's curve is measured from the eye: each frame every shader is told where the eye is.
 func _process(_delta: float) -> void:
+	_poll_tufts()
 	var cam := get_viewport().get_camera_3d()
 	if cam:
 		RenderingServer.global_shader_parameter_set("eye_pos", cam.global_position)
@@ -767,7 +787,8 @@ func _cull_shadow_casters(cam: Camera3D) -> void:
 			# the nearest point to the eye on the shadow's line from the square's middle
 			var along := clampf((eye - c).dot(flat), 0.0, long)
 			on = (c + flat * along).distance_to(eye) < shadow_reach + half
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if on else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var mode: int = t[3] if t.size() > 3 else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		mi.cast_shadow = mode if on else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 ## The time of day (decided 17 Dec 2026, Game Design 4.8.5): the sun crosses the sky from the east at 6 to the
@@ -843,3 +864,111 @@ func _with_far(full: ArrayMesh, far: ArrayMesh) -> ArrayMesh:
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out, [], {1.0 / FAR_BELOW: far_idx})
 	m.surface_set_material(0, full.surface_get_material(0))
 	return m
+
+
+## The tufts, square by square (17 Dec 2026). Each square of land gets its tufts from its own place and the seed,
+## so they are the same every time it is worked out, and do not jump as the view moves.
+const TUFT_CELL := 24.0
+var _tuft_cells := {}            # Vector2i -> PackedFloat32Array (the MultiMesh's numbers for its tufts)
+var _tuft_done := {}             # worked out on the other thread, not yet taken
+var _tuft_lock := Mutex.new()
+var _tuft_task := -1
+var _tuft_centre := Vector2.ZERO
+
+
+func _cells_round(centre: Vector2) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	var r := int(ceil(GRASS_RADIUS / TUFT_CELL))
+	var c := Vector2i(floori(centre.x / TUFT_CELL), floori(centre.y / TUFT_CELL))
+	for i in range(-r, r + 1):
+		for j in range(-r, r + 1):
+			var key := c + Vector2i(i, j)
+			var mid := (Vector2(key) + Vector2(0.5, 0.5)) * TUFT_CELL
+			if mid.distance_to(centre) < GRASS_RADIUS + TUFT_CELL * 0.71:
+				out.append(key)
+	return out
+
+
+## (may run on the other thread: touches nothing but its own things, rock_spots read only, and _tuft_done locked)
+func _work_cells(keys: Array[Vector2i]) -> void:
+	var clumps := FastNoiseLite.new()
+	clumps.seed = seed_value * 31
+	clumps.frequency = 1.0 / 9.0
+	clumps.fractal_octaves = 2
+	var n := int(round(TUFT_CELL / GRASS_STEP))
+	for key in keys:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash([seed_value, key.x, key.y])
+		var buf := PackedFloat32Array()
+		var corner := Vector2(key) * TUFT_CELL
+		# grass as the paintings show it: not a carpet, but tufts gathered in clumps and round the feet of rocks,
+		# tall and spiky, with bare painted ground between
+		for i in n:
+			for j in n:
+				var w := corner + (Vector2(i, j) + Vector2(0.5, 0.5)) * GRASS_STEP + Vector2(rng.randf_range(-0.2, 0.2), rng.randf_range(-0.2, 0.2))
+				var c := clumps.get_noise_2d(w.x, w.y)
+				# single strands: only a few poking out of the soft grass here and there
+				var keep := smoothstep(0.3, 0.6, c) * 0.22 + 0.015
+				var tall := 0.7 + smoothstep(0.1, 0.5, c) * 0.9
+				if rng.randf() > keep:
+					continue
+				_put(buf, w, rng.randf_range(0.6, 1.1) * tall, rng.randf_range(0.0, TAU))
+		# a thick ring of tall tufts round the foot of each rock standing in this square
+		for r in rock_spots:
+			if floori(r.x / TUFT_CELL) != key.x or floori(r.y / TUFT_CELL) != key.y:
+				continue
+			var foot := r.z * 0.55
+			for k in int(12.0 + r.z * 14.0):
+				var w := Vector2(r.x, r.y) + Vector2.from_angle(rng.randf() * TAU) * (foot + absf(rng.randfn(0.0, 0.6 + r.z * 0.3)))
+				_put(buf, w, rng.randf_range(1.0, 1.9), rng.randf() * TAU)
+		_tuft_lock.lock()
+		_tuft_done[key] = buf
+		_tuft_lock.unlock()
+
+
+static func _put(buf: PackedFloat32Array, w: Vector2, sz: float, turn: float) -> void:
+	var b := Basis(Vector3.UP, turn).scaled(Vector3(sz * 0.8, sz, sz * 0.8))
+	buf.append_array([b.x.x, b.y.x, b.z.x, w.x, b.x.y, b.y.y, b.z.y, 0.0, b.x.z, b.y.z, b.z.z, w.y])
+
+
+func _take_done() -> void:
+	_tuft_lock.lock()
+	for key in _tuft_done:
+		_tuft_cells[key] = _tuft_done[key]
+	_tuft_done.clear()
+	_tuft_lock.unlock()
+
+
+func _show_tufts(want: Array[Vector2i]) -> void:
+	var buf := PackedFloat32Array()
+	for key in want:
+		buf.append_array(_tuft_cells[key])
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = _card
+	mm.instance_count = buf.size() / 12
+	mm.buffer = buf
+	grass.multimesh = mm
+	# squares far behind are let go
+	if _tuft_cells.size() > want.size() * 4:
+		for key in _tuft_cells.keys():
+			if (Vector2(key) * TUFT_CELL).distance_to(_tuft_centre) > GRASS_RADIUS * 3.0:
+				_tuft_cells.erase(key)
+
+
+## (each frame) tufts worked out on the other thread are put in once they are all done
+func _poll_tufts() -> void:
+	if _tuft_task < 0 or not WorkerThreadPool.is_task_completed(_tuft_task):
+		return
+	WorkerThreadPool.wait_for_task_completion(_tuft_task)
+	_tuft_task = -1
+	_take_done()
+	var want := _cells_round(_tuft_centre)
+	for key in want:
+		if not _tuft_cells.has(key):
+			grass_at(_tuft_centre)   # (the view moved on meanwhile: the rest now)
+			return
+	var t0 := Time.get_ticks_usec()
+	_show_tufts(want)
+	if OS.get_environment("GRASS_TIME") != "":
+		print("tufts shown in %.1f ms (%d)" % [(Time.get_ticks_usec() - t0) / 1000.0, grass.multimesh.instance_count])

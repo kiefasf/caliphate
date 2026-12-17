@@ -36,6 +36,9 @@ var goal := Vector2.INF              # from above: where the robot rolls to (cli
 var others := {}                   # a friend's robot by their connection: [robot, position wanted, face wanted]
 var _send_t := 0.0
 var pause: Control                  # Esc: the pause menu
+var _shadow_size := 0
+var groves: Array = []              # where the groves stand (for the tests)
+var flat_shadow := DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS   # the sun's shadow in the views from above
 var _hour_sent_t := 0.0
 
 var land: Node3D
@@ -106,6 +109,7 @@ func _ready() -> void:
 	land.set_hour(hour)
 	# the robot starts beside the grove nearest the middle
 	var groves: Array = counts["groves"]
+	self.groves = groves
 	var grove: Vector2 = groves[0]
 	for g in groves:
 		if g.length() < grove.length():
@@ -401,15 +405,24 @@ func _process(delta: float) -> void:
 ## The land's shadows, mist and air are set to reach over what the screen shows.
 func _follow_view() -> void:
 	var screen := get_viewport().get_visible_rect().size
+	# the sun's shadow picture: 4096 from above (each crown's shadow on open ground stays its own shape), 2048 among
+	# the trees, where the shade is soft and the big picture cost 4.6 ms of a 12 ms frame for no difference seen
+	# (17 Dec 2026, tested side by side in the thickest wood)
+	var want := 4096 if _is_above(view) and glide_t >= 1.0 else 2048
+	if want != _shadow_size and OS.get_environment("SHADOWSIZE") == "":
+		_shadow_size = want
+		RenderingServer.directional_shadow_atlas_set_size(want, true)
 	if _is_above(view) and glide_t >= 1.0:
 		var mid := Vector3(focus.x, land.height_at(focus), focus.y)
 		land.look_point = mid
 		var span := (screen / zoom).length()     # metres across the screen, corner to corner
+		land.sun.directional_shadow_mode = flat_shadow
 		land.sun.directional_shadow_max_distance = _clear_height() + span * 0.75
 		land.shadow_reach = land.sun.directional_shadow_max_distance * 1.2
 		land.env.volumetric_fog_length = maxf(800.0, _clear_height() + span)
 	else:
 		land.look_point = Vector3.INF
+		land.sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 		land.sun.directional_shadow_max_distance = 120.0
 		land.shadow_reach = 190.0
 		land.env.volumetric_fog_length = 800.0
