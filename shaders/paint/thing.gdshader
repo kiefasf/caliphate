@@ -83,7 +83,9 @@ void fragment() {
 	paint_tone = 0.5;
 	if (kind > 0.9) {
 		vec4 p = texture(leaves, UV);
-		if (p.a < 0.5) discard;
+		// far off the texture's small copies blur the leaves' edges thin: lower the cut so a far crown stays whole
+		float cut = mix(0.5, 0.12, smoothstep(60.0, 700.0, length(VERTEX)));
+		if (p.a < cut) discard;
 		// ink at the edge of the brush shape: where the blurred shape thins, the paint is at its edge
 		float soft = textureLod(leaves, UV, 3.0).a;
 		line = 1.0 - smoothstep(0.55, 0.8, soft);
@@ -118,6 +120,12 @@ void fragment() {
 		groove = max(groove, smoothstep(0.35, 0.75, UV2.y) * 0.9);
 		paint_tone = streak;
 		base = bark * (0.65 + smoothstep(0.5, 0.62, streak) * 0.5) * (0.9 + tone * 0.2);
+		// big painted strokes of light and dark running along the wood, as a brush would lay them
+		float broad = texture(n_mid, vec2(b.x / 1.6, b.y / 9.0) + tone * 5.0).r;
+		base *= 0.65 + smoothstep(0.35, 0.7, broad) * 0.7;
+		// at the foot and over the roots: moss, gold-green where it catches light, with the deep blue shade
+		float above = wpos.y - land_height(wpos.xz);
+		moss_k = smoothstep(1.6, 0.3, above + (broad - 0.5) * 1.5) * 0.85;
 		// thin, high branches go pale
 		base = mix(base, pale * 0.85, smoothstep(0.62, 0.95, swayv));
 	}
@@ -156,13 +164,14 @@ void light() {
 		want = mix(mix(shade_c, mid_c, smoothstep(0.0, 0.6, lit)), lit_c, smoothstep(0.55, 1.0, lit)) * inner;
 	} else if (kind > 0.25) {
 		// the rock: its shade glows cerulean, its lit face stays dark and warm, moss on top turns gold
-		vec3 stone = mix(rock_glow * 0.32, rock_lit * 0.3, lit);
+		vec3 stone = mix(rock_glow * 0.17, rock_lit * 0.3, lit);
 		vec3 mossc = mix(moss * 0.35, moss, lit);
 		want = mix(stone, mossc, moss_k);
 	} else {
 		// bark: warm where lit, cool teal-violet in its shade
 		// (in linear light: the shade a deep violet-teal, near black)
 		want = mix(vec3(0.012, 0.011, 0.024) * (0.6 + ALBEDO * 4.0), ALBEDO * 0.75 + vec3(0.012, 0.005, 0.0), lit);
+		want = mix(want, mix(rock_glow * 0.12, moss * 0.4, lit), moss_k);
 	}
 	want = mix(want, ink, line * 0.9);
 	DIFFUSE_LIGHT += want / max(ALBEDO, vec3(0.01)) * power;

@@ -10,6 +10,11 @@ const BARK := 0.0
 const ROCK := 0.5
 const LEAF := 1.0
 
+## Building the far version of a tree: the same seed gives the same shape, with a third of the leaf clumps
+## made larger to cover the same crown, and plainer wood; drawn beyond a few hundred metres.
+static var far := false
+static var clump_n := 0
+
 
 static func _blob(st: SurfaceTool, centre: Vector3, radius: Vector3, kind: float, sway: float, tone: float, rng: RandomNumberGenerator, rough: float, subdiv: int) -> void:
 	# a lumpy ball: an icosahedron, split, pushed in and out a little
@@ -52,6 +57,9 @@ static func _blob(st: SurfaceTool, centre: Vector3, radius: Vector3, kind: float
 
 static func _limb(st: SurfaceTool, path: PackedVector3Array, r0: float, r1: float, tone: float, sway0: float, sway1: float) -> void:
 	# a tapering bough along a path: rings of 7 sides; UV carries the bark's pattern (round, along in metres)
+	# far off, boughs and roots are hidden in the crown or too thin to see: only the trunk is drawn
+	if far:
+		return
 	var sides := 7
 	var along := 0.0
 	for i in path.size() - 1:
@@ -86,8 +94,8 @@ static func _limb(st: SurfaceTool, path: PackedVector3Array, r0: float, r1: floa
 ## into the roots, the lobes twisting a little as the trunk climbs, so no two trunks share a pattern.
 ## Returns the angles of the buttresses, so roots can grow from them.
 static func _trunk(st: SurfaceTool, path: PackedVector3Array, r_base: float, r_top: float, flare: float, lobes: int, lobe_amt: float, twist: float, tone: float, rng: RandomNumberGenerator) -> Array[float]:
-	var sides := 32
-	var rings := 18
+	var sides := 8 if far else 32
+	var rings := 6 if far else 18
 	var ph := rng.randf() * TAU
 	var lobe_size: Array[float] = []
 	for l in lobes:
@@ -180,6 +188,11 @@ static func _clump(st: SurfaceTool, c: Vector3, size: float, crown: Vector3, cro
 	var edge := clampf(out.length() / maxf(crown_r, 0.01), 0.0, 1.0)
 	var flip := 1.0 if rng.randf() < 0.5 else -1.0
 	var tone := rng.randf()
+	clump_n += 1
+	if far:
+		if clump_n % 3 != 0:
+			return
+		size *= 1.6
 	var corners := [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, -1), Vector2(1, 1), Vector2(-1, 1)]
 	for k in corners:
 		var q: Vector2 = k
@@ -195,9 +208,12 @@ static func _bough(st: SurfaceTool, start: Vector3, dir: Vector3, length: float,
 	var path := PackedVector3Array([start])
 	var p := start
 	var d := dir
-	for i in 3:
-		d = (d + Vector3(rng.randf_range(-0.45, 0.45), rng.randf_range(-0.15, 0.3), rng.randf_range(-0.45, 0.45))).normalized()
-		p += d * length / 3.0
+	# a slow bend that carries on, so the bough curves and winds rather than kinks
+	var bend := Vector3(rng.randf_range(-0.22, 0.22), rng.randf_range(-0.08, 0.14), rng.randf_range(-0.22, 0.22))
+	for i in 6:
+		bend = (bend + Vector3(rng.randf_range(-0.08, 0.08), rng.randf_range(-0.04, 0.05), rng.randf_range(-0.08, 0.08))) * 0.9
+		d = (d + bend).normalized()
+		p += d * length / 6.0
 		path.append(p)
 	var sway1 := minf(1.0, sway0 + 0.12 + 0.18 * (3 - depth))
 	_limb(st, path, radius, radius * 0.6, tone, sway0, sway1)
@@ -208,11 +224,11 @@ static func _bough(st: SurfaceTool, start: Vector3, dir: Vector3, length: float,
 	for k in kids:
 		var spread := Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized()
 		var nd := (d * 0.7 + spread * rng.randf_range(0.5, 0.9) + Vector3(0, rng.randf_range(0.1, 0.5), 0)).normalized()
-		var from := path[2] if k == 0 and depth > 1 else p
+		var from := path[rng.randi_range(3, 5)] if k == 0 and depth > 1 else p
 		_bough(st, from, nd, length * rng.randf_range(0.6, 0.75), radius * 0.6, depth - 1, tone, sway1, rng, tips)
 	# a leafy spot partway along the bigger boughs too
 	if depth <= 2:
-		tips.append(path[2])
+		tips.append(path[4])
 
 
 ## The kinds of tree, each with its own build; every seed of a kind comes out differently.
@@ -254,13 +270,16 @@ static func _crown(st: SurfaceTool, rng: RandomNumberGenerator, tips: Array, clu
 	for t in tips:
 		crown_r = maxf(crown_r, (t - crown).length())
 	crown_r += clump * 0.8
+	# a heavy mass, as painted: clumps round every tip, then layer on layer filling the crown out to its
+	# rounded edge, flattened a little, so it reads as one body of leaves, dark beneath and lit on top
 	for t in tips:
-		for j in rng.randi_range(1, 2):
-			var c: Vector3 = t + Vector3(rng.randf_range(-1, 1), rng.randf_range(-0.3, 0.8), rng.randf_range(-1, 1)) * clump * 0.5
-			_clump(st, c, clump * rng.randf_range(0.8, 1.25), crown, crown_r, 1.0, rng)
-	for j in fill:
-		var c := crown + Vector3(rng.randf_range(-1, 1), rng.randf_range(-0.3, 0.6), rng.randf_range(-1, 1)) * crown_r * 0.45
-		_clump(st, c, clump * rng.randf_range(1.1, 1.5), crown, crown_r, 1.0, rng)
+		for j in rng.randi_range(2, 3):
+			var c: Vector3 = t + Vector3(rng.randf_range(-1, 1), rng.randf_range(-0.3, 0.8), rng.randf_range(-1, 1)) * clump * 0.6
+			_clump(st, c, clump * rng.randf_range(1.0, 1.5), crown, crown_r, 1.0, rng)
+	for j in fill * 3:
+		var d := Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)).normalized()
+		var c := crown + Vector3(d.x, d.y * 0.6, d.z) * crown_r * rng.randf_range(0.35, 0.85)
+		_clump(st, c, clump * rng.randf_range(1.2, 1.7), crown, crown_r, 1.0, rng)
 
 
 ## Boughs spreading from the top of a stem, their tips gathered for the crown.
@@ -276,6 +295,7 @@ static func _spread(st: SurfaceTool, rng: RandomNumberGenerator, top: Vector3, u
 static func tree(seed_value: int, kind: int = OAK) -> ArrayMesh:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value
+	clump_n = 0
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var tone := rng.randf()
@@ -373,6 +393,24 @@ static func shrub(seed_value: int) -> ArrayMesh:
 		_clump(st, c, size * rng.randf_range(0.45, 0.65), crown, size * 0.6, 1.0, rng)
 	return st.commit()
 
+
+
+## Ground cover: a low, wide, dark mound of leaves, as grows under trees and along rocks; 2 to 6 m across,
+## knee to waist high, flat on the ground.
+static func cover(seed_value: int) -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_value
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var wide := rng.randf_range(1.0, 3.0)
+	var high := rng.randf_range(0.3, 0.9)
+	var crown := Vector3(0, -high * 0.5, 0)
+	for j in rng.randi_range(9, 16):
+		var a := rng.randf() * TAU
+		var r := sqrt(rng.randf()) * wide
+		var c := Vector3(cos(a) * r, high * (1.0 - r / wide * 0.7) * rng.randf_range(0.5, 1.0), sin(a) * r)
+		_clump(st, c, rng.randf_range(0.5, 0.9) * (0.6 + high), crown, wide, 0.4, rng)
+	return st.commit()
 
 
 ## A rock: a weathered lump half sunk in the ground, from a stone to a boulder.

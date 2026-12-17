@@ -110,3 +110,18 @@ vec3 grass_top(vec2 p, vec3 ground) {
 	top = mix(top, c_ochre * 1.1, smoothstep(0.6, 0.9, v) * 0.2);
 	return top;
 }
+
+// Woods: where the soft noise runs high, away from the battle ground (open_half, metres each way, plus 150 m).
+// Near, real trees stand there; far off, the land itself rises into a lumpy canopy painted in leaf colours.
+uniform vec2 open_half = vec2(0.0);
+float wood_mask(vec2 p) {
+	float w = smoothstep(0.54, 0.64, textureLod(n_soft, TURN_B * p / 3200.0 + 0.71, 0.0).r);
+	vec2 o = abs(p) - open_half - 150.0;
+	return w * smoothstep(0.0, 150.0, max(o.x, o.y));
+}
+float canopy_height(vec2 p) {
+	float lump = textureLod(n_mid, TURN_A * p / 45.0 + 0.19, 0.0).r;
+	// rounded at the edge: the outer trees lower, the wood swelling toward its middle
+	float m = wood_mask(p);
+	return smoothstep(0.0, 1.0, m) * (6.0 + lump * 10.0) * (0.5 + 0.5 * m);
+}

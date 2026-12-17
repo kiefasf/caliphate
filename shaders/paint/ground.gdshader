@@ -15,14 +15,27 @@ uniform float hole = 0.0;          // m: on the far sheet, the square left to th
 uniform vec3 rock_dark : source_color = vec3(0.07, 0.09, 0.12);
 uniform vec3 rim_gold : source_color = vec3(0.95, 0.70, 0.22);
 
+varying float far_k;
+varying float wood_k;
+
 void vertex() {
 	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float y = land_height(w.xz);
-	VERTEX.y += y;
 	float e = normal_step;
-	float hx = land_height(w.xz + vec2(e, 0.0)) - land_height(w.xz - vec2(e, 0.0));
-	float hz = land_height(w.xz + vec2(0.0, e)) - land_height(w.xz - vec2(0.0, e));
-	NORMAL = normalize(vec3(-hx, 2.0 * e, -hz));
+	float sx = (land_height(w.xz + vec2(e, 0.0)) - land_height(w.xz - vec2(e, 0.0))) / (2.0 * e);
+	float sz = (land_height(w.xz + vec2(0.0, e)) - land_height(w.xz - vec2(0.0, e))) / (2.0 * e);
+	// the painted canopy raised over far woods, only where real trees are no longer drawn, and only looked up
+	// where there is wood (most of the land skips it)
+	far_k = smoothstep(700.0, 950.0, distance(w.xz, CAMERA_POSITION_WORLD.xz));
+	wood_k = far_k > 0.0 ? wood_mask(w.xz) * far_k : 0.0;
+	if (wood_k > 0.0) {
+		float c0 = canopy_height(w.xz);
+		sx += (canopy_height(w.xz + vec2(6.0, 0.0)) - c0) / 6.0 * far_k;
+		sz += (canopy_height(w.xz + vec2(0.0, 6.0)) - c0) / 6.0 * far_k;
+		y += c0 * far_k;
+	}
+	VERTEX.y += y;
+	NORMAL = normalize(vec3(-sx, 1.0, -sz));
 	wn = NORMAL;
 	if (hole > 0.0 && max(abs(w.x), abs(w.z)) < hole) {
 		VERTEX.y -= 60.0;
@@ -67,6 +80,14 @@ void fragment() {
 	float steep = smoothstep(0.35, 0.6, 1.0 - wn.y);
 	col = mix(col, rock_dark * (0.8 + small * 0.5), steep);
 	cloud = cloud_light(p, TIME);
+	// far woods: the canopy painted crown by crown (about 30 m each), deep teal, olive-gold or rust, with dark
+	// hollows between the crowns and the crowns' tops catching the light
+	float crown_v = texture(n_mid, TURN_A * p / 32.0 + 0.19).r;
+	float tree_hue = texture(n_mid, TURN_B * p / 140.0 + 0.53).r;
+	vec3 leafc = mix(vec3(0.05, 0.20, 0.23), vec3(0.30, 0.29, 0.09), smoothstep(0.56, 0.64, tree_hue));
+	leafc = mix(leafc, vec3(0.50, 0.22, 0.07), smoothstep(0.68, 0.72, tree_hue));
+	leafc *= 0.55 + smoothstep(0.3, 0.7, crown_v) * 0.6;
+	col = mix(col, leafc, smoothstep(0.05, 0.3, wood_k));
 	ALBEDO = col;
 	ROUGHNESS = 1.0;
 }

@@ -60,6 +60,7 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	var near_ground := MeshInstance3D.new()
 	near_ground.mesh = near_plane
 	near_ground.material_override = near_mat
+	near_mat_ref = near_mat
 	near_ground.extra_cull_margin = 200.0
 	near_ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(near_ground)
@@ -220,6 +221,7 @@ func _noise(s: int, freq: float, octaves: int, size: int) -> NoiseTexture2D:
 var _bi: Image
 var _mi: Image
 var _si: Image
+var near_mat_ref: ShaderMaterial
 
 func height_at(p: Vector2) -> float:
 	if _bi == null:
@@ -287,8 +289,14 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 	for f in [[Props.OAK, 6], [Props.SLENDER, 6], [Props.WINDSWEPT, 4], [Props.TWIN, 4], [Props.PINE, 5], [Props.DEAD, 3], [Props.GIANT, 4]]:
 		for n in f[1]:
 			forms.append(f[0])
+	var far_meshes := {}
 	for i in forms.size():
 		kinds["tree%d" % i] = [Props.tree(seed_value * 100 + i, forms[i]), []]
+		kinds["wood%d" % i] = [kinds["tree%d" % i][0], []]
+		Props.far = true
+		far_meshes["tree%d" % i] = Props.tree(seed_value * 100 + i, forms[i])
+		far_meshes["wood%d" % i] = far_meshes["tree%d" % i]
+		Props.far = false
 	var of_form := func(f: int) -> String:
 		var picks: Array[int] = []
 		for i in forms.size():
@@ -298,6 +306,8 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 	var grove_forms: Array[int] = [Props.OAK, Props.SLENDER, Props.TWIN, Props.PINE, Props.GIANT]
 	for i in 5:
 		kinds["shrub%d" % i] = [Props.shrub(seed_value * 200 + i), []]
+	for i in 6:
+		kinds["cover%d" % i] = [Props.cover(seed_value * 400 + i), []]
 	for i in 8:
 		kinds["rock%d" % i] = [Props.rock(seed_value * 300 + i, [0.25, 0.4, 0.6, 0.9, 1.4, 2.2, 3.6, 6.0][i]), []]
 	var km2 := (half * 2.0 / 1000.0) * (half * 2.0 / 1000.0)
@@ -317,7 +327,7 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			rock_spots.append(Vector3(p.x, p.y, size * [0.25, 0.4, 0.6, 0.9, 1.4, 2.2, 3.6, 6.0][int(kind.substr(4))]))
 	# groves: 0.6 a square km, 3 to 14 trees within 25 to 70 m, with shrubs round their edges
 	var groves: Array[Vector2] = []
-	for g in int(km2 * 0.6):
+	for g in int(km2 * 1.2):
 		var c := Vector2(rng.randf_range(-half, half), rng.randf_range(-half, half))
 		if not open.has_point(c):
 			groves.append(c)
@@ -328,9 +338,31 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			var p := c + Vector2.from_angle(rng.randf() * TAU) * r * sqrt(rng.randf())
 			var f: int = main if rng.randf() < 0.75 else rng.randi_range(0, Props.TREE_KINDS - 1)
 			put.call(of_form.call(f), p, rng.randf() * TAU, rng.randf_range(0.8, 1.15), 0.12)
+			# dark leafy cover in the tree's shade
+			for u in rng.randi_range(1, 4):
+				put.call("cover%d" % rng.randi_range(0, 5), p + Vector2.from_angle(rng.randf() * TAU) * rng.randf_range(1.0, 6.0), rng.randf() * TAU, rng.randf_range(0.7, 1.4), 0.05)
 		for s in rng.randi_range(6, 20):
 			var p := c + Vector2.from_angle(rng.randf() * TAU) * r * rng.randf_range(0.8, 1.4)
 			put.call("shrub%d" % rng.randi_range(0, 4), p, rng.randf() * TAU, rng.randf_range(0.7, 1.3), 0.1)
+	# woods, where the wood mask runs high: a tree every 10 m or so, cover beneath, out to 1.4 km; beyond that the
+	# ground paints them as a canopy (so they cost nothing far off)
+	ground_mat.set_shader_parameter("open_half", half_open)
+	near_mat_ref.set_shader_parameter("open_half", half_open)
+	var wood_reach := 900.0
+	var step := 12.0
+	var n := int(wood_reach / step)
+	for ix in range(-n, n):
+		for iz in range(-n, n):
+			var p := Vector2((ix + rng.randf()) * step, (iz + rng.randf()) * step)
+			if p.length() > wood_reach:
+				continue
+			var w := wood_at(p, half_open)
+			if w < 0.05 or rng.randf() > w:
+				continue
+			var f: int = grove_forms[clampi(int(_sample(_si, p / 900.0) * 9.0) - 2, 0, grove_forms.size() - 1)] if rng.randf() < 0.7 else grove_forms[rng.randi_range(0, grove_forms.size() - 1)]
+			put.call("wood" + of_form.call(f).substr(4), p, rng.randf() * TAU, rng.randf_range(0.8, 1.2), 0.12)
+			if rng.randf() < 0.3:
+				put.call("cover%d" % rng.randi_range(0, 5), p + Vector2.from_angle(rng.randf() * TAU) * rng.randf_range(1.0, 6.0), rng.randf() * TAU, rng.randf_range(0.8, 1.5), 0.05)
 	# lone trees: 1.2 a square km
 	for t in int(km2 * 1.2):
 		var p := Vector2(rng.randf_range(-half, half), rng.randf_range(-half, half))
@@ -338,12 +370,15 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 		var f: int = [Props.OAK, Props.SLENDER, Props.WINDSWEPT, Props.WINDSWEPT, Props.TWIN, Props.PINE, Props.DEAD][rng.randi_range(0, 6)]
 		put.call(of_form.call(f), p, rng.randf() * TAU, rng.randf_range(0.85, 1.25), 0.12)
 	# shrub patches: 6 a square km, 4 to 25 shrubs within 6 to 25 m
-	for g in int(km2 * 6.0):
+	for g in int(km2 * 16.0):
 		var c := Vector2(rng.randf_range(-half, half), rng.randf_range(-half, half))
 		var r := rng.randf_range(6.0, 25.0)
 		for s in rng.randi_range(4, 25):
 			var p := c + Vector2.from_angle(rng.randf() * TAU) * r * sqrt(rng.randf())
-			put.call("shrub%d" % rng.randi_range(0, 4), p, rng.randf() * TAU, rng.randf_range(0.6, 1.3), 0.1)
+			if rng.randf() < 0.35:
+				put.call("cover%d" % rng.randi_range(0, 5), p, rng.randf() * TAU, rng.randf_range(0.6, 1.3), 0.05)
+			else:
+				put.call("shrub%d" % rng.randi_range(0, 4), p, rng.randf() * TAU, rng.randf_range(0.6, 1.3), 0.1)
 	# rock outcrops: 1.5 a square km, a boulder or two with smaller stones round them
 	for g in int(km2 * 1.5):
 		var c := Vector2(rng.randf_range(-half, half), rng.randf_range(-half, half))
@@ -372,11 +407,34 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			if not groups.has(key):
 				groups[key] = []
 			groups[key].append(t)
-		var reach: float = {"tree": 6000.0, "shrub": 1400.0, "rock": 900.0}[kind]
+		var reach: float = {"tree": 6000.0, "wood": 950.0, "shrub": 800.0, "cover": 600.0, "rock": 900.0}[kind]
 		if k in ["rock4", "rock5", "rock6", "rock7"]:
 			reach = 3000.0
+		# trees: the full tree near, its plain far version beyond 350 m
+		var near_end := 350.0 if kind in ["tree", "wood"] else reach
+		var skip := OS.get_environment("PAINT_SKIP")
+		if skip != "" and (kind in skip.split(",") or (kind == "tree" and "far" in skip.split(",") and false)):
+			continue
 		for key in groups:
 			var g: Array = groups[key]
+			if kind in ["tree", "wood"] and not ("far" in skip.split(",")):
+				var fm := MultiMesh.new()
+				fm.transform_format = MultiMesh.TRANSFORM_3D
+				fm.mesh = far_meshes[k]
+				fm.instance_count = g.size()
+				for i in g.size():
+					fm.set_instance_transform(i, g[i])
+				var fi := MultiMeshInstance3D.new()
+				fi.multimesh = fm
+				fi.material_override = mat
+				fi.extra_cull_margin = 8.0
+				fi.visibility_range_begin = near_end
+				fi.visibility_range_begin_margin = 30.0
+				fi.visibility_range_end = reach
+				fi.visibility_range_end_margin = reach * 0.1
+				fi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+				fi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				add_child(fi)
 			var mm := MultiMesh.new()
 			mm.transform_format = MultiMesh.TRANSFORM_3D
 			mm.mesh = kinds[k][0]
@@ -387,10 +445,10 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			mi.multimesh = mm
 			mi.material_override = mat
 			mi.extra_cull_margin = 8.0
-			mi.visibility_range_end = reach
-			mi.visibility_range_end_margin = reach * 0.1
+			mi.visibility_range_end = near_end
+			mi.visibility_range_end_margin = 30.0 if kind in ["tree", "wood"] else reach * 0.1
 			mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if kind == "tree" or k in ["rock4", "rock5", "rock6", "rock7"] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if kind in ["tree", "wood"] or k in ["rock4", "rock5", "rock6", "rock7"] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(mi)
 	counts["giants"] = giants
 	counts["groves"] = groves
@@ -432,3 +490,13 @@ func great_at(p: Vector2) -> float:
 	var turn_b := Transform2D(Vector2(0.28, 0.96), Vector2(-0.96, 0.28), Vector2.ZERO)
 	var g := _sample(_bi, turn_b.basis_xform(p) / 11000.0 + Vector2(0.61, 0.61))
 	return smoothstep(0.58, 0.78, g) * 140.0 * smoothstep(3500.0, 6000.0, p.length())
+
+
+## How much woodland is here (0 to 1): the same as the ground's painted canopy, so the near trees stand where
+## the far canopy is drawn.
+func wood_at(p: Vector2, open_half: Vector2) -> float:
+	height_at(p)
+	var turn_b := Transform2D(Vector2(0.28, 0.96), Vector2(-0.96, 0.28), Vector2.ZERO)
+	var w := smoothstep(0.54, 0.64, _sample(_si, turn_b.basis_xform(p) / 3200.0 + Vector2(0.71, 0.71)))
+	var o := Vector2(absf(p.x), absf(p.y)) - open_half - Vector2(150.0, 150.0)
+	return w * smoothstep(0.0, 150.0, maxf(o.x, o.y))
