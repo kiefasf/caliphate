@@ -6,7 +6,7 @@ render_mode cull_disabled, specular_disabled;
 
 #include "res://shaders/paint/land.gdshaderinc"
 
-uniform vec3 shade : source_color = vec3(0.17, 0.23, 0.33);
+uniform vec3 shade : source_color = vec3(0.06, 0.20, 0.27);
 uniform vec2 wind_dir = vec2(0.8, 0.6);
 uniform float wind = 1.0;
 varying vec3 wbase;
@@ -57,5 +57,5 @@ void fragment() {
 void light() {
 	float lit = ATTENUATION * cloud;
 	vec3 sun = LIGHT_COLOR / PI;
-	DIFFUSE_LIGHT += mix(shade * length(sun) * 0.30, sun * 0.95, lit);
+	DIFFUSE_LIGHT += mix(shade * length(sun) * 0.42, sun * 0.95, lit);
 }

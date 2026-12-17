@@ -39,6 +39,7 @@ func _run() -> void:
 		"2_middle": [Vector3(0, 130, 230), Vector3(0, 0, -120)],
 		"3_low": [Vector3(spot.x + 40, h0 + 24.0, spot.y + 120), Vector3(grove.x, h0 + 4.0, grove.y)],
 		"4_ground_grove": [Vector3(spot.x, h0 + 1.7, spot.y), Vector3(grove.x, h0 + 6.0, grove.y)],
+		"6_grove_sunlit": [Vector3(grove.x - 70, h0 + 2.5, grove.y - 75), Vector3(grove.x, h0 + 6.0, grove.y)],
 		"5_ground_away": [Vector3(spot.x, h0 + 1.7, spot.y), Vector3(spot.x + 600, h0 + 1.0, spot.y + 500)],
 	}
 	var report := "seed %d, %d grass tufts, things: %s\n" % [s, tufts, counts]

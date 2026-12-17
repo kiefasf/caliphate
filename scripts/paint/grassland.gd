@@ -48,7 +48,7 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	# the sun: low and warm
 	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-sun_height_deg, sun_turn_deg, 0.0)
-	sun.light_color = Color(1.0, 0.72, 0.50)
+	sun.light_color = Color(1.0, 0.76, 0.46)   # amber gold, toward #E6B83C
 	sun.light_energy = 1.0
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 120.0
@@ -65,13 +65,15 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	env = Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	# the fill in the shade: cool teal, never grey (canopy cerulean #1E6B7B)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.118, 0.420, 0.482)
 	env.ambient_light_energy = 0.22
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = 0.9
+	env.tonemap_exposure = 0.8
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	env.fog_light_color = Color(0.36, 0.39, 0.43)
+	env.fog_light_color = Color(0.52, 0.66, 0.64)   # between jade mist #38A89D and pale haze #DCE6E2
 	env.fog_density = 0.00011
 	env.fog_height = 60.0              # thicker low over the land, thinner high up: the armies stay clear from above
 	env.fog_height_density = 0.004
@@ -83,8 +85,9 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 	env.glow_bloom = 0.08
 	env.glow_hdr_threshold = 1.2
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 0.82
+	env.adjustment_saturation = 1.0
 	env.adjustment_contrast = 1.1
+	env.adjustment_color_correction = teal_gold_grade()
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -167,6 +170,7 @@ func _sample(img: Image, uv: Vector2) -> float:
 
 
 const Props = preload("res://scripts/paint/props.gd")
+const Brushes = preload("res://scripts/paint/brushes.gd")
 
 ## Things on the land, scattered as they grow: trees in small groves and alone, shrubs in patches, rocks in
 ## small outcrops. Wide open ground is left between them, and a clear stretch round the middle where armies
@@ -176,6 +180,7 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 	rng.seed = seed_value * 31337
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/paint/thing.gdshader")
+	mat.set_shader_parameter("leaves", Brushes.leaf_clumps(seed_value))
 	for k in ["n_big", "n_mid", "n_fine", "n_cloud"]:
 		mat.set_shader_parameter(k, ground_mat.get_shader_parameter(k))
 	var kinds := {}
@@ -251,6 +256,7 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			var mi := MultiMeshInstance3D.new()
 			mi.multimesh = mm
 			mi.material_override = mat
+			mi.extra_cull_margin = 8.0
 			mi.visibility_range_end = reach
 			mi.visibility_range_end_margin = reach * 0.1
 			mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
@@ -258,3 +264,26 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 			add_child(mi)
 	counts["groves"] = groves
 	return counts
+
+
+## The colour grade, made here instead of downloaded: a 3D table that pushes the darks toward deep teal and
+## the lights toward amber gold, the split both reference paintings are built on. One cheap pass at the end.
+static func teal_gold_grade() -> ImageTexture3D:
+	const N := 17
+	var teal := Vector3(-0.03, 0.015, 0.035)
+	var gold := Vector3(0.035, 0.01, -0.04)
+	var layers: Array[Image] = []
+	for b in N:
+		var img := Image.create(N, N, false, Image.FORMAT_RGB8)
+		for g in N:
+			for r in N:
+				var c := Vector3(r, g, b) / float(N - 1)
+				var l := c.dot(Vector3(0.2126, 0.7152, 0.0722))
+				var dark := pow(1.0 - l, 2.0)
+				var light := pow(l, 2.5)
+				var o := (c + teal * dark + gold * light).clamp(Vector3.ZERO, Vector3.ONE)
+				img.set_pixel(r, g, Color(o.x, o.y, o.z))
+		layers.append(img)
+	var tex := ImageTexture3D.new()
+	tex.create(Image.FORMAT_RGB8, N, N, N, false, layers)
+	return tex

@@ -5,7 +5,7 @@ render_mode specular_disabled;
 
 #include "res://shaders/paint/land.gdshaderinc"
 
-uniform vec3 shade : source_color = vec3(0.17, 0.23, 0.33);   // the colour of shadow
+uniform vec3 shade : source_color = vec3(0.06, 0.20, 0.27);   // the colour of shadow
 varying vec3 wpos;
 varying float cloud;
 
@@ -29,7 +29,11 @@ void fragment() {
 	float small = brush(p * 1.3 + 13.0, 3.0);
 	float near = 1.0 - smoothstep(80.0, 450.0, d);
 	float far = 1.0 - smoothstep(2500.0, 9000.0, d);
-	col *= 1.0 + ((big - 0.5) * 0.30 * far + (small - 0.5) * 0.26 * near);
+	// the dabs change hue as well as tone, as paint does: some lean to ochre, some to teal
+	float dab = (big - 0.5) * far + (small - 0.5) * near * 0.9;
+	col *= 1.0 + dab * 0.45;
+	col = mix(col, c_ochre, smoothstep(0.25, 0.45, dab) * 0.22);
+	col = mix(col, c_cool, smoothstep(-0.25, -0.45, dab) * 0.35);
 	cloud = cloud_light(p, TIME);
 	ALBEDO = col;
 	ROUGHNESS = 1.0;
@@ -37,7 +41,8 @@ void fragment() {
 
 void light() {
 	float nl = dot(NORMAL, LIGHT);
-	float lit = smoothstep(-0.05, 0.35, nl) * ATTENUATION * cloud;
+	// flat land in full light; only slopes that turn from the sun fall into shade
+	float lit = smoothstep(-0.03, 0.06, nl) * ATTENUATION * cloud;
 	vec3 sun = LIGHT_COLOR / PI;
-	DIFFUSE_LIGHT += mix(shade * length(sun) * 0.30, sun, lit);
+	DIFFUSE_LIGHT += mix(shade * length(sun) * 0.42, sun * 0.85, lit);
 }

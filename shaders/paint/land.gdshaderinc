@@ -12,11 +12,11 @@ uniform vec2 cloud_drift = vec2(6.0, 2.5);   // m a second
 uniform float cloud_scale = 2600.0;
 
 // the grassland's few chosen colours
-uniform vec3 c_deep : source_color = vec3(0.11, 0.18, 0.17);   // deep blue-green
-uniform vec3 c_cool : source_color = vec3(0.19, 0.28, 0.23);   // cool green
-uniform vec3 c_green : source_color = vec3(0.31, 0.37, 0.20);  // fresh green
-uniform vec3 c_gold : source_color = vec3(0.52, 0.46, 0.27);   // sunlit gold-green
-uniform vec3 c_ochre : source_color = vec3(0.46, 0.34, 0.21);  // dry ochre
+uniform vec3 c_deep : source_color = vec3(0.06, 0.17, 0.21);   // deep blue-green
+uniform vec3 c_cool : source_color = vec3(0.12, 0.36, 0.38);   // cool green
+uniform vec3 c_green : source_color = vec3(0.30, 0.33, 0.16);  // fresh green
+uniform vec3 c_gold : source_color = vec3(0.78, 0.55, 0.18);   // sunlit gold-green
+uniform vec3 c_ochre : source_color = vec3(0.72, 0.35, 0.11);  // dry ochre
 
 const mat2 TURN_A = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8));
 const mat2 TURN_B = mat2(vec2(0.28, 0.96), vec2(-0.96, 0.28));
@@ -43,10 +43,12 @@ vec3 land_colour(vec2 p) {
 	float f = b + (m - 0.5) * 0.18;
 	float stepped = (floor(f * 9.0) + smoothstep(0.35, 0.65, fract(f * 9.0))) / 9.0;
 	f = mix(f, stepped, 0.35);
-	vec3 col = mix(c_deep, c_cool, smoothstep(0.22, 0.44, f));
-	col = mix(col, c_green, smoothstep(0.40, 0.56, f));
-	col = mix(col, c_gold, smoothstep(0.55, 0.74, f));
-	col = mix(col, c_ochre, smoothstep(0.68, 0.86, m) * smoothstep(0.5, 0.66, f) * 0.45);
+	// the palette of the paintings: deep teal in the hollows, olive, then amber gold and burnt ochre over most
+	// of the open land, so the light has warm ground to fall on
+	vec3 col = mix(c_deep, c_cool, smoothstep(0.16, 0.30, f));
+	col = mix(col, c_green, smoothstep(0.26, 0.44, f));
+	col = mix(col, c_gold, smoothstep(0.52, 0.74, f) * 0.8);
+	col = mix(col, c_ochre, smoothstep(0.62, 0.82, m) * smoothstep(0.45, 0.62, f) * 0.5);
 	return col;
 }
 
@@ -63,5 +65,5 @@ float brush(vec2 p, float size) {
 // 1 in sun, 0 under a cloud's shadow; soft-edged
 float cloud_light(vec2 p, float time) {
 	float c = texture(n_cloud, (p - cloud_drift * time) / cloud_scale).r;
-	return 1.0 - smoothstep(0.40, 0.60, c) * 0.9;
+	return 1.0 - smoothstep(0.55, 0.62, c) * 0.9;
 }

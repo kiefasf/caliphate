@@ -2,11 +2,11 @@
 // sun, and clouds as loose washes lit gold on the sun's side.
 shader_type sky;
 
-uniform vec3 top : source_color = vec3(0.16, 0.21, 0.28);
-uniform vec3 horizon : source_color = vec3(0.52, 0.47, 0.41);
-uniform vec3 sun_col : source_color = vec3(0.95, 0.62, 0.34);
-uniform vec3 cloud_lit : source_color = vec3(0.78, 0.62, 0.46);
-uniform vec3 cloud_shade : source_color = vec3(0.24, 0.27, 0.32);
+uniform vec3 top : source_color = vec3(0.07, 0.17, 0.22);
+uniform vec3 horizon : source_color = vec3(0.56, 0.60, 0.58);
+uniform vec3 sun_col : source_color = vec3(0.90, 0.72, 0.24);
+uniform vec3 cloud_lit : source_color = vec3(0.80, 0.66, 0.44);
+uniform vec3 cloud_shade : source_color = vec3(0.11, 0.20, 0.24);
 uniform sampler2D clouds : repeat_enable, filter_linear_mipmap;
 uniform sampler2D wash : repeat_enable, filter_linear_mipmap;
 
@@ -15,7 +15,7 @@ void sky() {
 	float y = d.y;
 	vec3 col = mix(horizon, top, smoothstep(-0.02, 0.55, y));
 	float s = max(dot(d, LIGHT0_DIRECTION), 0.0);
-	col += sun_col * (pow(s, 6.0) * 0.35 + pow(s, 60.0) * 0.6 + pow(s, 900.0) * 3.0);
+	col += sun_col * (pow(s, 6.0) * 0.14 + pow(s, 60.0) * 0.45 + pow(s, 900.0) * 3.0);
 	if (y > 0.0) {
 		vec2 uv = d.xz / (y + 0.12) * 0.35 + vec2(TIME * 0.0015, 0.0);
 		float c = texture(clouds, uv).r;
