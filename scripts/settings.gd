@@ -30,9 +30,29 @@ const DEFAULTS := {
 }
 
 
+## The game was renamed (17 Dec 2026), and Godot keeps each game's saved files in a folder named after
+## it: the first time the game starts under its new name, the player's settings, name and saved
+## formations are copied over from the old folder, so nothing they chose is lost. Never overwrites.
+const OLD_NAME := "Caliphate"
+const CARRIED := ["settings.cfg", "player.cfg", "formations.json"]
+
+static func carry_over_old_files() -> void:
+	if Engine.has_meta("carried_over"):
+		return
+	Engine.set_meta("carried_over", true)
+	var now := OS.get_user_data_dir()
+	var old := now.get_base_dir().path_join(OLD_NAME)
+	if now.get_file() == OLD_NAME or not DirAccess.dir_exists_absolute(old):
+		return
+	for f in CARRIED:
+		if FileAccess.file_exists(old.path_join(f)) and not FileAccess.file_exists(now.path_join(f)):
+			DirAccess.copy_absolute(old.path_join(f), now.path_join(f))
+
+
 static func _cfg() -> ConfigFile:
 	if Engine.has_meta("settings_cfg"):
 		return Engine.get_meta("settings_cfg")
+	carry_over_old_files()
 	var c := ConfigFile.new()
 	if DisplayServer.get_name() != "headless":   # (the tests use the defaults, whatever the player chose)
 		c.load(FILE)   # (missing at first: every setting is then its default)

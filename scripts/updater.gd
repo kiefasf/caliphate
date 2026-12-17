@@ -7,8 +7,8 @@ extends Node
 ## within the app, even though it's the same version"): every build has a build number, and the release names the
 ## number of the build it carries in a line hidden in its notes. Only in the exported game (not in the editor or the tests). Nothing about you is sent.
 
-const LATEST := "https://api.github.com/repos/kiefasf/caliphate/releases/latest"
-const ASSET := "Caliphate-setup.exe"
+const LATEST := "https://api.github.com/repos/kiefasf/warstrategy/releases/latest"
+const ASSET := "Warstrategy-setup.exe"
 
 signal found(version: String, url: String, rebuild: bool)
 signal progress(text: String)
@@ -70,7 +70,7 @@ func check() -> void:
 	add_child(_http)
 	_http.timeout = 15.0
 	_http.request_completed.connect(_checked)
-	_http.request(LATEST, ["User-Agent: Caliphate-game", "Accept: application/vnd.github+json"])
+	_http.request(LATEST, ["User-Agent: Warstrategy-game", "Accept: application/vnd.github+json"])
 
 
 func _checked(result: int, code: int, _h: PackedStringArray, body: PackedByteArray) -> void:
@@ -93,7 +93,7 @@ func download(url: String) -> void:
 	_http.download_file = _file
 	_http.max_redirects = 10
 	_http.request_completed.connect(_downloaded)
-	_http.request(url, ["User-Agent: Caliphate-game"])
+	_http.request(url, ["User-Agent: Warstrategy-game"])
 	set_process(true)
 
 

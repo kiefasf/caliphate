@@ -38,6 +38,7 @@ var _ai_sides: Array = []   # (host) sides the AI took over because all their pl
 
 
 func _ready() -> void:
+	preload("res://scripts/settings.gd").carry_over_old_files()   # (first thing: the saved files from before the rename)
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected)

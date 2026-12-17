@@ -12,7 +12,7 @@ func _ok(name: String, got, want) -> void:
 
 
 func _rel(tag: String, body: String) -> Dictionary:
-	return {"tag_name": tag, "body": body, "assets": [{"name": "Caliphate-setup.exe", "browser_download_url": "U"}]}
+	return {"tag_name": tag, "body": body, "assets": [{"name": "Warstrategy-setup.exe", "browser_download_url": "U"}]}
 
 
 func _initialize() -> void:

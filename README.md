@@ -1,4 +1,4 @@
-# Caliphate (working title)
+# Warstrategy
 
 A realistic 2D battle game made with Godot 4. Two armies, the same on both sides, meet on
 open ground, and you command one of them. Every soldier is a body of his own (a small

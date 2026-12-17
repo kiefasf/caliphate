@@ -1,4 +1,4 @@
-// Caliphate's installer and updater (12 Dec 2026). One small program, built with the C# compiler that
+// Warstrategy's installer and updater (12 Dec 2026). One small program, built with the C# compiler that
 // comes with every Windows (.NET Framework 4), with the whole game packed inside it.
 // It always installs to the same folder, so a new version replaces the old one: one folder, one
 // Start menu entry, one desktop shortcut. The game runs it with /update when you agree to update:
@@ -14,7 +14,8 @@ using Microsoft.Win32;
 
 static class Setup
 {
-    const string Name = "Caliphate";
+    const string Name = "Warstrategy";
+    const string OldName = "Caliphate";   // (the game's working title until 17 Dec 2026: its copy is removed)
 
     [STAThread]
     static int Main(string[] args)
@@ -38,10 +39,10 @@ static class Setup
             // the game must be closed before its files can be replaced
             for (int i = 0; i < 60; i++)
             {
-                if (Process.GetProcessesByName(Name).Length == 0) break;
+                if (Running() == 0) break;
                 Thread.Sleep(500);
             }
-            if (Process.GetProcessesByName(Name).Length > 0)
+            if (Running() > 0)
             {
                 MessageBox.Show(Name + " is still running. Close it and run the setup again.", Name + " setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return 2;
@@ -79,6 +80,7 @@ static class Setup
                 k.SetValue("NoModify", 1);
                 k.SetValue("NoRepair", 1);
             }
+            RemoveOld();
             Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = dir });
             return 0;
         }
@@ -87,6 +89,30 @@ static class Setup
             MessageBox.Show("The setup could not finish:\n" + ex.Message, Name + " setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 3;
         }
+    }
+
+    // the game running under its new name or its old one
+    static int Running()
+    {
+        return Process.GetProcessesByName(Name).Length + Process.GetProcessesByName(OldName).Length;
+    }
+
+    // the copy installed under the old name: its folder, shortcuts and entry in Windows' list of apps
+    // (the player's settings are not in it: the game copies them over itself)
+    static void RemoveOld()
+    {
+        try
+        {
+            string old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", OldName);
+            foreach (string lnk in new[] {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), OldName + ".lnk"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), OldName + ".lnk") })
+                if (File.Exists(lnk)) File.Delete(lnk);
+            Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + OldName, false);
+            if (Directory.Exists(old) && File.Exists(Path.Combine(old, OldName + ".exe")))
+                Directory.Delete(old, true);
+        }
+        catch (Exception) { }   // (whatever is left of it does no harm)
     }
 
     static int Uninstall(string dir)

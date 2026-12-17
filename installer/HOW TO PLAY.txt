@@ -1,0 +1,32 @@
+WARSTRATEGY - how to play
+
+ALONE
+1. Unzip this folder anywhere.
+2. Double-click Warstrategy.exe.
+3. Choose Battle. Press F1 in battle for the guide.
+
+WITH FRIENDS (up to 4 on each army)
+Everyone needs Radmin VPN (free, radmin-vpn.com) and this same folder.
+
+1. One person (the host) opens Radmin VPN, clicks "Network", then
+   "Create network", and gives it a name and password.
+2. Everyone else opens Radmin VPN, clicks "Network", then "Join network",
+   and types that name and password.
+3. Everyone opens Warstrategy.exe and chooses "Play with Friends".
+4. Type your name.
+5. The host clicks "Host". The game shows the host's address
+   (it starts with 26.). The host tells it to the others.
+6. The others type that address and click "Join".
+7. Everyone picks an army. The host can click an army's name to rename it.
+   An army nobody picks is played by the computer.
+8. The host clicks "Start the battle".
+
+If Windows asks whether to let Warstrategy through the firewall, click Allow
+(private networks).
+
+Two or more on one army share it: the first player takes the left end of
+the line, the next the part to their right. You command only your own groups.
+Your teammates' groups show their names.
+
+Space pauses for everyone. The host sets the speed (1-4) and starts a new
+battle (R).

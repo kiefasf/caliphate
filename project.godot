@@ -10,9 +10,9 @@ config_version=5
 
 [application]
 
-config/name="Caliphate"
+config/name="Warstrategy"
 config/version="0.6"
-config/build="202612170936"
+config/build="202612170944"
 config/description="Rule a city: give rulings, build, and defend."
 run/main_scene="res://scenes/start.tscn"
 config/features=PackedStringArray("4.7")
