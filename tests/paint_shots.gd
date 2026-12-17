@@ -73,6 +73,17 @@ func _run() -> void:
 		var hg := land.height_at(gi)
 		views["9_giant"] = [Vector3(gi.x + 9, hg + 1.4, gi.y + 12), Vector3(gi.x, hg + 3.5, gi.y)]
 	views["10_grove_close"] = [Vector3(grove.x + 8, h0 + 1.8, grove.y + 45), Vector3(grove.x, h0 + 7.0, grove.y)]
+	# a wood seen from the open ground, 600 m off
+	var wood := Vector2.ZERO
+	var wd := 1e9
+	for gx in range(-30, 31):
+		for gz in range(-30, 31):
+			var q := Vector2(gx, gz) * 60.0
+			if land.wood_at(q, Vector2(600, 330)) > 0.8 and q.length() < wd:
+				wd = q.length()
+				wood = q
+	var wfrom := wood - wood.normalized() * 600.0
+	views["12_wood_far"] = [Vector3(wfrom.x, land.height_at(wfrom) + 1.7, wfrom.y), Vector3(wood.x, land.height_at(wood) + 8.0, wood.y)]
 	print("terraces at ", terr, ", great height at ", peak)
 	var report := "seed %d, %d grass tufts, things: %s\n" % [s, tufts, counts]
 	for name in views:

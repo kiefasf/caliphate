@@ -38,6 +38,8 @@ varying float moss_k;
 varying float hue;
 varying float swayv;
 varying float groove;
+varying float mist_k;
+varying float far_lv;
 
 void vertex() {
 	vec3 o = MODEL_MATRIX[3].xyz;
@@ -67,6 +69,9 @@ void vertex() {
 		n = normalize(n + (right * c.x + up * c.y) / max(length(UV2) * scale, 0.01) * 0.45);
 	}
 	wpos = world;
+	// far woods stand with their feet in haze: the lower few metres of a far tree fade toward the mist
+	float above = world.y - o.y;
+	mist_k = (1.0 - smoothstep(0.5, 8.0, above)) * smoothstep(250.0, 1400.0, length((VIEW_MATRIX * vec4(world, 1.0)).xyz)) * 0.75;
 	wn = n;
 	// each tree its own colour, as in the paintings: most deep teal, some olive-gold, some rust
 	hue = fract(sin(dot(o.xz, vec2(12.9898, 78.233))) * 43758.5453);
@@ -81,13 +86,18 @@ void fragment() {
 	vec3 base;
 	line = 0.0;
 	groove = 0.0;
+	far_lv = 0.0;
 	moss_k = 0.0;
 	inner = 1.0;
 	paint_tone = 0.5;
 	if (kind > 0.9) {
-		vec4 p = texture(leaves, UV);
-		// far off the texture's small copies blur the leaves' edges thin: lower the cut so a far crown stays whole
-		float cut = mix(0.5, 0.12, smoothstep(60.0, 700.0, length(VERTEX)));
+		// far off, the texture is read sharper than the screen would ask, so a far crown keeps a ragged edge of
+		// leaves instead of blurring to a round ball (the paint pass then softens it into brushwork)
+		float far_leaf = smoothstep(60.0, 900.0, length(VERTEX));
+		float sharp = mix(1.0, 0.55, far_leaf);
+		far_lv = far_leaf;
+		vec4 p = textureGrad(leaves, UV, dFdx(UV) * sharp, dFdy(UV) * sharp);
+		float cut = mix(0.5, 0.3, far_leaf);
 		if (p.a < cut) discard;
 		// ink at the edge of the brush shape: where the blurred shape thins, the paint is at its edge
 		float soft = textureLod(leaves, UV, 3.0).a;
@@ -97,12 +107,12 @@ void fragment() {
 		if (p.g > 0.5) {
 			line = 0.0;
 		}
-		// deep green-teal, a rust clump now and then
-		vec3 crown = leaf_mid;
-		crown = mix(crown, vec3(0.42, 0.40, 0.13), step(0.55, hue));
-		crown = mix(crown, leaf_rust * 0.85, step(0.82, hue));
-		crown = mix(crown, leaf_shade * 1.6, step(0.94, hue));
-		base = mix(crown, leaf_rust, step(0.9, tone) * 0.6);
+		// one family of colour, as a painted wood is: most crowns deep teal to green-teal, a few olive-gold,
+		// a rare rust one as an accent
+		vec3 crown = mix(leaf_mid, vec3(0.010, 0.073, 0.040), smoothstep(0.0, 0.75, hue));
+		crown = mix(crown, vec3(0.085, 0.095, 0.012), step(0.80, hue));
+		crown = mix(crown, leaf_rust * 0.85, step(0.95, hue));
+		base = mix(crown, leaf_rust, step(0.93, tone) * 0.5 * (1.0 - far_leaf));
 		base = mix(base, pale * 0.8, step(0.5, p.g));
 		// inside the crown it is darker: the light doesn't get in
 		inner = mix(0.30, 1.0, smoothstep(0.2, 0.9, edge));
@@ -163,8 +173,18 @@ void light() {
 		vec3 own = ALBEDO;
 		vec3 shade_c = mix(leaf_shade, own * 0.6, 0.35);
 		vec3 mid_c = own;
-		vec3 lit_c = mix(leaf_lit, own, 0.15 + step(0.9, tone) * 0.4);
+		vec3 lit_c = mix(leaf_lit, own, 0.4 + step(0.9, tone) * 0.3);
+		// far off a crown is lit as one mass in its own colour: a warm top, the rest its own deep hue, so a
+		// far wood reads as one painted body rather than sparks of gold
+		lit = mix(lit, lit * 0.55, far_lv);
+		lit_c = mix(lit_c, mix(own * 1.1, leaf_lit, 0.22), far_lv);
+		shade_c = mix(shade_c, mix(leaf_shade, own, 0.3) * 0.75, far_lv);
+		lit_c = mix(own * 1.3, lit_c, 0.5);
 		want = mix(mix(shade_c, mid_c, smoothstep(0.0, 0.6, lit)), lit_c, smoothstep(0.55, 1.0, lit)) * inner;
+		// the sun lands as scattered gold flecks on the tops of the leaf masses, not as whole gold crowns: only
+		// where the light is full and the brush stroke is light does the leaf catch fire
+		float fleck = smoothstep(0.78, 0.86, lit * 0.55 + paint_tone * 0.6) * (1.0 - far_lv * 0.6);
+		want = mix(want, leaf_lit * vec3(1.25, 1.2, 0.5), fleck);
 	} else if (kind > 0.25) {
 		// the rock: its shade glows cerulean, its lit face stays dark and warm, moss on top turns gold
 		vec3 stone = mix(rock_glow * 0.17, rock_lit * 0.3, lit);
@@ -173,9 +193,15 @@ void light() {
 	} else {
 		// bark: warm where lit, cool teal-violet in its shade
 		// (in linear light: the shade a deep violet-teal, near black)
-		want = mix(vec3(0.012, 0.011, 0.024) * (0.6 + ALBEDO * 4.0), ALBEDO * 0.75 + vec3(0.012, 0.005, 0.0), lit);
+		want = mix(vec3(0.014, 0.013, 0.008) * (0.6 + ALBEDO * 4.0) + vec3(0.0, 0.004, 0.006), ALBEDO * 0.75 + vec3(0.012, 0.005, 0.0), lit);
 		want = mix(want, mix(rock_glow * 0.12, moss * 0.4, lit), moss_k);
+		// and on the bark: a gold splash where the sun falls on a light stroke
+		want = mix(want, leaf_lit * vec3(1.0, 0.95, 0.4), smoothstep(0.8, 0.9, lit * 0.5 + paint_tone * 0.55) * 0.8);
 	}
-	want = mix(want, ink, line * 0.9);
+	// the edge of a sunlit crown is painted gold, as the sun catches it (from where the sun truly stands), the
+	// edge in shade dark ink
+	vec3 rim = mix(ink, leaf_lit * 0.8, smoothstep(0.3, 0.7, nl) * step(0.9, kind) * (1.0 - far_lv * 0.5));
+	want = mix(want, rim, line * 0.9);
+	want = mix(want, vec3(0.20, 0.27, 0.29), mist_k * 0.6);
 	DIFFUSE_LIGHT += want / max(ALBEDO, vec3(0.01)) * power;
 }
