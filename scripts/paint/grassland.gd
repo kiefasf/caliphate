@@ -130,6 +130,46 @@ func paint(s: int, sun_height_deg: float = 9.0, sun_turn_deg: float = 205.0) -> 
 		mist.position.y = layer[0]
 		mist.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mist)
+	# ground mist lying in the hollows, 3 km across round the eye, a point every 15 m; it reads the land as the
+	# ground does, so it is given the ground's noises and settings
+	var gm_mat := ShaderMaterial.new()
+	gm_mat.shader = load("res://shaders/paint/ground_mist.gdshader")
+	for u in ground_mat.shader.get_shader_uniform_list():
+		var val = ground_mat.get_shader_parameter(u["name"])
+		if val != null:
+			gm_mat.set_shader_parameter(u["name"], val)
+	var gm_sheet := PlaneMesh.new()
+	gm_sheet.size = Vector2(3000, 3000)
+	gm_sheet.subdivide_width = 199
+	gm_sheet.subdivide_depth = 199
+	ground_mist = MeshInstance3D.new()
+	ground_mist.mesh = gm_sheet
+	ground_mist.material_override = gm_mat
+	ground_mist.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ground_mist.extra_cull_margin = 200.0
+	ground_mist.visible = false   # the far sheet read as a hard white strip: the mist in the air reaches far enough
+	add_child(ground_mist)
+	# near the eye the mist is real fog in the air (within about 250 m, where the sheet fades out): lit by the
+	# sun, shadowed by trees, glowing toward the light
+	env.volumetric_fog_enabled = true
+	env.volumetric_fog_density = 0.0
+	env.volumetric_fog_length = 800.0
+	env.volumetric_fog_detail_spread = 2.0
+	env.volumetric_fog_albedo = Color(0.95, 0.94, 0.88)
+	env.volumetric_fog_anisotropy = 0.55
+	env.volumetric_fog_ambient_inject = 0.6
+	env.volumetric_fog_sky_affect = 0.0
+	var air_mat := ShaderMaterial.new()
+	air_mat.shader = load("res://shaders/paint/ground_mist_air.gdshader")
+	for u in ground_mat.shader.get_shader_uniform_list():
+		var val = ground_mat.get_shader_parameter(u["name"])
+		if val != null:
+			air_mat.set_shader_parameter(u["name"], val)
+	air_mist = FogVolume.new()
+	air_mist.shape = RenderingServer.FOG_VOLUME_SHAPE_BOX
+	air_mist.size = Vector3(1700, 400, 1700)
+	air_mist.material = air_mat
+	add_child(air_mist)
 	# the paint pass over the finished picture: brush dabs, wet edges, paper grain
 	var paint_mat := ShaderMaterial.new()
 	paint_mat.shader = load("res://shaders/paint/paint.gdshader")
@@ -264,6 +304,10 @@ var _bi: Image
 var _mi: Image
 var _si: Image
 var near_mat_ref: ShaderMaterial
+## the ground mist: a sheet at its top, following the eye
+var ground_mist: MeshInstance3D
+## and the same mist as real fog in the air near the eye, so on foot you stand in it
+var air_mist: FogVolume
 
 func height_at(p: Vector2) -> float:
 	if _bi == null:
@@ -390,6 +434,10 @@ func scatter(half: float, half_open: Vector2) -> Dictionary:
 	# ground paints them as a canopy (so they cost nothing far off)
 	ground_mat.set_shader_parameter("open_half", half_open)
 	near_mat_ref.set_shader_parameter("open_half", half_open)
+	if ground_mist:
+		(ground_mist.material_override as ShaderMaterial).set_shader_parameter("open_half", half_open)
+	if air_mist:
+		(air_mist.material as ShaderMaterial).set_shader_parameter("open_half", half_open)
 	var wood_reach := 900.0
 	var step := 12.0
 	var n := int(wood_reach / step)
@@ -549,3 +597,8 @@ func _process(_delta: float) -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam:
 		RenderingServer.global_shader_parameter_set("eye_pos", cam.global_position)
+		# the ground mist follows the eye, a whole step of its points at a time so it never swims
+		if ground_mist:
+			ground_mist.global_position = Vector3(snappedf(cam.global_position.x, 15.0), 0.0, snappedf(cam.global_position.z, 15.0))
+		if air_mist:
+			air_mist.global_position = cam.global_position

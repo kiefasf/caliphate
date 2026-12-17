@@ -15,7 +15,7 @@ uniform float far_from = 60.0;     // m: the dabs start growing here
 uniform float far_to = 3000.0;     // m: and are their largest here
 uniform float wobble = 1.6;        // px: how far edges wander
 uniform float paper = 0.06;        // how strong the paper grain is
-uniform float outline = 0.85;      // how dark the painted outlines are
+uniform float outline = 0.0;       // painted outlines round things: off (the reference paintings draw none)
 uniform vec3 ink = vec3(0.03, 0.045, 0.06);
 
 // how near the land or thing at this spot is, as 1/distance (flat land changes evenly in it across the screen,
@@ -77,11 +77,13 @@ void fragment() {
 	col *= 1.0 + (pg - 0.5) * paper * 2.0;
 	// outlines: dark paint where a thing stands in front of something farther off, a little wobbly (from the
 	// wet-edge drift), thinner where the thing is brightly lit, as a painter leaves the light side soft
+	if (outline > 0.0) {
 	vec2 lo = px * 2.2;
 	float nc = near_of(uv, INV_PROJECTION_MATRIX);
 	float lap = (near_of(uv + vec2(lo.x, 0.0), INV_PROJECTION_MATRIX) + near_of(uv - vec2(lo.x, 0.0), INV_PROJECTION_MATRIX) + near_of(uv + vec2(0.0, lo.y), INV_PROJECTION_MATRIX) + near_of(uv - vec2(0.0, lo.y), INV_PROJECTION_MATRIX) - 4.0 * nc) / max(nc, 1e-6);
 	float lum = dot(col, vec3(0.3, 0.55, 0.15));
 	float edge = smoothstep(0.25, 0.9, -lap) * (1.0 - smoothstep(0.35, 0.8, lum) * 0.6);
 	col = mix(col, ink, edge * outline);
+	}
 	ALBEDO = col;
 }

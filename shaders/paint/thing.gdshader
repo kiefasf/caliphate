@@ -179,11 +179,12 @@ void light() {
 		lit = mix(lit, lit * 0.55, far_lv);
 		lit_c = mix(lit_c, mix(own * 1.1, leaf_lit, 0.22), far_lv);
 		shade_c = mix(shade_c, mix(leaf_shade, own, 0.3) * 0.75, far_lv);
-		lit_c = mix(own * 1.3, lit_c, 0.5);
+		// the sunlit side of a leaf mass is olive-gold-green, as in the forest painting, not lemon
+		lit_c = mix(own * 1.5, vec3(0.20, 0.19, 0.025), 0.55);
 		want = mix(mix(shade_c, mid_c, smoothstep(0.0, 0.6, lit)), lit_c, smoothstep(0.55, 1.0, lit)) * inner;
 		// the sun lands as scattered gold flecks on the tops of the leaf masses, not as whole gold crowns: only
 		// where the light is full and the brush stroke is light does the leaf catch fire
-		float fleck = smoothstep(0.78, 0.86, lit * 0.55 + paint_tone * 0.6) * (1.0 - far_lv * 0.6);
+		float fleck = smoothstep(0.86, 0.92, lit * 0.3 + paint_tone * 0.7) * step(0.7, lit) * (1.0 - far_lv * 0.6);
 		want = mix(want, leaf_lit * vec3(1.25, 1.2, 0.5), fleck);
 	} else if (kind > 0.25) {
 		// the rock: its shade glows cerulean, its lit face stays dark and warm, moss on top turns gold
@@ -198,9 +199,9 @@ void light() {
 		// and on the bark: a gold splash where the sun falls on a light stroke
 		want = mix(want, leaf_lit * vec3(1.0, 0.95, 0.4), smoothstep(0.8, 0.9, lit * 0.5 + paint_tone * 0.55) * 0.8);
 	}
-	// the edge of a sunlit crown is painted gold, as the sun catches it (from where the sun truly stands), the
-	// edge in shade dark ink
-	vec3 rim = mix(ink, leaf_lit * 0.8, smoothstep(0.3, 0.7, nl) * step(0.9, kind) * (1.0 - far_lv * 0.5));
+	// leaf edges are not inked (the forest painting edges its leaf masses only by a darker tone of their own colour);
+	// bark and rock keep the dark ink of the dry brush
+	vec3 rim = kind > 0.9 ? want * 0.6 : ink;
 	want = mix(want, rim, line * 0.9);
 	want = mix(want, vec3(0.20, 0.27, 0.29), mist_k * 0.6);
 	DIFFUSE_LIGHT += want / max(ALBEDO, vec3(0.01)) * power;

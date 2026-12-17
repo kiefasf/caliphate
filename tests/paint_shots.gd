@@ -84,6 +84,24 @@ func _run() -> void:
 				wood = q
 	var wfrom := wood - wood.normalized() * 600.0
 	views["12_wood_far"] = [Vector3(wfrom.x, land.height_at(wfrom) + 1.7, wfrom.y), Vector3(wood.x, land.height_at(wood) + 8.0, wood.y)]
+	# standing at the edge of the deepest hollow near the middle (outside the battle ground), looking across it:
+	# where the ground mist lies
+	var hol := Vector2(1200, 0)
+	var hd := -1e9
+	for gx in range(-25, 26):
+		for gz in range(-25, 26):
+			var q := Vector2(gx, gz) * 80.0
+			if absf(q.x) < 900.0 and absf(q.y) < 630.0:
+				continue
+			var lie := (land.height_at(q + Vector2(120, 0)) + land.height_at(q - Vector2(120, 0)) + land.height_at(q + Vector2(0, 120)) + land.height_at(q - Vector2(0, 120))) * 0.25
+			if lie - land.height_at(q) > hd:
+				hd = lie - land.height_at(q)
+				hol = q
+	var hfrom := hol + Vector2(-90, -90)
+	if OS.get_environment("ONLY_VIEW") != "":
+		views.clear()
+	views["13_mist_hollow"] = [Vector3(hfrom.x, land.height_at(hfrom) + 1.7, hfrom.y), Vector3(hol.x + 60, land.height_at(hol) + 1.0, hol.y + 60)]
+	print("hollow ", hol, " depth ", hd)
 	print("terraces at ", terr, ", great height at ", peak)
 	var report := "seed %d, %d grass tufts, things: %s\n" % [s, tufts, counts]
 	for name in views:
